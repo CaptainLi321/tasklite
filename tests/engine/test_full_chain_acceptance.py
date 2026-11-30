@@ -23,7 +23,7 @@ from tasklite import (
     TaskLite,
     TaskResult,
 )
-from tasklite.testing import authorizer, in_process_workers
+from tasklite.testing import in_process_workers, patch_authorizer
 
 
 def _succeed_handler(job, ctx):
@@ -154,7 +154,7 @@ def test_authorization_waiting_and_failure_cascade(tmp_path, monkeypatch):
     monitor_th.start()
 
     # auth_task 等待声明回复期间将被强制终止，使用真实子进程
-    with authorizer(app, _authorizer):
+    with patch_authorizer(app, _authorizer):
         app.run(install_signals=False)
     monitor_th.join(timeout=3.0)
 

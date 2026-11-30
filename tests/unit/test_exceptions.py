@@ -206,7 +206,7 @@ def test_discovery_callback_exception_keeps_identity_and_traceback(tmp_path, err
         lambda item: item,
         lambda *args: None,
         "process",
-        group_key_func=fail if callback == "group" else None,
+        group_key=fail if callback == "group" else None,
     )
     job = Job("discover", "a")
     with pytest.raises(error_type) as caught:
@@ -224,5 +224,5 @@ def test_http_transport_exception_keeps_identity_and_traceback(error_type):
         raise original
 
     with pytest.raises(error_type) as caught:
-        HttpExecutor(max_retries=1, retry_delay_base=0).execute(fail)
+        HttpExecutor(max_inline_retries=1, retry_delay_base_seconds=0).execute(fail)
     _assert_original_error(caught, original, "fail")

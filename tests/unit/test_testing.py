@@ -16,20 +16,23 @@ from tasklite.engine.resource import CapacityResource, ResourceManager
 from tasklite.engine.runtime import EngineRuntime
 from tasklite.models.job import WORKER_RESOURCE
 from tasklite.models.task import TaskRegistry
+import tasklite.testing as testing_mod
+from tasklite._testing_internal import (
+    get_resource,
+    inject_resource,
+    seed_running_job,
+)
 from tasklite.testing import (
     FakeClock,
     InProcessWorkerLauncher,
-    authorizer,
-    cleanup_hook,
     cursor_updates,
     fake_ctx,
-    get_resource,
     in_process_workers,
-    inject_resource,
     monotonic_clock,
     observe_wait,
+    patch_authorizer,
+    patch_cleanup,
     running,
-    seed_running_job,
     spawned_jobs,
 )
 from tasklite.models.trigger import BUILTIN_TRIGGER_FUNCTIONS
@@ -265,20 +268,49 @@ def _echo_worker_handler(job: Job, ctx: JobContext) -> TaskResult:
     return TaskResult.success(metadata={"job_id": job.job_id})
 
 
-class TestAuthorizerAndInProcessWorkersHandles:
-    """authorizer 与 in_process_workers 官方测试句柄。"""
+class TestTestingPublicSurface:
+    """tasklite.testing 公开导出面收敛契约：仅 11 项且不留旧名或内部借道符号。"""
 
-    def test_authorizer_restores_original_on_exit_and_exception(self):
+    def test_all_and_removed_symbols(self):
+        expected = [
+            "FakeClock",
+            "InProcessWorkerLauncher",
+            "cursor_updates",
+            "fake_ctx",
+            "in_process_workers",
+            "monotonic_clock",
+            "observe_wait",
+            "patch_authorizer",
+            "patch_cleanup",
+            "running",
+            "spawned_jobs",
+        ]
+        assert testing_mod.__all__ == expected
+        for removed in (
+            "authorizer",
+            "cleanup_hook",
+            "get_resource",
+            "inject_resource",
+            "seed_running_job",
+        ):
+            assert removed not in testing_mod.__all__
+            assert not hasattr(testing_mod, removed), f"tasklite.testing 不应残留 {removed}"
+
+
+class TestPatchAndInProcessWorkersHandles:
+    """patch_authorizer、patch_cleanup 与 in_process_workers 官方测试句柄。"""
+
+    def test_patch_authorizer_restores_original_on_exit_and_exception(self):
         with TaskLite(MemoryBackend()) as pipeline:
             initial = lambda p, k: False  # noqa: E731
-            with authorizer(pipeline, initial) as store:
+            with patch_authorizer(pipeline, initial) as store:
                 assert store.authorizer is initial
                 with pytest.raises(RuntimeError, match="boom"):
-                    with authorizer(pipeline, lambda p, k: True):
+                    with patch_authorizer(pipeline, lambda p, k: True):
                         assert store.authorizer("x", "file") is True
                         raise RuntimeError("boom")
                 assert store.authorizer is initial
-            with authorizer(pipeline, None) as restored_store:
+            with patch_authorizer(pipeline, None) as restored_store:
                 assert restored_store.authorizer is None
 
     def test_in_process_workers_runs_and_restores_context(self):
@@ -335,7 +367,7 @@ class TestAuthorizerAndInProcessWorkersHandles:
         finally:
             prepared.abort()
 
-    def test_cleanup_hook_observes_and_restores_adapter(self, tmp_path):
+    def test_patch_cleanup_observes_and_restores_adapter(self, tmp_path):
         target = tmp_path / "temp.txt"
         target.write_text("data", encoding="utf-8")
         with TaskLite(MemoryBackend()) as pipeline:
@@ -345,14 +377,14 @@ class TestAuthorizerAndInProcessWorkersHandles:
                 seen.append(path)
                 return original(path, **kwargs)
 
-            with cleanup_hook(pipeline, intercept):
+            with patch_cleanup(pipeline, intercept):
                 assert pipeline._runtime.store.path_policy.delete(target) is True
             assert seen == [str(target)]
             assert not target.exists()
 
             second = tmp_path / "second.txt"
             second.write_text("keep", encoding="utf-8")
-            with cleanup_hook(pipeline, OSError("disk read-only")):
+            with patch_cleanup(pipeline, OSError("disk read-only")):
                 with pytest.raises(OSError, match="disk read-only"):
                     pipeline._runtime.store.path_policy.delete(second)
             assert second.exists()

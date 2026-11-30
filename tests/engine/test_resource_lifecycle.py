@@ -32,7 +32,8 @@ from tasklite.resource import (
     CapacityResource,
     IntervalResource,
 )
-from tasklite.testing import get_resource, in_process_workers, inject_resource, observe_wait
+from tasklite._testing_internal import get_resource, inject_resource
+from tasklite.testing import in_process_workers, observe_wait
 
 
 def _fast_handler(job, ctx):

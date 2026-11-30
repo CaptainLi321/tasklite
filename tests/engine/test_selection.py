@@ -26,7 +26,8 @@ from tasklite.exceptions import TaskLiteError
 from tasklite.models.context import JobContext
 from tasklite.models.result import TaskResult
 from tasklite.models.state import DependencyStatus, PipelineState
-from tasklite.testing import in_process_workers, inject_resource
+from tasklite._testing_internal import inject_resource
+from tasklite.testing import in_process_workers
 
 
 def ok_handler(job, ctx):

@@ -1009,10 +1009,10 @@ def patch_authorizer(
 @contextmanager
 def patch_cleanup(
     target: Any,
-    fn: Callable[..., Any] | None,
+    handler: Callable[..., Any] | BaseException,
 ) -> Iterator[Any]
 ```
-- **核心职责**：测试专用清理钩子补丁上下文管理器。在执行收尾清理阶段注入受控清理回调以验证清理时序或失败收敛，退出上下文时自动恢复。
+- **核心职责**：测试专用清理钩子补丁上下文管理器。在执行收尾清理阶段注入受控清理回调或异常以验证清理时序或失败收敛，退出上下文时自动恢复。
 
 ```text
 @contextmanager
@@ -1027,12 +1027,15 @@ def in_process_workers(
 class FakeClock: ...
 
 @contextmanager
-def monotonic_clock(target: Any, clock: Callable[[], float]) -> Iterator[Any]
+def monotonic_clock(start: float = 0.0) -> Iterator[FakeClock]
 
 @contextmanager
-def observe_wait(target: Any, observer: Callable[..., Any]) -> Iterator[Any]
+def observe_wait(
+    target: Any,
+    on_wait: Callable[[float | None], None] | None = None,
+) -> Iterator[list[float | None]]
 ```
-- **核心职责**：确定性时间与等待观测受控接缝——`FakeClock` 提供可步进的确定性单调时钟；`monotonic_clock` 将调度目标的单调时钟替换为确定性时钟源；`observe_wait` 挂载事件等待观测钩子，退出上下文时自动恢复。
+- **核心职责**：确定性时间与等待观测受控接缝——`FakeClock` 提供可步进的确定性单调时钟；`monotonic_clock` 将 `time.monotonic` 替换为可控 `FakeClock`；`observe_wait` 挂载事件等待观测钩子并记录每次等待超时，退出上下文时自动恢复。
 
 ---
 

@@ -28,12 +28,12 @@ from tasklite import (
     TaskResult,
 )
 from tasklite.resource import CapacityResource
-from tasklite.testing import authorizer as inject_authorizer
+from tasklite.testing import patch_authorizer as inject_authorizer
+from tasklite._testing_internal import inject_resource
 from tasklite.testing import (
-    cleanup_hook,
     in_process_workers,
-    inject_resource,
     observe_wait,
+    patch_cleanup,
     running,
 )
 
@@ -430,7 +430,7 @@ def test_cleanup_failure_vs_authorization_denial_destinations(tmp_path, monkeypa
     p.register_task(Task("clean_task", _cleanup_fail_handler))
     p.enqueue(Job("clean_task", "c1"))
 
-    with in_process_workers(p), cleanup_hook(p, OSError("Read-only file system")):
+    with in_process_workers(p), patch_cleanup(p, OSError("Read-only file system")):
         p.run(install_signals=False)
 
     rec = _failed_record(p, "clean_task::c1")
@@ -795,7 +795,7 @@ def test_forbidden_file_operations_never_request_or_persist_authorization(
             files={"target": spec} if declaration == "static" else {},
         ))
         # dynamic 入口会触发主进程强制终止阻塞在 wait_reply 的 worker，需真实子进程
-        with cleanup_hook(p, lambda _orig, *args, **kwargs: removals.append(args)):
+        with patch_cleanup(p, lambda _orig, *args, **kwargs: removals.append(args)):
             if declaration == "dynamic":
                 with inject_authorizer(p, lambda *args: calls.append(args) or True):
                     p.run(install_signals=False)
@@ -1288,7 +1288,7 @@ def test_type_change_at_deletion_snapshot_fails_without_directory_permission(
 
     with (
         in_process_workers(p),
-        cleanup_hook(p, replace_before_snapshot),
+        patch_cleanup(p, replace_before_snapshot),
         inject_authorizer(p, lambda *args: calls.append(args) or True),
     ):
         p.run(install_signals=False)
@@ -1405,7 +1405,7 @@ def test_success_cleanup_error_does_not_run_unapproved_failure_cleanup(tmp_path,
 
     with (
         in_process_workers(p),
-        cleanup_hook(p, fail_cleanup),
+        patch_cleanup(p, fail_cleanup),
         inject_authorizer(p, lambda *args: calls.append(args) or True),
     ):
         p.run(install_signals=False)
@@ -1676,7 +1676,7 @@ def test_cross_thread_stop_during_declaration_pre_delete_does_not_overwrite_stop
             except BaseException as exc:
                 errors.append(exc)
 
-        with cleanup_hook(p, tracked_delete), inject_authorizer(p, lambda *_args: True):
+        with patch_cleanup(p, tracked_delete), inject_authorizer(p, lambda *_args: True):
             runner = threading.Thread(target=run_pipeline)
             runner.start()
             try:

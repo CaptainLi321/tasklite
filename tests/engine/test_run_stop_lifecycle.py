@@ -26,12 +26,11 @@ from tasklite.engine.types import ExecutionOptions, StopMode
 from tasklite.models.job import Job
 from tasklite.models.result import TaskResult
 from tasklite.pipeline import TaskLite
+from tasklite._testing_internal import get_resource, inject_resource
 from tasklite.testing import (
-    authorizer,
-    get_resource,
     in_process_workers,
-    inject_resource,
     observe_wait,
+    patch_authorizer,
     running,
 )
 
@@ -303,7 +302,7 @@ def test_stop_in_initial_authorizer_keeps_job_pending(tmp_path, monkeypatch):
             pipeline.stop()
             return True
 
-        with authorizer(pipeline, stop_and_approve):
+        with patch_authorizer(pipeline, stop_and_approve):
             pipeline.run()
         with StateSnapshot.open(pipeline) as state:
             job = state.get_job("work::one")

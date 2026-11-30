@@ -17,7 +17,8 @@ from tasklite import (
     TaskResult,
 )
 from tasklite.backend.sqlite_backend import SQLiteStateBackend, TARGET_SCHEMA_VERSION
-from tasklite.testing import authorizer, in_process_workers, seed_running_job
+from tasklite._testing_internal import seed_running_job
+from tasklite.testing import in_process_workers, patch_authorizer
 
 
 def dummy_handler(job, ctx):
@@ -508,7 +509,7 @@ def test_predispatch_failure_owns_current_result_and_configuration(
             files["out"] = FileSpec(tmp_path / "out", role="output", delete_existing=True)
             p.enqueue(Job("process", "one", payload={"mode": "current"}, files=files, timeout_seconds=7))
             monkeypatch.setattr("tasklite.engine.store.utc_now_iso", lambda: "2030-01-02T03:04:05+00:00")
-            with in_process_workers(p), authorizer(p, defer_authorization):
+            with in_process_workers(p), patch_authorizer(p, defer_authorization):
                 p.run(install_signals=False)
         else:
             source.unlink()
@@ -713,7 +714,7 @@ def test_current_terminal_record_ignores_later_authorization_attempt(
         p.enqueue(Job("process", "one", payload={"mode": "success", "block": True, "path": str(target)},
                       timeout_seconds=19, max_retries_per_run=0))
         # 动态声明被 stop 终止需强制终止阻塞在 wait_reply 的 worker，使用真实子进程
-        with authorizer(p, defer_authorization):
+        with patch_authorizer(p, defer_authorization):
             p.run(install_signals=False)
         with StateSnapshot.open(p) as snapshot:
             assert snapshot.get_job(uid)["status"] == "pending"

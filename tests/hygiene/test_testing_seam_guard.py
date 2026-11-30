@@ -1,10 +1,10 @@
 """测试面接缝守卫：禁止绕过官方 testing 句柄直改引擎私有状态。
 
-`tasklite.testing.running()`、`tasklite.testing.authorizer()`、
-`tasklite.testing.in_process_workers()`、`tasklite.testing.cleanup_hook()`、
-`tasklite.testing.get_resource()` / `inject_resource()` 与
+`tasklite.testing.running()`、`tasklite.testing.patch_authorizer()`、
+`tasklite.testing.in_process_workers()`、`tasklite.testing.patch_cleanup()`、
+`tasklite._testing_internal.get_resource()` / `inject_resource()` 与
 `tasklite.testing.observe_wait()` 是操作引擎运行态标志、授权回调、进程上下文、
-清理钩子、内部资源与调度等待的唯一官方测试入口；直接访问或改写私有属性需自备恢复
+清理钩子、内部资源与调度等待的唯一受控测试入口；直接访问或改写私有属性需自备恢复
 逻辑且易污染同会话后续用例。本守卫把该纪律从 code review 转为自动化锁定。
 """
 
@@ -15,7 +15,7 @@ TESTS_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 _GUARDED_ATTRS: dict[str, str] = {
     "_is_running": "tasklite.testing.running()",
-    "authorizer": "tasklite.testing.authorizer()",
+    "authorizer": "tasklite.testing.patch_authorizer()",
     "_launcher": "tasklite.testing.in_process_workers()",
     "_wait": "tasklite.testing.observe_wait()",
 }
@@ -142,7 +142,7 @@ def _is_path_policy_expr(node: ast.AST) -> bool:
 
 
 def _find_cleanup_hook_bypasses() -> list[str]:
-    """检测 tests/ 中直接猴补丁 ``path_policy.delete`` 或 ``delete_target`` 绕过 cleanup_hook 的行为。"""
+    """检测 tests/ 中直接猴补丁 ``path_policy.delete`` 或 ``delete_target`` 绕过 patch_cleanup 的行为。"""
     offenders: list[str] = []
     for path in sorted(TESTS_DIR.rglob("*.py")):
         if "hygiene" in path.parts:
@@ -193,7 +193,7 @@ def test_no_direct_is_running_assignment_in_tests():
 
 
 def test_no_direct_authorizer_assignment_in_tests():
-    """tests/ 内禁止对 ``authorizer`` 赋值（统一走 testing.authorizer()）。"""
+    """tests/ 内禁止对 ``authorizer`` 赋值（统一走 testing.patch_authorizer()）。"""
     offenders = _find_guarded_mutations("authorizer")
     assert not offenders, (
         f"tests 内禁止直接赋值 authorizer（用 {_GUARDED_ATTRS['authorizer']}）："
@@ -220,19 +220,19 @@ def test_no_direct_wait_mutation_in_tests():
 
 
 def test_no_direct_resources_access_in_tests():
-    """tests/ 内禁止直接访问或修改 ``._resources``（统一走 testing.get_resource() / inject_resource()）。"""
+    """tests/ 内禁止直接访问或修改 ``._resources``（统一走 _testing_internal.get_resource() / inject_resource()）。"""
     offenders = _find_resources_attr_accesses()
     assert not offenders, (
-        "tests 内禁止直接访问 ._resources（用 tasklite.testing.get_resource() / inject_resource()）："
+        "tests 内禁止直接访问 ._resources（用 tasklite._testing_internal.get_resource() / inject_resource()）："
         + ", ".join(offenders)
     )
 
 
 def test_no_direct_cleanup_delete_monkeypatch_in_tests():
-    """tests/ 内禁止绕过 ``cleanup_hook`` 直接猴补丁 ``path_policy.delete`` 或 ``delete_target``。"""
+    """tests/ 内禁止绕过 ``patch_cleanup`` 直接猴补丁 ``path_policy.delete`` 或 ``delete_target``。"""
     offenders = _find_cleanup_hook_bypasses()
     assert not offenders, (
-        "tests 内禁止绕过 tasklite.testing.cleanup_hook() 直接猴补丁 path_policy.delete / delete_target："
+        "tests 内禁止绕过 tasklite.testing.patch_cleanup() 直接猴补丁 path_policy.delete / delete_target："
         + ", ".join(offenders)
     )
 

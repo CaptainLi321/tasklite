@@ -29,7 +29,7 @@ from tasklite.engine.session import RunSession
 from tasklite.engine.store import StateStore
 from tasklite.engine.types import StopMode
 from tasklite.models.artifact import FileSpec
-from tasklite.testing import authorizer
+from tasklite.testing import patch_authorizer
 from tasklite.models.job import Job
 from tasklite.models.state import PipelineState
 from tasklite.models.task import Task, TaskRegistry
@@ -190,7 +190,7 @@ class TestDispatchOutcomeKind:
             Job("t", "gap", depends_on=["t::missing"]).to_dict(),
         ])
 
-        with authorizer(env.authorization, lambda *_args: None):
+        with patch_authorizer(env.authorization, lambda *_args: None):
             first = env.dispatch.dispatch_next()
             second = env.dispatch.dispatch_next()
 
@@ -330,7 +330,7 @@ class TestPreSubmitCleanupAndActiveSignals:
             or env.spawn_handle(spec.job.uid, spec.execution_id),
         )
 
-        with authorizer(env.authorization, approve_after_consuming_slot):
+        with patch_authorizer(env.authorization, approve_after_consuming_slot):
             outcome = env.dispatch.dispatch_next()
 
         assert outcome.kind is DispatchKind.HANDLED_NO_SUBPROCESS
@@ -366,7 +366,7 @@ class TestPreSubmitCleanupAndActiveSignals:
             or env.spawn_handle(spec.job.uid, spec.execution_id),
         )
 
-        with authorizer(env.authorization, lambda *_args: True):
+        with patch_authorizer(env.authorization, lambda *_args: True):
             outcome = env.dispatch.dispatch_next()
         assert outcome.kind is DispatchKind.SPAWNED
         assert spawn_observed == [False]

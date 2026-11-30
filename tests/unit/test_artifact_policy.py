@@ -524,7 +524,7 @@ class TestWindowsFilesystemAdapter:
     def test_windows_is_protected_short_circuits_junction_to_state_dir(self, tmp_path):
         from tasklite.backend.memory import InMemoryStateBackend
         from tasklite.engine.store import StateStore
-        from tasklite.testing import authorizer
+        from tasklite.testing import patch_authorizer
 
         state_dir = tmp_path / "state_dir"
         state_dir.mkdir()
@@ -546,7 +546,7 @@ class TestWindowsFilesystemAdapter:
             store = StateStore(backend=InMemoryStateBackend(), base_dir=work_dir, path_policy=policy)
             coord = AuthorizationCoordinator(store=store)
             calls: list[tuple[str, str]] = []
-            with authorizer(coord, lambda p, t: calls.append((p, t)) or True):
+            with patch_authorizer(coord, lambda p, t: calls.append((p, t)) or True):
                 assert coord.check_or_request_authorization(junc) is False
             assert calls == []
             assert store.list_authorizations() == []

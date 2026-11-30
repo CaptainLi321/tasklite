@@ -44,17 +44,14 @@ from .utils.ipc import (
 __all__ = [
     "FakeClock",
     "InProcessWorkerLauncher",
-    "authorizer",
-    "cleanup_hook",
     "cursor_updates",
     "fake_ctx",
-    "get_resource",
     "in_process_workers",
-    "inject_resource",
     "monotonic_clock",
     "observe_wait",
+    "patch_authorizer",
+    "patch_cleanup",
     "running",
-    "seed_running_job",
     "spawned_jobs",
 ]
 
@@ -276,7 +273,7 @@ def _install_launcher(
 
 
 @contextmanager
-def authorizer(
+def patch_authorizer(
     target: Any,
     fn: Callable[[str, str], bool | None] | None,
 ) -> Iterator[Any]:
@@ -292,7 +289,7 @@ def authorizer(
     coord = getattr(rt, "authorization", rt)
     if not hasattr(coord, "authorizer"):
         raise TypeError(
-            f"authorizer target has no authorization.authorizer attribute: {type(target).__name__}"
+            f"patch_authorizer target has no authorization.authorizer attribute: {type(target).__name__}"
         )
     previous = coord.authorizer
     coord.authorizer = fn
@@ -300,69 +297,6 @@ def authorizer(
         yield coord
     finally:
         coord.authorizer = previous
-
-
-def _resolve_resource_manager(target: Any) -> Any:
-    """从 TaskLite / EngineRuntime / ResourceManager 解析内部资源管理器。"""
-    manager = getattr(target, "_resources", None)
-    if manager is None:
-        rt = getattr(target, "_runtime", target)
-        config = getattr(rt, "config", None)
-        manager = getattr(config, "resources", rt)
-    if not (hasattr(manager, "__getitem__") and hasattr(manager, "__setitem__")):
-        raise TypeError(
-            f"target has no ResourceManager: {type(target).__name__}"
-        )
-    return manager
-
-
-def get_resource(target: Any, name: str) -> Any:
-    """受控获取 TaskLite / EngineRuntime / ResourceManager 中的内部资源实例。"""
-    manager = _resolve_resource_manager(target)
-    return manager[name]
-
-
-@contextmanager
-def inject_resource(target: Any, name: str, resource: Any) -> Iterator[Any]:
-    """受控注入测试用内部资源并在退出上下文时自动恢复原状态。"""
-    manager = _resolve_resource_manager(target)
-    existed = name in manager
-    previous = manager[name] if existed else None
-    manager[name] = resource
-    try:
-        yield resource
-    finally:
-        if existed:
-            manager[name] = previous
-        elif name in manager:
-            del manager[name]
-
-
-def seed_running_job(
-    target: Any,
-    job_uid: str,
-    *,
-    execution_id: str,
-    run_id: str,
-    started_at: str,
-) -> int:
-    """受控将已入队作业标记为遗留 running 状态（供恢复、编辑与快照测试复用）。"""
-    rt = getattr(target, "_runtime", target)
-    store = getattr(rt, "store", rt)
-    backend = getattr(store, "backend", store)
-    mark_running = getattr(backend, "mark_job_running", None)
-    if not callable(mark_running):
-        raise TypeError(
-            f"seed_running_job target has no backend.mark_job_running: {type(target).__name__}"
-        )
-    return int(
-        mark_running(
-            job_uid,
-            execution_id=execution_id,
-            run_id=run_id,
-            started_at=started_at,
-        )
-    )
 
 
 @contextmanager
@@ -395,13 +329,13 @@ def _resolve_filesystem_adapter(target: Any) -> Any:
     adapter = getattr(current, "adapter", current)
     if not callable(getattr(adapter, "delete_target", None)):
         raise TypeError(
-            f"cleanup_hook target has no filesystem adapter delete_target: {type(target).__name__}"
+            f"patch_cleanup target has no filesystem adapter delete_target: {type(target).__name__}"
         )
     return adapter
 
 
 @contextmanager
-def cleanup_hook(
+def patch_cleanup(
     target: Any,
     handler: Callable[..., Any] | BaseException,
 ) -> Iterator[Any]:

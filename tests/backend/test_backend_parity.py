@@ -30,7 +30,7 @@ from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.engine.store import StateStore
 from tasklite.models.job import Job
 from tasklite.models.state import job_uid_from_snapshot
-from tasklite.testing import authorizer
+from tasklite.testing import patch_authorizer
 
 BACKEND_PACKAGE_DIR = pathlib.Path(__file__).resolve().parents[2] / "tasklite" / "backend"
 
@@ -964,15 +964,15 @@ class TestAuthorizationParity:
         assert coord.check_or_request_authorization(target) is False
         assert not store.is_path_authorized(target)
 
-        with authorizer(coord, lambda p, t: False):
+        with patch_authorizer(coord, lambda p, t: False):
             assert coord.check_or_request_authorization(target) is False
             assert not store.is_path_authorized(target)
 
-        with authorizer(coord, lambda p, t: True):
+        with patch_authorizer(coord, lambda p, t: True):
             assert coord.check_or_request_authorization(target) is True
             assert store.is_path_authorized(target)
 
-        with authorizer(coord, None):
+        with patch_authorizer(coord, None):
             assert coord.check_or_request_authorization(target) is True
 
         target2 = str((tmp_path / "work" / "out2.txt").resolve())
@@ -1008,7 +1008,7 @@ class TestAuthorizationParity:
         monkeypatch.chdir(other)
         calls: list[tuple[str, str]] = []
         target_type = "directory" if expected.is_dir() else "file"
-        with authorizer(coord, lambda *args: calls.append(args) or True):
+        with patch_authorizer(coord, lambda *args: calls.append(args) or True):
             assert coord.check_or_request_authorization(path) is True
         assert calls == [(str(expected), target_type)]
         assert store.is_path_authorized(path)
@@ -1031,7 +1031,7 @@ class TestAuthorizationParity:
         store = StateStore(backend=dual_backend, base_dir=tmp_path)
         coord = AuthorizationCoordinator(store=store)
         calls: list[tuple[str, str]] = []
-        with authorizer(coord, lambda *args: calls.append(args) or True):
+        with patch_authorizer(coord, lambda *args: calls.append(args) or True):
             assert coord.check_or_request_authorization(target) is True
         if target.exists():
             target.unlink()
@@ -1039,10 +1039,10 @@ class TestAuthorizationParity:
         (target / "child").write_text("preserve", encoding="utf-8")
         assert not dual_backend.is_path_authorized(str(target), "directory")
         assert not store.is_path_authorized(target)
-        with authorizer(coord, lambda *args: calls.append(args) or None):
+        with patch_authorizer(coord, lambda *args: calls.append(args) or None):
             assert coord.check_or_request_authorization(target) is None
         assert dual_backend.list_authorizations()[0]["target_type"] == "file"
-        with authorizer(coord, lambda *args: calls.append(args) or True):
+        with patch_authorizer(coord, lambda *args: calls.append(args) or True):
             assert coord.check_or_request_authorization(target) is True
         assert [kind for _, kind in calls] == ["file", "directory", "directory"]
         assert store.is_path_authorized(target / "child")
@@ -1061,7 +1061,7 @@ class TestAuthorizationParity:
         store = StateStore(backend=dual_backend, base_dir=tmp_path)
         coord = AuthorizationCoordinator(store=store)
         calls: list[tuple[str, str]] = []
-        with authorizer(coord, lambda *args: calls.append(args) or True):
+        with patch_authorizer(coord, lambda *args: calls.append(args) or True):
             assert coord.check_or_request_authorization(alias / "item") is True
             alias.unlink()
             alias.symlink_to(second, target_is_directory=True)
@@ -1087,7 +1087,7 @@ class TestAuthorizationParity:
                 return True
             return None
 
-        with authorizer(coord, authorize):
+        with patch_authorizer(coord, authorize):
             assert coord.check_or_request_authorization(target) is None
         assert calls == [(str(target), "file"), (str(target), "directory")]
         assert not store.is_path_authorized(target)

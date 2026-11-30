@@ -25,7 +25,7 @@ import pytest
 
 from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.resource import CapacityResource, IntervalResource
-from tasklite.testing import authorizer, cleanup_hook
+from tasklite.testing import patch_authorizer, patch_cleanup
 from tasklite.utils.jsonutil import dumps, loads
 
 
@@ -135,7 +135,7 @@ def pipelines(tmp_path, monkeypatch):
         spec = SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()
         pipeline = TaskLite(spec, max_workers=1)
         (tmp_path / "output").mkdir(exist_ok=True)
-        stack.enter_context(authorizer(pipeline, lambda *args: True))
+        stack.enter_context(patch_authorizer(pipeline, lambda *args: True))
         pipeline.register_resource(CapacityResource("api", capacity=1.0))
         pipeline.register_task(Task("child", child_handler))
         created.append(pipeline)
@@ -376,7 +376,7 @@ def test_cleanup_error_fails_without_publishing_success(pipelines, monkeypatch, 
     pipeline.register_task(Task("work", cleanup_handler))
     pipeline.enqueue(Job("work", "cleanup", max_retries_per_run=3))
 
-    with cleanup_hook(pipeline, PermissionError("授权清理不可用")):
+    with patch_cleanup(pipeline, PermissionError("授权清理不可用")):
         pipeline.run(install_signals=False)
     with StateSnapshot.open(pipeline) as snap:
         assert list(snap.iter_jobs(status="succeeded")) == []

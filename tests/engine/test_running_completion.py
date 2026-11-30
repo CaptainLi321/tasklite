@@ -7,12 +7,11 @@ import pytest
 
 from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.resource import CapacityResource
+from tasklite._testing_internal import get_resource, inject_resource
 from tasklite.testing import (
-    authorizer,
-    cleanup_hook,
-    get_resource,
     in_process_workers,
-    inject_resource,
+    patch_authorizer,
+    patch_cleanup,
 )
 
 
@@ -77,8 +76,8 @@ def test_pre_delete_failure_uses_one_completion(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(runtime._completion, "complete_job", complete)
     with (
         in_process_workers(pipeline),
-        cleanup_hook(pipeline, delete_target),
-        authorizer(pipeline, lambda path, kind: True),
+        patch_cleanup(pipeline, delete_target),
+        patch_authorizer(pipeline, lambda path, kind: True),
     ):
         if fault == "commit":
             with pytest.raises(OSError) as caught:
@@ -214,8 +213,8 @@ def test_launch_framework_fault_preserves_running_without_completion(tmp_path, m
     )
     with (
         in_process_workers(pipeline, launcher),
-        authorizer(pipeline, lambda path, kind: True),
-        cleanup_hook(pipeline, guarded_delete),
+        patch_authorizer(pipeline, lambda path, kind: True),
+        patch_cleanup(pipeline, guarded_delete),
     ):
         with pytest.raises(type(error)) as caught:
             pipeline.run(install_signals=False)
@@ -228,7 +227,7 @@ def test_launch_framework_fault_preserves_running_without_completion(tmp_path, m
         assert capacity.used == 0
         assert completed == cleanup == []
         monkeypatch.undo()
-    with in_process_workers(pipeline), authorizer(pipeline, lambda path, kind: True):
+    with in_process_workers(pipeline), patch_authorizer(pipeline, lambda path, kind: True):
         pipeline.run(install_signals=False)
 
     with StateSnapshot.open(pipeline) as snap:
@@ -297,8 +296,8 @@ def test_pre_delete_failure_defers_completion_until_cleanup_authorization(tmp_pa
     monkeypatch.setattr(runtime, "step", step)
     with (
         in_process_workers(pipeline),
-        cleanup_hook(pipeline, fail_pre_delete),
-        authorizer(pipeline, authorize),
+        patch_cleanup(pipeline, fail_pre_delete),
+        patch_authorizer(pipeline, authorize),
     ):
         pipeline.run(install_signals=False)
     assert waiting == [True]
@@ -409,8 +408,8 @@ def test_stop_before_worker_start_rolls_back_without_result(tmp_path, monkeypatc
     launcher = _StopOnPrepareLauncher() if stage in ("context", "process") else None
     with (
         in_process_workers(pipeline, launcher),
-        cleanup_hook(pipeline, delete_then_stop),
-        authorizer(pipeline, lambda path, kind: True),
+        patch_cleanup(pipeline, delete_then_stop),
+        patch_authorizer(pipeline, lambda path, kind: True),
     ):
         pipeline.run(install_signals=False)
     with StateSnapshot.open(pipeline) as snapshot:
@@ -537,8 +536,8 @@ def test_completion_framework_fault_stops_batch_and_cached_results(
     monkeypatch.setattr(runtime.store.path_policy.adapter, "inspect_entry", inspect_entry)
     monkeypatch.setattr(runtime.config.resources, "release_all", release)
     monkeypatch.setattr(store, "commit_job_settlement", commit)
-    with in_process_workers(pipeline), authorizer(pipeline, authorize):
-        with cleanup_hook(pipeline, delete_target):
+    with in_process_workers(pipeline), patch_authorizer(pipeline, authorize):
+        with patch_cleanup(pipeline, delete_target):
             with pytest.raises(RuntimeError) as caught:
                 pipeline.run(install_signals=False)
         assert caught.value is fault
@@ -680,7 +679,7 @@ def test_running_snapshot_projects_queue_started_at_until_settlement(tmp_path, m
         with (
             in_process_workers(pipeline, tracking_launcher),
             inject_resource(pipeline, "disk", observed_capacity),
-            cleanup_hook(pipeline, tracked_delete),
+            patch_cleanup(pipeline, tracked_delete),
         ):
             original_commit = runtime.store.backend.commit_job_settlement
 
@@ -691,7 +690,7 @@ def test_running_snapshot_projects_queue_started_at_until_settlement(tmp_path, m
             monkeypatch.setattr(runtime.store.backend, "commit_job_settlement", commit)
             monkeypatch.setattr(dispatch, "utc_now_iso", lambda: clock[0])
             monkeypatch.setattr("tasklite.engine.launcher.utc_now_iso", lambda: clock[0])
-            with authorizer(pipeline, lambda path, kind: True):
+            with patch_authorizer(pipeline, lambda path, kind: True):
                 pipeline.run(install_signals=False)
 
         assert starts == [launch_time]

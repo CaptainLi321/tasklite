@@ -25,7 +25,8 @@ import pytest
 from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.backend.base import GraphEditCommit
 from tasklite.edit import EditTransaction
-from tasklite.testing import in_process_workers, running, seed_running_job
+from tasklite._testing_internal import seed_running_job
+from tasklite.testing import in_process_workers, running
 from tasklite.utils.lockfile import release_lock, try_acquire_lock
 
 

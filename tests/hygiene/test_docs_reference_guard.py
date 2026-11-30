@@ -158,3 +158,64 @@ def test_doc_tasklite_imports_are_valid(doc: pathlib.Path) -> None:
         compiled = compile(stmt, f"<{doc.name}:{lineno}>", "exec")
         exec(compiled, scope)
 
+
+def test_api_md_testing_exports_match_runtime_all() -> None:
+    """docs/API.md §1.1 导览条目与 §9.1 章节文档化的 tasklite.testing 符号必须与 __all__ 精确一致。"""
+    import tasklite.testing as testing_mod
+
+    expected = set(testing_mod.__all__)
+    api_text = (ROOT / "docs" / "API.md").read_text(encoding="utf-8")
+
+    # 1. §1.1 导览行中列出的符号集合
+    sec11_match = re.search(
+        r"### 1\.1 .*?(?=\n### 1\.2 )",
+        api_text,
+        flags=re.DOTALL,
+    )
+    assert sec11_match is not None, "docs/API.md 缺少 §1.1 章节"
+    testing_line_match = re.search(
+        r"^- `tasklite\.testing`：[^\n]+",
+        sec11_match.group(0),
+        flags=re.MULTILINE,
+    )
+    assert testing_line_match is not None, "docs/API.md §1.1 缺少 tasklite.testing 导览行"
+    testing_line = testing_line_match.group(0)
+    # 导览行中除模块名与 __all__ 外的所有反引号标识符即文档化符号集合
+    sec11_symbols = {
+        tok
+        for tok in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", testing_line)
+        if tok != "__all__"
+    }
+    assert sec11_symbols == expected, (
+        f"docs/API.md §1.1 tasklite.testing 符号与 __all__ 不一致："
+        f"差异={sorted(sec11_symbols ^ expected)}"
+    )
+
+    # 2. §9.1 章节中的 from tasklite.testing import (...) 与正文说明
+    sec91_match = re.search(
+        r"### 9\.1 tasklite\.testing.*?(?=\n### 9\.2 )",
+        api_text,
+        flags=re.DOTALL,
+    )
+    assert sec91_match is not None, "docs/API.md 缺少 §9.1 tasklite.testing 章节"
+    sec91_text = sec91_match.group(0)
+    py_blocks = re.findall(r"```python\n(.+?)```", sec91_text, flags=re.DOTALL)
+    assert py_blocks, "docs/API.md §9.1 缺少 python 导入代码块"
+    sec91_imported: set[str] = set()
+    for block in py_blocks:
+        tree = ast.parse(textwrap.dedent(block))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "tasklite.testing":
+                sec91_imported.update(alias.name for alias in node.names)
+    assert sec91_imported == expected, (
+        f"docs/API.md §9.1 导入块符号与 __all__ 不一致："
+        f"差异={sorted(sec91_imported ^ expected)}"
+    )
+
+    # 确认每个公开符号都在 §9.1 导入块之后的正文中有文档化条目
+    after_import = sec91_text.split("```", 2)[-1]
+    missing_in_body = sorted(sym for sym in expected if sym not in after_import)
+    assert not missing_in_body, (
+        f"docs/API.md §9.1 正文缺少以下公开符号说明：{missing_in_body}"
+    )
+

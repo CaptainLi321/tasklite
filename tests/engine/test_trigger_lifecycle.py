@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
-from tasklite.testing import authorizer, in_process_workers
+from tasklite.testing import in_process_workers, patch_authorizer
 from tasklite.models.trigger import on_input_change
 from tasklite.utils.clock import parse_utc_iso_to_us
 
@@ -26,7 +26,7 @@ def _pipeline(tmp_path, *, backend="sqlite", **overrides):
     finally:
         os.chdir(prev)
     try:
-        with authorizer(pipeline, lambda *args: True):
+        with patch_authorizer(pipeline, lambda *args: True):
             yield pipeline
     finally:
         pipeline.close()

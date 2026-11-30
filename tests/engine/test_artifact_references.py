@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
-from tasklite.testing import authorizer, in_process_workers
+from tasklite.testing import in_process_workers, patch_authorizer
 
 
 def build_bundle(job, ctx):
@@ -31,7 +31,7 @@ def _pipeline(tmp_path, *, backend="sqlite"):
     spec = SQLiteBackend(tmp_path / "artifacts.db") if backend == "sqlite" else MemoryBackend()
     pipeline = TaskLite(spec)
     try:
-        with authorizer(pipeline, lambda *args: True):
+        with patch_authorizer(pipeline, lambda *args: True):
             yield pipeline
     finally:
         try:

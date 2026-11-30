@@ -24,7 +24,8 @@ from tasklite import (
     TaskResult,
 )
 from tasklite.resource import CapacityResource
-from tasklite.testing import authorizer, cleanup_hook, get_resource, in_process_workers
+from tasklite._testing_internal import get_resource
+from tasklite.testing import in_process_workers, patch_authorizer, patch_cleanup
 
 
 def _producer_handler(job, ctx):
@@ -233,7 +234,7 @@ def test_success_cleanup_failure_blocks_success_spawn_and_cursor(tmp_path, monke
     p.register_task(Task("spawned", _noop_handler))
     p.enqueue(Job("fail_clean", "fc1"))
 
-    with in_process_workers(p), cleanup_hook(p, cleanup_error("清理故障")):
+    with in_process_workers(p), patch_cleanup(p, cleanup_error("清理故障")):
         target = tmp_path / "undeletable.txt"
         target.write_text("data", encoding="utf-8")
         p.run(install_signals=False)
@@ -269,7 +270,7 @@ def test_failure_cleanup_failure_preserves_original_cause(tmp_path, monkeypatch,
     p.register_task(Task("failing", _failing_handler))
     p.enqueue(Job("failing", "f1"))
 
-    with in_process_workers(p), cleanup_hook(p, cleanup_error("I/O error during cleanup")):
+    with in_process_workers(p), patch_cleanup(p, cleanup_error("I/O error during cleanup")):
         p.run(install_signals=False)
 
     rec = _snapshot_map(p)["failing::f1"]
@@ -312,7 +313,7 @@ def test_authorization_denied_reverts_to_pending_and_excludes_downstream(tmp_pat
 
     (tmp_path / "sensitive.txt").write_text("secret", encoding="utf-8")
 
-    with in_process_workers(p), authorizer(p, _deny_sensitive_authorizer):
+    with in_process_workers(p), patch_authorizer(p, _deny_sensitive_authorizer):
         p.run(install_signals=False)
 
     jobs = _snapshot_map(p)
@@ -379,7 +380,7 @@ def test_approved_waiting_declaration_cleanup_error_fails_job(
     decisions = iter([None, True] if wait else [True])
     p.register_task(Task("work", _dynamic_delete_handler))
     p.enqueue(Job("work", "one", payload={"path": str(target)}))
-    with authorizer(p, lambda *args: next(decisions)), cleanup_hook(p, cleanup_error("清理磁盘拒绝写入")):
+    with patch_authorizer(p, lambda *args: next(decisions)), patch_cleanup(p, cleanup_error("清理磁盘拒绝写入")):
         p.run(install_signals=False)
     rec = _snapshot_map(p)["work::one"]
     assert rec["status"] == "failed"
@@ -412,7 +413,7 @@ def test_pre_dispatch_cleanup_failure_settles_without_starting_worker(
         files={"target": FileSpec(target, role="output", delete_existing=True)},
     ))
 
-    with in_process_workers(p), cleanup_hook(p, cleanup_error("静态前删故障")):
+    with in_process_workers(p), patch_cleanup(p, cleanup_error("静态前删故障")):
         p.run(install_signals=False)
 
     assert not marker.exists()
@@ -542,7 +543,7 @@ def test_retry_cleanup_failure_settles_once_without_retry(tmp_path, monkeypatch,
     p.register_task(Task("retry", _retry_cleanup_handler))
     p.enqueue(Job("retry", "one", max_retries_per_run=3))
 
-    with in_process_workers(p), cleanup_hook(p, cleanup_error("重试清理故障")):
+    with in_process_workers(p), patch_cleanup(p, cleanup_error("重试清理故障")):
         p.run(install_signals=False)
 
     rec = _snapshot_map(p)["retry::one"]
@@ -590,7 +591,7 @@ def test_pre_dispatch_authorization_waits_without_holding_resources(tmp_path, mo
     p.enqueue(Job("independent", "one"))
     p.enqueue(Job("protected", "one", files={"target": FileSpec(target, role="cache", delete_existing=True)}))
     p.enqueue(Job("independent", "later"))
-    with in_process_workers(p), authorizer(p, authorize):
+    with in_process_workers(p), patch_authorizer(p, authorize):
         p.run(install_signals=False)
     assert len(calls) >= 2
     jobs = _snapshot_map(p)
@@ -616,7 +617,7 @@ def test_removed_file_declaration_cannot_delete_without_authorization(tmp_path, 
     calls = []
     p.register_task(Task("work", _legacy_delete_handler))
     p.enqueue(Job("work", "one", payload={"path": str(target), "method": method}))
-    with in_process_workers(p), authorizer(p, lambda *args: calls.append(args) or False):
+    with in_process_workers(p), patch_authorizer(p, lambda *args: calls.append(args) or False):
         p.run(install_signals=False)
     assert target.read_text() == "valuable"
     assert calls == []
@@ -647,7 +648,7 @@ def test_removed_output_message_cannot_authorize_cleanup(tmp_path, monkeypatch):
     with TaskLite(MemoryBackend()) as p:
         p.register_task(Task("work", _legacy_output_message_handler))
         p.enqueue(Job("work", "one", payload={"path": str(target)}))
-        with in_process_workers(p), authorizer(p, lambda *args: False):
+        with in_process_workers(p), patch_authorizer(p, lambda *args: False):
             with pytest.raises(ValueError, match="unknown worker pipe message kind"):
                 p.run(install_signals=False)
         assert target.read_text() == "valuable"
