@@ -140,10 +140,10 @@ def _make_handler(
             ctx.spawn(Job(process_type, content_id, payload={"item": item}))
 
     return DiscoveryHandler(
-        _fetch,
-        id_func or _id,
-        process_func or _process,
-        process_type,
+        fetch=_fetch,
+        item_id=id_func or _id,
+        process_item=process_func or _process,
+        process_task_type=process_type,
         discovery_task_type=task_type,
         **kwargs,
     )
@@ -197,10 +197,10 @@ class TestDiscoveryProtocol:
             return []
 
         handler = DiscoveryHandler(
-            fetch,
-            lambda item: item,
-            lambda job, ctx, item, cid: processed.append(cid),
-            "child",
+            fetch=fetch,
+            item_id=lambda item: item,
+            process_item=lambda job, ctx, item, cid: processed.append(cid),
+            process_task_type="child",
         )
         key = _seen_cursor_key(task_type="discovery", process_type="child")
         ctx = _FakeCtx({key: _seen_cursor_value({encode_content_id("old-b")})})
@@ -217,10 +217,10 @@ class TestDiscoveryProtocol:
             return ["old-a", "old-b"] if page == 1 else []
 
         handler = DiscoveryHandler(
-            fetch,
-            lambda item: item,
-            lambda job, ctx, item, cid: processed.append(cid),
-            "child",
+            fetch=fetch,
+            item_id=lambda item: item,
+            process_item=lambda job, ctx, item, cid: processed.append(cid),
+            process_task_type="child",
         )
         key = _seen_cursor_key(task_type="discovery", process_type="child")
         ctx = _FakeCtx({key: _seen_cursor_value({encode_content_id("old-a"), encode_content_id("old-b")})})
@@ -341,10 +341,10 @@ class TestTerminationAndRediscovery:
             return list(source[start:start + PAGESIZE])
 
         handler = DiscoveryHandler(
-            flaky_fetch,
-            lambda item: str(item["id"]),
-            lambda job, ctx, item, cid: processed.append(cid),
-            "child",
+            fetch=flaky_fetch,
+            item_id=lambda item: str(item["id"]),
+            process_item=lambda job, ctx, item, cid: processed.append(cid),
+            process_task_type="child",
             discovery_task_type="discover",
         )
         job = Job("discover", "seed")
@@ -623,14 +623,24 @@ class TestDefenseAndValidation:
         handler_hints = get_type_hints(DiscoveryHandler.__init__)
         assert get_origin(handler_hints["scan_mode"]) is Literal
         assert get_args(handler_hints["scan_mode"]) == ("incremental", "full")
-        handler_params = list(inspect.signature(DiscoveryHandler.__init__).parameters)[1:]
-        assert handler_params[:5] == [
+        handler_sig = inspect.signature(DiscoveryHandler.__init__)
+        handler_params = list(handler_sig.parameters.values())[1:]
+        assert [p.name for p in handler_params[:5]] == [
             "fetch",
             "item_id",
             "process_item",
             "process_task_type",
             "group_key",
         ]
+        assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in handler_params)
+        # 禁止按位置构造 DiscoveryHandler
+        with pytest.raises(TypeError):
+            DiscoveryHandler(  # type: ignore[misc]
+                _pipeline_fetch,
+                _pipeline_id,
+                _pipeline_process,
+                "child",
+            )
 
         host = _FakeHost()
         # 禁止按关键字传入仅位置参数
@@ -711,10 +721,10 @@ class TestDefenseAndValidation:
             handler_bad_key(Job("discover", "s"), _make_ctx())
 
         handler_bad_fetch = DiscoveryHandler(
-            lambda j, c, p: "not-a-list",  # type: ignore[arg-type, return-value]
-            lambda i: "1",
-            lambda j, c, i, cid: None,
-            "child",
+            fetch=lambda j, c, p: "not-a-list",  # type: ignore[arg-type, return-value]
+            item_id=lambda i: "1",
+            process_item=lambda j, c, i, cid: None,
+            process_task_type="child",
             discovery_task_type="discover",
         )
         with pytest.raises(TaskLiteError, match="fetch"):

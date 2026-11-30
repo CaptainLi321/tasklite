@@ -13,7 +13,7 @@ import os
 import random
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -28,18 +28,20 @@ from ..utils.jsonutil import dumps as _json_dumps, loads as _json_loads
 
 # 可重试的瞬态 HTTP 状态码集合，由 HttpResponse.to_task_result() 与
 # ResponseStore.cached(..., ignore_statuses=...) 共用。
-RETRYABLE_STATUSES: tuple[int, ...] = (
-    408,
-    425,
-    429,
-    500,
-    502,
-    503,
-    504,
-    520,
-    521,
-    522,
-    524,
+RETRYABLE_STATUSES: frozenset[int] = frozenset(
+    {
+        408,
+        425,
+        429,
+        500,
+        502,
+        503,
+        504,
+        520,
+        521,
+        522,
+        524,
+    }
 )
 
 # 本地就地重试的单次等待封顶——大 max_inline_retries 下无封顶的指数递增等待会
@@ -205,6 +207,7 @@ class HttpResponse:
         status_code: int,
         headers: Mapping[str, str],
         body: bytes | str,
+        *,
         url: str = "",
     ) -> None:
         """初始化 HttpResponse。
@@ -504,17 +507,19 @@ class ResponseStore:
             raw_body = str(res).encode("utf-8")
         return status_code, headers, bytes(raw_body)
 
-    def has(self, key: str) -> bool:
+    def has(self, key: str, /) -> bool:
         """检查是否存在有效缓存响应。"""
         raise NotImplementedError
 
-    def get(self, key: str) -> HttpResponse | None:
+    def get(self, key: str, /) -> HttpResponse | None:
         """获取缓存响应，不存在返回 None。"""
         raise NotImplementedError
 
     def put(
         self,
         key: str,
+        /,
+        *,
         url: str,
         status_code: int,
         headers: Mapping[str, str],
@@ -530,7 +535,7 @@ class ResponseStore:
         /,
         *,
         key_func: Callable[..., str] | None = None,
-        ignore_statuses: Sequence[int] = RETRYABLE_STATUSES,
+        ignore_statuses: Collection[int] = RETRYABLE_STATUSES,
     ) -> Callable[..., HttpResponse]:
         """包装请求函数，提供透明的响应缓存拦截。
 
@@ -568,7 +573,7 @@ class ResponseStore:
                 or status_code in ignore_statuses
             ):
                 self.put(
-                    key=key,
+                    key,
                     url=url,
                     status_code=status_code,
                     headers=headers,
@@ -587,7 +592,7 @@ class SQLiteResponseStore(ResponseStore):
     使用独立的 SQLite 数据库文件保存原始 HTTP 响应，支持断电保护与并发读取。
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, /) -> None:
         """初始化 SQLite 响应存储库。
 
         Args:
@@ -625,12 +630,12 @@ class SQLiteResponseStore(ResponseStore):
             )
             conn.commit()
 
-    def has(self, key: str) -> bool:
+    def has(self, key: str, /) -> bool:
         with self._get_conn() as conn:
             cur = conn.execute("SELECT 1 FROM http_snapshots WHERE request_key = ?", (key,))
             return cur.fetchone() is not None
 
-    def get(self, key: str) -> HttpResponse | None:
+    def get(self, key: str, /) -> HttpResponse | None:
         with self._get_conn() as conn:
             cur = conn.execute(
                 "SELECT url, status_code, headers_json, body FROM http_snapshots WHERE request_key = ?",
@@ -649,6 +654,8 @@ class SQLiteResponseStore(ResponseStore):
     def put(
         self,
         key: str,
+        /,
+        *,
         url: str,
         status_code: int,
         headers: Mapping[str, str],
@@ -684,15 +691,17 @@ class MemoryResponseStore(ResponseStore):
     def __init__(self) -> None:
         self._data: dict[str, HttpResponse] = {}
 
-    def has(self, key: str) -> bool:
+    def has(self, key: str, /) -> bool:
         return key in self._data
 
-    def get(self, key: str) -> HttpResponse | None:
+    def get(self, key: str, /) -> HttpResponse | None:
         return self._data.get(key)
 
     def put(
         self,
         key: str,
+        /,
+        *,
         url: str,
         status_code: int,
         headers: Mapping[str, str],

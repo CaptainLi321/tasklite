@@ -198,6 +198,7 @@ class DiscoveryHandler:
 
     def __init__(
         self,
+        *,
         fetch: Callable[[DiscoveryJob, DiscoveryContext, int], list[Any]],
         item_id: Callable[[Any], str],
         process_item: Callable[[DiscoveryJob, DiscoveryContext, Any, str], None],
@@ -207,7 +208,7 @@ class DiscoveryHandler:
         scan_mode: Literal["incremental", "full"] = "incremental",
         on_missing: Callable[[DiscoveryJob, DiscoveryContext, list[str]], None] | None = None,
         discovery_task_type: str = "discovery",
-    ):
+    ) -> None:
         self.fetch = fetch
         self.item_id = item_id
         self.process_item = process_item
@@ -601,10 +602,10 @@ def register_discovery(
     validate_trigger(trigger)
 
     handler = DiscoveryHandler(
-        fetch,
-        item_id,
-        process_item,
-        process_task_type,
+        fetch=fetch,
+        item_id=item_id,
+        process_item=process_item,
+        process_task_type=process_task_type,
         group_key=group_key,
         max_pages=max_pages,
         scan_mode=scan_mode,

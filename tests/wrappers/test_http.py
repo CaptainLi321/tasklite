@@ -172,7 +172,7 @@ def test_sqlite_response_store_crud(tmp_path: Path) -> None:
     assert store.get(key) is None
 
     store.put(
-        key=key,
+        key,
         url="https://api.example.com/user/100",
         status_code=200,
         headers={"Content-Type": "application/json"},
@@ -192,7 +192,7 @@ def test_memory_response_store_crud() -> None:
     key = store.make_key("https://api.example.com/status")
 
     store.put(
-        key=key,
+        key,
         url="https://api.example.com/status",
         status_code=200,
         headers={},
@@ -919,7 +919,13 @@ def test_sqlite_response_store_wal_set_only_at_init(tmp_path: Path) -> None:
     assert mode.lower() == "wal"
 
     key = store.make_key("https://api.example.com/wal")
-    store.put(key, "https://api.example.com/wal", 200, {"X-Test": "1"}, b"ok")
+    store.put(
+        key,
+        url="https://api.example.com/wal",
+        status_code=200,
+        headers={"X-Test": "1"},
+        body=b"ok",
+    )
     assert store.has(key) is True
     resp = store.get(key)
     assert resp is not None and resp.body == b"ok"
@@ -929,7 +935,8 @@ def test_http_module_exports_and_removed_aliases(tmp_path: Path) -> None:
     """公开导出使用 ResponseStore 族与 RETRYABLE_STATUSES，不保留旧名别名。"""
     import tasklite.wrappers.http as http_mod
 
-    assert RETRYABLE_STATUSES == (408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524)
+    assert isinstance(RETRYABLE_STATUSES, frozenset)
+    assert RETRYABLE_STATUSES == frozenset({408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524})
     assert set(http_mod.__all__) == {
         "RETRYABLE_STATUSES",
         "parse_netscape_cookies",
@@ -945,21 +952,29 @@ def test_http_module_exports_and_removed_aliases(tmp_path: Path) -> None:
     for removed in ("SnapshotStore", "SQLiteSnapshotStore", "MemorySnapshotStore"):
         assert not hasattr(http_mod, removed)
 
-    # SQLiteResponseStore 接受 path 参数，不接受旧 db_path 参数
-    store = SQLiteResponseStore(path=tmp_path / "by_kw.db")
-    assert store.path == tmp_path / "by_kw.db"
+    # SQLiteResponseStore 的 path 为仅位置参数，不接受关键字或旧 db_path 参数
+    store = SQLiteResponseStore(tmp_path / "by_pos.db")
+    assert store.path == tmp_path / "by_pos.db"
+    with pytest.raises(TypeError):
+        SQLiteResponseStore(path=tmp_path / "by_kw.db")  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         SQLiteResponseStore(db_path=tmp_path / "legacy.db")  # type: ignore[call-arg]
 
 
-def test_http_signatures_positional_and_kw_only_constraints() -> None:
-    """make_key / cached / HttpExecutor 的仅位置参数与 kw-only 约束不可绕过。"""
+def test_http_signatures_positional_and_kw_only_constraints(tmp_path: Path) -> None:
+    """HttpResponse / ResponseStore 族 / HttpExecutor 的仅位置与 kw-only 约束不可绕过。"""
     import inspect
 
-    store = MemoryResponseStore()
+    mem_store = MemoryResponseStore()
+    sql_store = SQLiteResponseStore(tmp_path / "sig.db")
 
     def dummy_fetch(url: str, **kwargs: Any) -> HttpResponse:
         return HttpResponse(200, {}, b"ok", url=url)
+
+    # HttpResponse: url 为 kw-only
+    assert HttpResponse(200, {}, b"ok", url="https://api.test/a").url == "https://api.test/a"
+    with pytest.raises(TypeError):
+        HttpResponse(200, {}, b"ok", "https://api.test/a")  # type: ignore[misc]
 
     # ResponseStore.make_key: url 仅位置，其余 kw-only
     with pytest.raises(TypeError):
@@ -967,22 +982,84 @@ def test_http_signatures_positional_and_kw_only_constraints() -> None:
     with pytest.raises(TypeError):
         ResponseStore.make_key("https://api.test/a", "POST")  # type: ignore[misc]
 
+    # ResponseStore.has / get / put: key 仅位置，put 其余参数 kw-only
+    for store in (mem_store, sql_store):
+        key = store.make_key("https://api.test/item")
+        with pytest.raises(TypeError):
+            store.has(key=key)  # type: ignore[call-arg]
+        with pytest.raises(TypeError):
+            store.get(key=key)  # type: ignore[call-arg]
+        with pytest.raises(TypeError):
+            store.put(
+                key=key,  # type: ignore[call-arg]
+                url="https://api.test/item",
+                status_code=200,
+                headers={},
+                body=b"ok",
+            )
+        with pytest.raises(TypeError):
+            store.put(key, "https://api.test/item", 200, {}, b"ok")  # type: ignore[misc]
+
     # ResponseStore.cached: fetch_fn 仅位置，其余 kw-only，默认 ignore_statuses 为 RETRYABLE_STATUSES
     cached_sig = inspect.signature(ResponseStore.cached)
     assert cached_sig.parameters["ignore_statuses"].default == RETRYABLE_STATUSES
+    assert isinstance(cached_sig.parameters["ignore_statuses"].default, frozenset)
     with pytest.raises(TypeError):
-        store.cached(fetch_fn=dummy_fetch)  # type: ignore[call-arg]
+        mem_store.cached(fetch_fn=dummy_fetch)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
-        store.cached(dummy_fetch, lambda url: url)  # type: ignore[misc]
+        mem_store.cached(dummy_fetch, lambda url: url)  # type: ignore[misc]
 
     # HttpExecutor: store 仅位置，其余 kw-only，旧参数名不接受
     with pytest.raises(TypeError):
-        HttpExecutor(store=store)  # type: ignore[call-arg]
+        HttpExecutor(store=mem_store)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
-        HttpExecutor(store, 2)  # type: ignore[misc]
+        HttpExecutor(mem_store, 2)  # type: ignore[misc]
     with pytest.raises(TypeError):
-        HttpExecutor(snapshot_store=store)  # type: ignore[call-arg]
+        HttpExecutor(snapshot_store=mem_store)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         HttpExecutor(max_retries=1)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         HttpExecutor(retry_delay_base=0.5)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_outcome", "expected_cached"),
+    [
+        (408, "retry", False),
+        (425, "retry", False),
+        (429, "retry", False),
+        (500, "retry", False),
+        (501, "failure", False),
+        (505, "failure", False),
+        (507, "failure", False),
+        (200, "success", True),
+        (404, "failure", True),
+    ],
+)
+def test_retry_and_cache_status_semantics_matrix(
+    status_code: int,
+    expected_outcome: str,
+    expected_cached: bool,
+) -> None:
+    """精确验证重试结果判定与缓存保底规则两条正交路径的状态码语义。"""
+    resp = HttpResponse(status_code, {}, b"payload", url="https://api.test/status")
+    assert resp.to_task_result().outcome == expected_outcome
+
+    store = MemoryResponseStore()
+    cached_fetch = store.cached(
+        lambda url, **kwargs: HttpResponse(status_code, {}, b"payload", url=url),
+        ignore_statuses=(),
+    )
+    returned = cached_fetch("https://api.test/status")
+    assert returned.status_code == status_code
+    assert store.has(store.make_key("https://api.test/status")) is expected_cached
+
+    # ignore_statuses 接受任意 Collection[int]（含 set/frozenset）并追加排除
+    if expected_cached:
+        store_extra = MemoryResponseStore()
+        cached_extra = store_extra.cached(
+            lambda url, **kwargs: HttpResponse(status_code, {}, b"payload", url=url),
+            ignore_statuses={status_code},
+        )
+        cached_extra("https://api.test/status")
+        assert store_extra.has(store_extra.make_key("https://api.test/status")) is False
