@@ -29,7 +29,7 @@ def handler_a(job, ctx):
 
 
 def handler_retry(job, ctx):
-    if job.attempt_no < 2:
+    if ctx.attempt_no < 2:
         return TaskResult.retry(message="transient failure")
     return TaskResult.success()
 

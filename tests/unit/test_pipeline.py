@@ -13,7 +13,7 @@ from tasklite.engine.admission import RequeuePlan, RequeuePolicy
 from tasklite.engine.scheduler import OrderingPolicy
 from tasklite.engine.store import StateStore
 from tasklite.resource import CapacityResource, IntervalResource
-from tasklite.testing import in_process_workers, running, spawned_jobs
+from tasklite.testing import fake_ctx, in_process_workers, running, spawned_jobs
 from tasklite.utils.lockfile import release_lock, try_acquire_lock
 
 
@@ -644,7 +644,7 @@ class TestEnqueue:
         other_dir = tmp_path / "worker_cwd"
         base_dir.mkdir()
         other_dir.mkdir()
-        ctx = JobContext(Job("generate", "001"), frozenset(), frozenset(), {}, base_dir=base_dir)
+        ctx = fake_ctx(Job("generate", "001"), base_dir=base_dir)
         monkeypatch.chdir(other_dir)
         with pytest.raises(TaskLiteError, match="depends_on"):
             ctx.spawn(

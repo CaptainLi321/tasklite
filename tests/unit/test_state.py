@@ -106,7 +106,7 @@ class TestJobUidFromSnapshotAndTerminalRecords:
     def test_uid_extraction_and_corrupt_fallback(self):
         assert job_uid_from_snapshot(_jid("j")) == "t::j"
         assert job_uid_from_snapshot({"task_type": "t", "job_id": "j", "payload": {"k": 1}}) == "t::j"
-        assert job_uid_from_snapshot(Job._restore("t", "j", attempt_no=2).to_dict()) == "t::j"
+        assert job_uid_from_snapshot(Job._restore("t", "j").to_dict()) == "t::j"
 
         uid_a = job_uid_from_snapshot({"payload": {"k": 1}})
         assert uid_a.startswith("_unknown::")

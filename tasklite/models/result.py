@@ -15,10 +15,10 @@ from typing import Any, Literal
 
 from ..exceptions import TaskLiteError
 
-TaskResultStatus = Literal["success", "failure", "retry"]
+Outcome = Literal["success", "failure", "retry"]
 
 _CONSTRUCT_TOKEN = object()
-_VALID_STATUSES: frozenset[str] = frozenset({"success", "failure", "retry"})
+_VALID_OUTCOMES: frozenset[str] = frozenset({"success", "failure", "retry"})
 
 
 def validate_strict_json_value(value: Any, *, path: str) -> Any:
@@ -106,9 +106,9 @@ def _validate_message(message: Any) -> str | None:
 class TaskResult:
     """任务 handler 的唯一合法返回类型。"""
 
-    __slots__ = ("_status", "_message", "_metadata", "_consume_budget")
+    __slots__ = ("_outcome", "_message", "_metadata", "_consume_budget")
 
-    _status: TaskResultStatus
+    _outcome: Outcome
     _message: str | None
     _metadata: dict[str, Any]
     _consume_budget: bool
@@ -117,7 +117,7 @@ class TaskResult:
         self,
         _token: object = None,
         *,
-        status: TaskResultStatus = "success",
+        outcome: Outcome = "success",
         message: str | None = None,
         metadata: dict[str, Any] | None = None,
         consume_budget: bool = False,
@@ -127,15 +127,15 @@ class TaskResult:
                 "TaskResult cannot be instantiated directly; "
                 "use TaskResult.success(), TaskResult.failure(), or TaskResult.retry()"
             )
-        if status not in _VALID_STATUSES:
-            raise TaskLiteError(f"Invalid TaskResult status: {status!r}")
+        if outcome not in _VALID_OUTCOMES:
+            raise TaskLiteError(f"Invalid TaskResult outcome: {outcome!r}")
         if type(consume_budget) is not bool:
             raise TaskLiteError(
                 f"consume_budget must be a bool, got {type(consume_budget).__name__}"
             )
         validated_msg = _validate_message(message)
         validated_meta = validate_strict_json_object(metadata, field_name="metadata")
-        object.__setattr__(self, "_status", status)
+        object.__setattr__(self, "_outcome", outcome)
         object.__setattr__(self, "_message", validated_msg)
         object.__setattr__(self, "_metadata", validated_meta)
         object.__setattr__(self, "_consume_budget", consume_budget)
@@ -150,7 +150,7 @@ class TaskResult:
         """构造成功结果。"""
         return cls(
             _CONSTRUCT_TOKEN,
-            status="success",
+            outcome="success",
             message=message,
             metadata=metadata,
             consume_budget=False,
@@ -166,7 +166,7 @@ class TaskResult:
         """构造永久失败结果（不自动重试）。"""
         return cls(
             _CONSTRUCT_TOKEN,
-            status="failure",
+            outcome="failure",
             message=message,
             metadata=metadata,
             consume_budget=False,
@@ -183,16 +183,16 @@ class TaskResult:
         """构造显式重试结果（``consume_budget`` 默认 ``True``）。"""
         return cls(
             _CONSTRUCT_TOKEN,
-            status="retry",
+            outcome="retry",
             message=message,
             metadata=metadata,
             consume_budget=consume_budget,
         )
 
     @property
-    def status(self) -> TaskResultStatus:
-        """结果状态（``"success"`` | ``"failure"`` | ``"retry"``）。"""
-        return self._status
+    def outcome(self) -> Outcome:
+        """单次执行结果（``"success"`` | ``"failure"`` | ``"retry"``）。"""
+        return self._outcome
 
     @property
     def message(self) -> str | None:
@@ -219,28 +219,28 @@ class TaskResult:
         if type(other) is not TaskResult:
             return NotImplemented
         return (
-            self._status == other._status
+            self._outcome == other._outcome
             and self._message == other._message
             and self._metadata == other._metadata
             and self._consume_budget == other._consume_budget
         )
 
     def __repr__(self) -> str:
-        if self._status == "retry":
+        if self._outcome == "retry":
             return (
                 f"TaskResult.retry(message={self._message!r}, "
                 f"metadata={self._metadata!r}, "
                 f"consume_budget={self._consume_budget!r})"
             )
         return (
-            f"TaskResult.{self._status}(message={self._message!r}, "
+            f"TaskResult.{self._outcome}(message={self._message!r}, "
             f"metadata={self._metadata!r})"
         )
 
 
 __all__ = [
+    "Outcome",
     "TaskResult",
-    "TaskResultStatus",
     "validate_strict_json_object",
     "validate_strict_json_value",
 ]

@@ -228,7 +228,7 @@ def _make_launch_spec(job: Job) -> WorkerLaunchSpec:
     return WorkerLaunchSpec(
         handler=lambda j, c: TaskResult.success(),
         job=job,
-        job_context=JobContext(job, frozenset(), frozenset(), {}),
+        job_context=JobContext._create(job, frozenset(), frozenset(), {}),
         execution_id=_EXECUTION_ID,
         timeout_seconds=60.0,
         run_id=_RUN_ID,

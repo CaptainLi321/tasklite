@@ -52,7 +52,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 def make_ctx(job: Job) -> JobContext:
     """最小 JobContext 装配（声明默认空）。"""
-    return JobContext(job, success_job_uids=set(), failed_job_uids=set(), cursors={})
+    return JobContext._create(job, set(), set(), {})
 
 
 def make_spec(

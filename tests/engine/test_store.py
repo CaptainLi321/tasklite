@@ -242,7 +242,7 @@ class TestApplyRetry:
     """apply_retry 重试重入队。"""
 
     def _retry_job_snapshot(self) -> dict:
-        return Job._restore("t", "1", attempt_no=2).to_dict()
+        return Job._restore("t", "1").to_dict()
 
     def test_commit_path_requeues_front(self):
         store, state, _ = _make_store()

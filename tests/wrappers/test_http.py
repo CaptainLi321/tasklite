@@ -705,11 +705,11 @@ class TestHttpTaskLiteIntegration:
 
 
 
-@pytest.mark.parametrize("code,status", [(200, "success"), (302, "success"), (404, "failure"), (429, "retry"), (503, "retry")])
-def test_response_explicit_task_result(code, status):
+@pytest.mark.parametrize("code,outcome", [(200, "success"), (302, "success"), (404, "failure"), (429, "retry"), (503, "retry")])
+def test_response_explicit_task_result(code, outcome):
     response = HttpResponse(status_code=code, headers={"Retry-After": "12"}, body=b"body")
     result = response.to_task_result()
-    assert result.status == status
+    assert result.outcome == outcome
     assert result.message == f"HTTP {code}"
     assert result.metadata["status_code"] == code
     if code == 429:

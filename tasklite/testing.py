@@ -542,42 +542,42 @@ def fake_ctx(
     job: Job,
     *,
     successes: Iterable[str] | None = None,
-    artifacts: dict[str, dict[str, dict[str, str]]] | None = None,
-    protected_roots: tuple[str | Path, ...] = (),
-    failed: Iterable[str] | None = None,
+    failures: Iterable[str] | None = None,
     cursors: dict[str, str] | None = None,
+    attempt_no: int = 1,
     tmp_root: Any | None = None,
     base_dir: str | Path | None = None,
     known_job_uids: Iterable[str] | None = None,
     files: Mapping[str, Any] | None = None,
+    protected_roots: tuple[str | Path, ...] = (),
 ) -> JobContext:
     """构造 handler 单测用 JobContext。
 
     Args:
         job: 测试目标 job。
-        successes: 已成功完成的 uid 集合（依赖闭合与产物引用命中源）。
-        artifacts: 按生产者 UID 注入具名成功描述；仍须显式提供 successes 和直接依赖。
-        protected_roots: 不可声明为产物的框架状态目录。
-        failed: 已进失败档案的 uid 集合。
+        successes: 已成功完成的 uid 集合（依赖闭合命中源）。
+        failures: 已进失败档案的 uid 集合。
         cursors: 游标初值映射（``ctx.get_cursor`` 命中源）。
+        attempt_no: 本次模拟执行的物理序号（默认 1，须为正整数）。
         tmp_root: 提供时在其下创建一次性临时目录作为相对路径解析基准（``base_dir``）。
             目录清理由调用方的 tmp_root 机制（如 pytest tmp_path 的会话级
             回收）统一承担。
         base_dir: 相对路径解析基准目录（默认当前工作目录）。
         known_job_uids: 允许被引用的已知 Job UID 集合（派生校验用）。
-        files: 预声明文件规范字典（默认继承 job.files）。
+        files: 预声明或已解析文件规范映射（默认继承 ``job.files``）。
+        protected_roots: 不可声明为产物的框架状态目录。
 
     Returns:
         JobContext: 内部容器结构由本函数兜底装配的真实上下文实例。
     """
     if tmp_root is not None and base_dir is None:
         base_dir = Path(tempfile.mkdtemp(dir=str(tmp_root)))
-    return JobContext(
+    return JobContext._create(
         job,
         set(successes) if successes is not None else set(),
-        set(failed) if failed is not None else set(),
+        set(failures) if failures is not None else set(),
         dict(cursors) if cursors is not None else {},
-        artifact_descriptions=artifacts,
+        attempt_no=attempt_no,
         protected_roots=protected_roots,
         base_dir=base_dir,
         known_job_uids=frozenset(known_job_uids) if known_job_uids is not None else None,

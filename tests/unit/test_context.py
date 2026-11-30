@@ -159,7 +159,7 @@ class TestContextFilesAndReferences:
         ctx = fake_ctx(
             job,
             successes=["build::one"],
-            artifacts={"build::one": {"bundle": {"path": str(folder)}}},
+            files={"bundle": FileSpec(folder, role="input")},
         )
         assert ctx.file_path("bundle") == folder
         assert ctx.declare_file("bundle", source) == folder
@@ -167,7 +167,6 @@ class TestContextFilesAndReferences:
         no_dep_ctx = fake_ctx(
             Job("consume", "two"),
             successes=["build::one"],
-            artifacts={"build::one": {"bundle": {"path": str(folder)}}},
         )
         with pytest.raises(TaskLiteError, match="not in explicit direct depends_on"):
             no_dep_ctx.declare_file("source", source)
@@ -175,7 +174,6 @@ class TestContextFilesAndReferences:
         unpub_ctx = fake_ctx(
             Job("consume", "three", depends_on=["build::one"]),
             successes=["build::one"],
-            artifacts={"build::one": {}},
         )
         with pytest.raises(TaskLiteError, match="did not publish output"):
             unpub_ctx.declare_file("source", source)

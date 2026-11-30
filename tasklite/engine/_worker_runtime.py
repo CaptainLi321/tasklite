@@ -140,9 +140,9 @@ def run_worker_entry(spec: WorkerLaunchSpec) -> None:
     ignore_worker_stop_signals()
     handler_func = spec.handler
     job = spec.job
-    if getattr(spec, "attempt_no", None) is not None:
-        job._attempt_no = spec.attempt_no
     ctx = spec.job_context
+    if getattr(spec, "attempt_no", None) is not None:
+        ctx._attempt_no = spec.attempt_no
     job_uid = job.uid
     execution_id = spec.execution_id
     if not execution_id:
@@ -169,7 +169,7 @@ def run_worker_entry(spec: WorkerLaunchSpec) -> None:
         try:
             raw_result = handler_func(job, ctx)
             if isinstance(raw_result, TaskResult):
-                if raw_result.status == "success":
+                if raw_result.outcome == "success":
                     _write_result(
                         build_success_result_frame(
                             message=raw_result.message,
@@ -178,7 +178,7 @@ def run_worker_entry(spec: WorkerLaunchSpec) -> None:
                             cursor_updates=dict(ctx._cursor_updates),
                         )
                     )
-                elif raw_result.status == "failure":
+                elif raw_result.outcome == "failure":
                     _write_result(
                         build_failure_result_frame(
                             raw_result.message,

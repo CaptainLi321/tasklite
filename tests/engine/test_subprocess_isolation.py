@@ -66,7 +66,7 @@ def child_handler(job: Job, ctx) -> TaskResult:
 
 
 def interrupted_handler(job: Job, ctx) -> TaskResult:
-    if job.attempt_no > 1:
+    if ctx.attempt_no > 1:
         return TaskResult.success(metadata={"recovered": True})
     for filename, allowed in (("authorized.txt", True), ("retained.txt", False)):
         path = Path(ctx.declare_file(filename, FileSpec(ctx._base_dir / "output" / filename, role="output", delete_on_failure=allowed)))

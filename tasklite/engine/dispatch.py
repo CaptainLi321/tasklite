@@ -350,7 +350,6 @@ class DispatchMachine:
                 raise
             guard.execution_id = execution_id
             guard.attempt_no = attempt_no
-            job._attempt_no = attempt_no
             job_snapshot["attempt_no"] = attempt_no
             job_snapshot["run_id"] = effective_run_id
             job_snapshot["started_at"] = running_at
@@ -490,7 +489,12 @@ class DispatchMachine:
         store = self._store
         assert guard.execution_id is not None and guard.attempt_no is not None
         task = self._tasks.lookup(job.task_type)
-        ctx = self._build_context(job, store.state, files=resolved_files)
+        ctx = self._build_context(
+            job,
+            store.state,
+            files=resolved_files,
+            attempt_no=guard.attempt_no,
+        )
         logger.info(f"RUN: {guard.job_uid}")
         guard.ensure_allowed()
 
@@ -545,15 +549,17 @@ class DispatchMachine:
         job: Job,
         state: "PipelineState",
         files: Mapping[str, FileSpec] | None = None,
+        attempt_no: int = 1,
     ) -> JobContext:
         """组装执行上下文（已完成状态快照随 ctx 下发子进程）。"""
         # 不变式：successes/failed 活索引在快照边界冻结为 frozenset——
         # JobContext 持有的必须是派发时刻快照，绝不引用活集合。
-        return JobContext(
+        return JobContext._create(
             job,
             frozenset(state.success_uids),
             frozenset(state.failed_uids),
             dict(state.cursors),
+            attempt_no=attempt_no,
             protected_roots=self._store.path_policy.protected_paths,
             base_dir=self._store.base_dir,
             known_job_uids=frozenset(

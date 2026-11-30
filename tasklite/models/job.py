@@ -1,7 +1,7 @@
-"""Job 逻辑实例：业务身份、有效配置与只读执行观察字段。
+"""Job 逻辑实例：业务身份与有效配置。
 
-身份不变式：uid 仅由 task_type 与 job_id 确定；执行编号由后端进入
-running 的事务分配，跨 Run 单调递增，与重试预算相互独立。
+身份不变式：uid 仅由 task_type 与 job_id 确定；不携带执行期账目
+（执行编号属于 Attempt 层，由 JobContext.attempt_no 暴露）。
 """
 from __future__ import annotations
 
@@ -99,17 +99,6 @@ def _normalize_depends_on(depends_on: Any) -> list[str]:
     return normalized
 
 
-def _validate_attempt_no(attempt_no: Any) -> None:
-    """attempt_no 入口校验：非 bool 的 int 且 >= 1（1 起始含首次执行）。"""
-    if not isinstance(attempt_no, int) or isinstance(attempt_no, bool):
-        raise TaskLiteError(
-            f"attempt_no must be an int, got {type(attempt_no).__name__} "
-            f"({attempt_no!r})"
-        )
-    if attempt_no < 1:
-        raise TaskLiteError(f"attempt_no must be >= 1, got {attempt_no}")
-
-
 class Job:
     """具有稳定身份的逻辑实例（uid = make_job_uid(task_type, job_id) 身份不变）。
 
@@ -161,9 +150,6 @@ class Job:
             validate_trigger(trigger)
         self.trigger = trigger
 
-        # 实例位：公开构造初始化为默认初态，恢复路径统一经 _restore 挂载
-        self._attempt_no: int = 1
-
     @classmethod
     def _restore(
         cls,
@@ -177,11 +163,10 @@ class Job:
         max_retries_per_run: int | None = None,
         timeout_seconds: int | float | None = None,
         trigger: str | None = None,
-        attempt_no: int = 1,
     ) -> Job:
-        """内部恢复入口：重建有效配置并挂载执行编号。"""
+        """内部恢复入口：允许从字典形式文件快照重建逻辑实例。"""
         restored_files = _normalize_files(files, allow_dict=True)
-        job = cls(
+        return cls(
             task_type,
             job_id,
             payload=payload,
@@ -192,14 +177,6 @@ class Job:
             timeout_seconds=timeout_seconds,
             trigger=trigger,
         )
-        _validate_attempt_no(attempt_no)
-        job._attempt_no = attempt_no
-        return job
-
-    @property
-    def attempt_no(self) -> int:
-        """当前执行编号；由框架持久进入 running 时分配，与预算无关。"""
-        return self._attempt_no
 
     def to_dict(self) -> dict[str, Any]:
         """捕获独立配置快照。"""
@@ -239,7 +216,6 @@ class Job:
             max_retries_per_run=data.get("max_retries_per_run"),
             timeout_seconds=data.get("timeout_seconds"),
             trigger=data.get("trigger"),
-            attempt_no=data["attempt_no"] if data.get("attempt_no") is not None else 1,
         )
 
     @property

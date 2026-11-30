@@ -466,7 +466,7 @@ def test_external_enqueue_rejects_missing_dependency(tmp_path):
 def test_spawn_dependency_order_contract(tmp_path):
     """父声明 A 后 B 依赖 A 合法，反序不合法；仅引用派发时已知、父及此前声明的 Job。"""
     parent = Job("gen", "root")
-    ctx = JobContext(
+    ctx = JobContext._create(
         parent,
         frozenset(),
         frozenset(),
@@ -496,7 +496,7 @@ def test_cross_worker_future_spawn_not_valid_dependency(tmp_path):
     """跨 worker 未来产出不作为依赖证据（不在已知集合中直接拒绝）。"""
     parent = Job("gen", "root")
     # worker 派发时，known_job_uids 确定
-    ctx = JobContext(
+    ctx = JobContext._create(
         parent,
         frozenset(),
         frozenset(),

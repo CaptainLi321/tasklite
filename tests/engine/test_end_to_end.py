@@ -49,9 +49,9 @@ def flaky_first_attempt_handler(job, ctx):
 
 def attempt_aware_retry_handler(job, ctx):
     assert "attempt_no" not in job.to_dict()
-    if job.attempt_no < 3:
-        return TaskResult.retry(message=f"transient on attempt {job.attempt_no}")
-    return TaskResult.success(metadata={"final_attempt": job.attempt_no})
+    if ctx.attempt_no < 3:
+        return TaskResult.retry(message=f"transient on attempt {ctx.attempt_no}")
+    return TaskResult.success(metadata={"final_attempt": ctx.attempt_no})
 
 
 def always_transient_handler(job, ctx):

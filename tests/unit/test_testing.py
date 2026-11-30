@@ -63,10 +63,22 @@ class TestFakeCtxBasics:
         job = _job()
         ctx = fake_ctx(job)
         assert ctx.job is job
+        assert ctx.attempt_no == 1
         assert not hasattr(ctx, "has_succeeded")
         assert not hasattr(ctx, "has_failed")
         assert not hasattr(ctx, "succeeded_or_failed_job_uids")
         assert ctx.get_cursor("any") is None
+
+        ctx3 = fake_ctx(job, attempt_no=3, failures=["other::1"])
+        assert ctx3.attempt_no == 3
+        with pytest.raises(AttributeError):
+            ctx3.attempt_no = 4  # type: ignore[misc]
+        for bad_attempt in (0, -1, True, "2"):
+            with pytest.raises(TaskLiteError, match="attempt_no"):
+                fake_ctx(job, attempt_no=bad_attempt)  # type: ignore[arg-type]
+        for removed_kw in ({"failed": ["a::1"]}, {"artifacts": {}}):
+            with pytest.raises(TypeError):
+                fake_ctx(job, **removed_kw)  # type: ignore[call-arg]
 
     def test_cursors_mapping_visible_and_isolated(self):
         ctx = fake_ctx(_job(), cursors={"high_water": "2026-01-01"})
@@ -206,7 +218,7 @@ class TestFakeCtxAuthorizationAndInvariants:
             fake_ctx(
                 job,
                 successes=["prod::1"],
-                artifacts={"prod::1": {"report": {"path": str(out_file)}}},
+                files={"input_art": FileSpec(out_file, role="input")},
             )
 
     def test_test_context_does_not_delete_in_protected_roots(self, tmp_path):

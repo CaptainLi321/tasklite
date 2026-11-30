@@ -30,21 +30,49 @@ from .artifact import (
 from .job import Job
 
 
+_CONTEXT_CONSTRUCT_TOKEN = object()
+
+
+def _validate_attempt_no(attempt_no: Any) -> int:
+    """校验执行编号：必须为非 bool 的 int 且 >= 1。"""
+    if not isinstance(attempt_no, int) or isinstance(attempt_no, bool):
+        raise TaskLiteError(
+            f"attempt_no must be an int, got {type(attempt_no).__name__} "
+            f"({attempt_no!r})"
+        )
+    if attempt_no < 1:
+        raise TaskLiteError(f"attempt_no must be >= 1, got {attempt_no}")
+    return attempt_no
+
+
 class JobContext:
-    """传给 handler 的执行上下文：spawn / 产物声明 / 游标。"""
+    """传给 handler 的单次物理执行上下文：执行编号 / spawn / 产物声明 / 游标。
+
+    禁止直接调用 ``JobContext(...)`` 构造；运行时由框架内部构造，测试场景请使用
+    ``tasklite.testing.fake_ctx(...)``。
+    """
 
     def __init__(
         self,
-        job: Job,
-        success_job_uids: set | frozenset,
-        failed_job_uids: set | frozenset,
-        cursors: dict[str, str],
+        _token: object = None,
+        *,
+        job: Job | None = None,
+        success_job_uids: set[str] | frozenset[str] = frozenset(),
+        failed_job_uids: set[str] | frozenset[str] = frozenset(),
+        cursors: dict[str, str] | None = None,
+        attempt_no: int = 1,
         artifact_descriptions: dict[str, dict[str, dict[str, str]]] | None = None,
         protected_roots: tuple[str | Path, ...] = (),
         base_dir: str | Path | None = None,
         known_job_uids: frozenset[str] | set[str] | None = None,
         files: Mapping[str, Any] | None = None,
-    ):
+    ) -> None:
+        if _token is not _CONTEXT_CONSTRUCT_TOKEN or job is None:
+            raise TaskLiteError(
+                "JobContext cannot be instantiated directly; "
+                "it is constructed by the framework (use tasklite.testing.fake_ctx in tests)"
+            )
+        self._attempt_no: int = _validate_attempt_no(attempt_no)
         self._artifact_descriptions = copy.deepcopy(artifact_descriptions or {})
         self._protected_roots = tuple(protected_roots)
         self._base_dir: Path = (
@@ -82,8 +110,43 @@ class JobContext:
             if known_job_uids is not None
             else (frozenset(success_job_uids) | frozenset(failed_job_uids))
         )
-        self._cursors = cursors
+        self._cursors = cursors if cursors is not None else {}
         self._cursor_updates: dict[str, str | None] = {}
+
+    @classmethod
+    def _create(
+        cls,
+        job: Job,
+        success_job_uids: set[str] | frozenset[str],
+        failed_job_uids: set[str] | frozenset[str],
+        cursors: dict[str, str],
+        *,
+        attempt_no: int = 1,
+        artifact_descriptions: dict[str, dict[str, dict[str, str]]] | None = None,
+        protected_roots: tuple[str | Path, ...] = (),
+        base_dir: str | Path | None = None,
+        known_job_uids: frozenset[str] | set[str] | None = None,
+        files: Mapping[str, Any] | None = None,
+    ) -> JobContext:
+        """框架与测试辅助模块内部使用的受控构造入口。"""
+        return cls(
+            _CONTEXT_CONSTRUCT_TOKEN,
+            job=job,
+            success_job_uids=success_job_uids,
+            failed_job_uids=failed_job_uids,
+            cursors=cursors,
+            attempt_no=attempt_no,
+            artifact_descriptions=artifact_descriptions,
+            protected_roots=protected_roots,
+            base_dir=base_dir,
+            known_job_uids=known_job_uids,
+            files=files,
+        )
+
+    @property
+    def attempt_no(self) -> int:
+        """本次物理执行的全局单调序号（1 起始，跨 Run 单调递增）。"""
+        return self._attempt_no
 
     def _bind_pipe_sender(
         self,

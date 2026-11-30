@@ -12,15 +12,15 @@ state（PipelineState 六集合状态）、context（JobContext 执行上下文�
 from .artifact import FileSpec
 from .context import JobContext
 from .job import Job
-from .result import TaskResult, TaskResultStatus
+from .result import Outcome, TaskResult
 from .task import Task
 
 __all__ = [
     "FileSpec",
     "Job",
     "JobContext",
+    "Outcome",
     "Task",
     "TaskResult",
-    "TaskResultStatus",
 ]
 

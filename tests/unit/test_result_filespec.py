@@ -26,15 +26,21 @@ class TestTaskResultModel:
     """TaskResult 导出面、静态构造器、message 校验与不可变性。"""
 
     def test_exported_from_root_and_models(self):
+        from tasklite.models import Outcome
+        import tasklite.models as models_pkg
+
         assert TaskResult is ModelsTaskResult
         assert TaskResult is DirectTaskResult
         assert "TaskResult" in tasklite.__all__
+        assert "Outcome" in models_pkg.__all__
+        assert not hasattr(models_pkg, "TaskResultStatus")
+        assert Outcome is not None
 
     def test_direct_instantiation_and_positional_args_rejected(self):
         for bad_call in (
             lambda: TaskResult(),
             lambda: TaskResult("success"),
-            lambda: TaskResult(status="success"),
+            lambda: TaskResult(outcome="success"),
         ):
             with pytest.raises(TaskLiteError, match="cannot be instantiated directly"):
                 bad_call()
@@ -47,26 +53,27 @@ class TestTaskResultModel:
 
     def test_factories_defaults_fields_and_consume_budget(self):
         s_def = TaskResult.success()
-        assert (s_def.status, s_def.message, s_def.metadata, s_def.consume_budget) == (
+        assert (s_def.outcome, s_def.message, s_def.metadata, s_def.consume_budget) == (
             "success", None, {}, False
         )
+        assert not hasattr(s_def, "status")
         s_full = TaskResult.success(
             message="downloaded",
             metadata={"count": 3, "items": ["a", "b"], "nested": {"ok": True}},
         )
-        assert s_full.status == "success"
+        assert s_full.outcome == "success"
         assert s_full.message == "downloaded"
         assert s_full.metadata == {"count": 3, "items": ["a", "b"], "nested": {"ok": True}}
 
         f_def = TaskResult.failure()
-        assert (f_def.status, f_def.message, f_def.metadata, f_def.consume_budget) == (
+        assert (f_def.outcome, f_def.message, f_def.metadata, f_def.consume_budget) == (
             "failure", None, {}, False
         )
         f_full = TaskResult.failure(message="checksum mismatch", metadata={"expected": "abc"})
-        assert f_full.status == "failure" and f_full.message == "checksum mismatch"
+        assert f_full.outcome == "failure" and f_full.message == "checksum mismatch"
 
         r_def = TaskResult.retry()
-        assert (r_def.status, r_def.message, r_def.metadata, r_def.consume_budget) == (
+        assert (r_def.outcome, r_def.message, r_def.metadata, r_def.consume_budget) == (
             "retry", None, {}, True
         )
         r_no_budget = TaskResult.retry(
@@ -106,7 +113,7 @@ class TestTaskResultModel:
         assert res.metadata == {"nested": {"items": [1, 2]}}
 
         with pytest.raises(AttributeError, match="immutable"):
-            res.status = "failure"  # type: ignore[misc]
+            res.outcome = "failure"  # type: ignore[misc]
         with pytest.raises(AttributeError, match="immutable"):
             del res.message  # type: ignore[misc]
 

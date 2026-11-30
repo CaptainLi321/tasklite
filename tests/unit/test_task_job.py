@@ -155,12 +155,8 @@ class TestJobCreationAndIdentity:
         assert job.max_retries_per_run is None
         assert job.timeout_seconds is None
         assert job.trigger is None
-        assert job.attempt_no == 1
-        for removed in ("max_retries", "timeout_is_transient", "activation_no", "runtime", "first_enqueued_at"):
+        for removed in ("attempt_no", "max_retries", "timeout_is_transient", "activation_no", "runtime", "first_enqueued_at"):
             assert not hasattr(job, removed)
-
-        with pytest.raises(AttributeError):
-            job.attempt_no = 7  # type: ignore[misc]
 
         out_spec = FileSpec("tmp/1.jpg", role="output")
         full = Job(
@@ -317,11 +313,6 @@ class TestJobFieldValidation:
         with pytest.raises(TaskLiteError, match="trigger must be a non-empty str"):
             Job("t", "id", trigger=12)  # type: ignore[arg-type]
 
-    @pytest.mark.parametrize("bad_attempt_no", ["2", True, False, 0, -1, 1.5])
-    def test_from_dict_rejects_invalid_attempt_no(self, bad_attempt_no):
-        with pytest.raises(TaskLiteError, match="attempt_no must be"):
-            Job.from_dict({"task_type": "t", "job_id": "j", "attempt_no": bad_attempt_no})
-
 
 class TestJobSerializationAndWorkerResource:
     """Job.to_dict / Job.from_dict 往返、结构字段边界与 worker 资源注入。"""
@@ -336,10 +327,7 @@ class TestJobSerializationAndWorkerResource:
 
         minimal = Job.from_dict({"task_type": "t", "job_id": "j"})
         assert minimal.payload == {} and minimal.depends_on == [] and minimal.files == {}
-        assert minimal.resources is None and minimal.attempt_no == 1
-
-        explicit_att = Job.from_dict({"task_type": "t", "job_id": "j", "attempt_no": 3})
-        assert explicit_att.attempt_no == 3
+        assert minimal.resources is None and not hasattr(minimal, "attempt_no")
 
         user = {
             "timeout": 17,
@@ -378,7 +366,7 @@ class TestJobSerializationAndWorkerResource:
         assert recreated.max_retries_per_run == 5
         assert recreated.timeout_seconds == 7200
         assert recreated.trigger == "on_input_change"
-        assert recreated.attempt_no == 1
+        assert not hasattr(recreated, "attempt_no")
 
     def test_from_dict_required_and_removed_keys(self):
         with pytest.raises(KeyError):

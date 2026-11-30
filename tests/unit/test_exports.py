@@ -18,6 +18,8 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:
@@ -294,10 +296,14 @@ class TestMainSurfaceExports:
             tl.close()
 
     def test_job_context_internal_attributes_not_exposed(self):
-        """JobContext 仅暴露受控交互方法，不向外部暴露累积容器与内部路径配置属性。"""
-        from tasklite import Job, JobContext
+        """JobContext 禁止直接构造且仅暴露受控交互方法，不向外部暴露累积容器与内部路径配置属性。"""
+        from tasklite import Job, JobContext, TaskLiteError
+        from tasklite.testing import fake_ctx
 
-        ctx = JobContext(Job("t", "1"), frozenset(), frozenset(), {})
+        with pytest.raises(TaskLiteError, match="cannot be instantiated directly"):
+            JobContext(Job("t", "1"))  # type: ignore[call-arg]
+        ctx = fake_ctx(Job("t", "1"))
+        assert ctx.attempt_no == 1
         for attr in ("spawned_jobs", "cursor_updates", "base_dir", "output_roots"):
             assert not hasattr(ctx, attr), f"JobContext 不应暴露内部属性 {attr}"
 

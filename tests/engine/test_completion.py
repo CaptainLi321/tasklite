@@ -101,11 +101,9 @@ class CompletionEnv:
         if execution_id is None:
             identity = self.start_execution(job)
             execution_id, run_id, attempt_no = identity["execution_id"], identity["run_id"], identity["attempt_no"]
-        job._attempt_no = attempt_no
         snapshot = job.to_dict()
         self.store.finalize_intake_snapshot(snapshot, job.task_type)
         job.__dict__.update(Job.from_dict(snapshot).__dict__)
-        job._attempt_no = attempt_no
         snapshot["attempt_no"] = attempt_no
         if acquired is None:
             acquired = self.resources.acquire_all(job.task_type, job.resources, job_uid=job.uid)
@@ -262,7 +260,7 @@ class TestRetryBudget:
         attempt, = env.settled_attempts("t::j1")
         assert attempt["outcome"] == "retry"
         assert attempt["result"]["message"] == "connection blip"
-        assert entry.job.attempt_no == attempt["attempt_no"] == 1
+        assert entry.attempt_no == attempt["attempt_no"] == 1
         assert env.session.get_retry_count(job.uid) == 1
         assert env.session.is_retry_candidate(job.uid) is True
 
@@ -756,7 +754,7 @@ def test_declaration_environment_fault_preserves_running_state(tmp_path):
             ),
         )
     assert not isinstance(caught.value, Exception)
-    assert entry.job.attempt_no == 1
+    assert entry.attempt_no == 1
     assert not env.store.state.failed
 
 

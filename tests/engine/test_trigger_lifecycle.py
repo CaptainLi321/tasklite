@@ -132,7 +132,7 @@ def always_retry(job, ctx):
 def _record_child_call(ctx) -> int:
     calls = Path(ctx.job.payload["calls_file"])
     with calls.open("a", encoding="utf-8") as stream:
-        stream.write(f"{ctx.job.attempt_no}\n")
+        stream.write(f"{ctx.attempt_no}\n")
     return len(calls.read_text(encoding="utf-8").splitlines())
 
 
@@ -164,9 +164,9 @@ def spawn_same_child(job, ctx):
 
 
 def retry_again_then_succeed(job, ctx):
-    if job.attempt_no == 2:
+    if ctx.attempt_no == 2:
         return TaskResult.retry(message="second run has its own budget")
-    return TaskResult.success(metadata={"resumed_at": job.attempt_no})
+    return TaskResult.success(metadata={"resumed_at": ctx.attempt_no})
 
 
 @pytest.mark.parametrize(
@@ -225,10 +225,10 @@ def test_retry_candidate_and_later_ordinary_candidate_same_run(
 def test_zero_budget_retry_skips_gate_without_resetting_ordinary_candidate(tmp_path):
     calls_file = str(tmp_path / "output" / "child_calls.txt")
     with _pipeline(tmp_path, backend="memory") as pipeline:
-        evaluated: list[tuple[int, bool]] = []
+        evaluated: list[bool] = []
 
         def gate(ctx):
-            evaluated.append((ctx.job.attempt_no, ctx.has_succeeded))
+            evaluated.append(ctx.has_succeeded)
             return len(evaluated) == 1
 
         pipeline.register_trigger("gate", gate)
@@ -257,7 +257,7 @@ def test_zero_budget_retry_skips_gate_without_resetting_ordinary_candidate(tmp_p
             assert pipeline.run(install_signals=False) is None
         pipeline.stop()
 
-        assert evaluated == [(1, False), (1, True)]
+        assert evaluated == [False, True]
         with StateSnapshot.open(pipeline) as snap:
             records = list(snap.iter_attempts(job_uid="child::item"))
             assert [r["attempt_no"] for r in records] == [1, 2]

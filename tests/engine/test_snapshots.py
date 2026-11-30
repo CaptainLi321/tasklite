@@ -23,8 +23,8 @@ def dummy_handler(job, ctx):
 
 
 def retry_then_succeed_handler(job, ctx):
-    if job.attempt_no < 3:
-        return TaskResult.retry(message=f"attempt {job.attempt_no} failed")
+    if ctx.attempt_no < 3:
+        return TaskResult.retry(message=f"attempt {ctx.attempt_no} failed")
     return TaskResult.success(metadata={"final": True})
 
 

@@ -462,7 +462,7 @@ class TestAdmissionEvaluationTiming:
         outcome = env.dispatch.dispatch_next()
         if registered_as_retry:
             assert outcome.kind is DispatchKind.SPAWNED
-            assert outcome.entry.job.attempt_no == 1
+            assert outcome.entry.attempt_no == 1
         else:
             assert outcome.kind is DispatchKind.HANDLED_NO_SUBPROCESS
             assert "t::j1" not in env.store.state.queue_uids
