@@ -409,7 +409,14 @@ def test_discovery_defaults_always_and_job_once_override_across_runs(tmp_path):
     scan_calls = str(tmp_path / "output" / "scan_calls")
     with _pipeline(tmp_path) as pipeline:
         pipeline.register_task(Task("child", discovered_child))
-        register_discovery(pipeline, "discover", discover_page, discover_id, spawn_discovered, "child")
+        register_discovery(
+            pipeline,
+            "discover",
+            fetch=discover_page,
+            item_id=discover_id,
+            process_item=spawn_discovered,
+            process_task_type="child",
+        )
         pipeline.enqueue(Job("discover", "root", payload={"scan_calls": scan_calls}))
         with in_process_workers(pipeline):
             pipeline.run(install_signals=False)

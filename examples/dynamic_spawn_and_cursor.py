@@ -132,10 +132,10 @@ def run_demo() -> int:
             pipeline.register_task(Task("process_post", process_post))
             register_discovery(
                 pipeline,
-                task_type="discover_feed",
-                fetch_func=fetch_feed_page,
-                id_func=extract_post_id,
-                process_item_func=spawn_post_task,
+                "discover_feed",
+                fetch=fetch_feed_page,
+                item_id=extract_post_id,
+                process_item=spawn_post_task,
                 process_task_type="process_post",
             )
 

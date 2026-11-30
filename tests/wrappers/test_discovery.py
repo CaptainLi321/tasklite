@@ -1,9 +1,10 @@
 """Discovery 扫描协议、增量/全量分页去重、缺失检测与端到端派发回归测试。"""
 from __future__ import annotations
 
+import inspect
 import json
 import re
-from typing import Any
+from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import pytest
 
@@ -233,10 +234,10 @@ class TestDiscoveryProtocol:
         register_discovery(
             host,
             "discover",
-            _pipeline_fetch,
-            _pipeline_id,
-            _pipeline_process,
-            "child",
+            fetch=_pipeline_fetch,
+            item_id=_pipeline_id,
+            process_item=_pipeline_process,
+            process_task_type="child",
             trigger="always",
         )
         registered_task = host.registered[0]
@@ -251,10 +252,10 @@ class TestDiscoveryProtocol:
             register_discovery(
                 BrokenHost(),  # type: ignore[arg-type]
                 "discover",
-                _pipeline_fetch,
-                _pipeline_id,
-                _pipeline_process,
-                "child",
+                fetch=_pipeline_fetch,
+                item_id=_pipeline_id,
+                process_item=_pipeline_process,
+                process_task_type="child",
             )
 
 
@@ -521,7 +522,7 @@ class TestGroupIsolationAndEncoding:
         handler = _make_handler(
             source=source,
             pagesize=2,
-            group_key_func=lambda payload: f"g_{payload['group']}",
+            group_key=lambda payload: f"g_{payload['group']}",
             scan_mode="full",
             on_missing=lambda j, c, missing: missing_calls.append(list(missing)),
         )
@@ -553,7 +554,7 @@ class TestGroupIsolationAndEncoding:
         handler = _make_handler(
             source=source,
             pagesize=2,
-            group_key_func=lambda payload: f"g_{payload['group']}",
+            group_key=lambda payload: f"g_{payload['group']}",
             scan_mode="full",
             on_missing=lambda j, c, missing: missing_calls.append(list(missing)),
         )
@@ -596,32 +597,117 @@ class TestGroupIsolationAndEncoding:
 
 
 class TestDefenseAndValidation:
-    def test_registration_parameter_validation(self):
+    def test_register_discovery_signature_and_literal_contract(self):
+        sig = inspect.signature(register_discovery)
+        params = sig.parameters
+        assert params["host"].kind is inspect.Parameter.POSITIONAL_ONLY
+        assert params["task_type"].kind is inspect.Parameter.POSITIONAL_ONLY
+        for name in (
+            "fetch",
+            "item_id",
+            "process_item",
+            "process_task_type",
+            "group_key",
+            "resources",
+            "max_pages",
+            "trigger",
+            "scan_mode",
+            "on_missing",
+        ):
+            assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
+
+        hints = get_type_hints(register_discovery)
+        assert get_origin(hints["scan_mode"]) is Literal
+        assert get_args(hints["scan_mode"]) == ("incremental", "full")
+
+        handler_hints = get_type_hints(DiscoveryHandler.__init__)
+        assert get_origin(handler_hints["scan_mode"]) is Literal
+        assert get_args(handler_hints["scan_mode"]) == ("incremental", "full")
+        handler_params = list(inspect.signature(DiscoveryHandler.__init__).parameters)[1:]
+        assert handler_params[:5] == [
+            "fetch",
+            "item_id",
+            "process_item",
+            "process_task_type",
+            "group_key",
+        ]
+
         host = _FakeHost()
-        with pytest.raises(TaskLiteError, match="process_task_type"):
-            register_discovery(host, "d", _pipeline_fetch, _pipeline_id, _pipeline_process, "")
-        # 核心单射编码允许 task_type / process_task_type 含 '::'（与 models/task.py 单点一致）
-        register_discovery(
-            host, "ns::disc", _pipeline_fetch, _pipeline_id, _pipeline_process, "ns::child"
-        )
-        assert [entry.task_type for entry in host.registered] == ["ns::disc"]
-        with pytest.raises(TaskLiteError, match="max_pages"):
-            register_discovery(host, "d", _pipeline_fetch, _pipeline_id, _pipeline_process, "child", max_pages=0)
-        with pytest.raises(TaskLiteError, match="scan_mode"):
-            register_discovery(host, "d", _pipeline_fetch, _pipeline_id, _pipeline_process, "child", scan_mode="bogus")
-        with pytest.raises(TaskLiteError, match="picklable"):
-            register_discovery(
+        # 禁止按关键字传入仅位置参数
+        with pytest.raises(TypeError):
+            register_discovery(  # type: ignore[call-arg]
+                host=host,
+                task_type="d",
+                fetch=_pipeline_fetch,
+                item_id=_pipeline_id,
+                process_item=_pipeline_process,
+                process_task_type="child",
+            )
+        # 禁止按位置传入 kw-only 回调参数
+        with pytest.raises(TypeError):
+            register_discovery(  # type: ignore[misc]
                 host,
                 "d",
-                lambda j, c, p: [],
+                _pipeline_fetch,
                 _pipeline_id,
                 _pipeline_process,
                 "child",
             )
 
+    def test_registration_parameter_validation(self):
+        host = _FakeHost()
+        with pytest.raises(TaskLiteError, match="process_task_type"):
+            register_discovery(
+                host,
+                "d",
+                fetch=_pipeline_fetch,
+                item_id=_pipeline_id,
+                process_item=_pipeline_process,
+                process_task_type="",
+            )
+        # 核心单射编码允许 task_type / process_task_type 含 '::'（与 models/task.py 单点一致）
+        register_discovery(
+            host,
+            "ns::disc",
+            fetch=_pipeline_fetch,
+            item_id=_pipeline_id,
+            process_item=_pipeline_process,
+            process_task_type="ns::child",
+        )
+        assert [entry.task_type for entry in host.registered] == ["ns::disc"]
+        with pytest.raises(TaskLiteError, match="max_pages"):
+            register_discovery(
+                host,
+                "d",
+                fetch=_pipeline_fetch,
+                item_id=_pipeline_id,
+                process_item=_pipeline_process,
+                process_task_type="child",
+                max_pages=0,
+            )
+        with pytest.raises(TaskLiteError, match="scan_mode"):
+            register_discovery(
+                host,
+                "d",
+                fetch=_pipeline_fetch,
+                item_id=_pipeline_id,
+                process_item=_pipeline_process,
+                process_task_type="child",
+                scan_mode="bogus",  # type: ignore[arg-type]
+            )
+        with pytest.raises(TaskLiteError, match="picklable"):
+            register_discovery(
+                host,
+                "d",
+                fetch=lambda j, c, p: [],
+                item_id=_pipeline_id,
+                process_item=_pipeline_process,
+                process_task_type="child",
+            )
+
     def test_runtime_input_and_payload_validation(self):
-        handler_bad_key = _make_handler(source=[{"id": 1}], group_key_func=lambda payload: "")
-        with pytest.raises(TaskLiteError, match="group_key_func"):
+        handler_bad_key = _make_handler(source=[{"id": 1}], group_key=lambda payload: "")
+        with pytest.raises(TaskLiteError, match="group_key"):
             handler_bad_key(Job("discover", "s"), _make_ctx())
 
         handler_bad_fetch = DiscoveryHandler(
@@ -631,7 +717,7 @@ class TestDefenseAndValidation:
             "child",
             discovery_task_type="discover",
         )
-        with pytest.raises(TaskLiteError, match="fetch_func"):
+        with pytest.raises(TaskLiteError, match="fetch"):
             handler_bad_fetch(Job("discover", "s"), _make_ctx())
 
         handler = _make_handler(source=[{"id": 1}])
@@ -735,11 +821,11 @@ def test_pipeline_rediscovery_end_to_end():
         register_discovery(
             pipeline,
             "rt_disc",
-            _pipeline_fetch,
-            _pipeline_id,
-            _pipeline_process,
-            "rt_child",
-            group_key_func=_pipeline_group_key,
+            fetch=_pipeline_fetch,
+            item_id=_pipeline_id,
+            process_item=_pipeline_process,
+            process_task_type="rt_child",
+            group_key=_pipeline_group_key,
         )
         pipeline.register_task(Task("rt_child", _pipeline_child))
         with in_process_workers(pipeline):
@@ -778,10 +864,10 @@ def test_bad_child_fails_parent_without_partial_publish():
         register_discovery(
             pipeline,
             "rt_disc_bad",
-            _pipeline_fetch,
-            _pipeline_id,
-            _pipeline_bad_process,
-            "rt_child",
+            fetch=_pipeline_fetch,
+            item_id=_pipeline_id,
+            process_item=_pipeline_bad_process,
+            process_task_type="rt_child",
         )
         pipeline.register_task(Task("rt_child", _pipeline_child))
         with in_process_workers(pipeline):

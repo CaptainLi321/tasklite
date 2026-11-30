@@ -18,8 +18,8 @@
 
 参数与行为要点：
 - ``process_task_type``（必填）：process 子任务的 task_type，与
-  ``group_key_func`` 一起确定独立的 seen 游标范围。
-- ``group_key_func``（可选）：作 job_id 命名空间前缀，同时隔离不同组的
+  ``group_key`` 一起确定独立的 seen 游标范围。
+- ``group_key``（可选）：作 job_id 命名空间前缀，同时隔离不同组的
   seen 游标，防止跨分组内容 id 碰撞或缺失报告串组。
 - 坏 item 由 process 子任务的任务层重试/失败档案吸收；discovery 在 process
   回调成功并随父任务成功发布后将其记入 seen，不读取子任务终态。
@@ -53,10 +53,10 @@ T2. 当且仅当整页命中时，才说明「本页及以后全是旧内容」�
       - 单页**部分**命中不算终止：必须继续翻页（本页前半仍有新内容，
         后续页仍可能有新内容）。
 T3. 仅「完整扫描」结束（整页命中或空页）才返回成功。中途停止（job 失败/
-    重启、id_func 异常中断）**不得**视为完整——seen 游标只在父任务成功时
+    重启、item_id 异常中断）**不得**视为完整——seen 游标只在父任务成功时
     提交，未完成的扫描必须在下一次运行完整重扫（重不漏由确定性 job_id +
     提交去重吸收）。
-    **退化路径例外**：max_pages 截断与 id_func 全失败早停两处实现返回
+    **退化路径例外**：max_pages 截断与 item_id 全失败早停两处实现返回
     **成功**并打醒目日志——语义上「未完整」由 discovery 默认
     trigger="always" 保证下一会话重扫；若用户将 trigger 覆盖为 once，截断后
     增量链静默死亡（漏内容且无失败信号），需自行权衡。
@@ -88,7 +88,7 @@ S4. 成员判定必须覆盖本组游标中的全部已见 content_id。
 - job_id 派生 = ``encode_content_id(prefix + content_id)``：content_id
   是框架编码后的单射转义形式（干净 id 原样、脏 id UTF-8 字节百分号转义、
   超长截断 + sha256 指纹，不含 ``::``），**直接**用作子任务 job_id。
-  ``group_key_func`` 返回值作命名空间前缀（防跨组 id 碰撞）并隔离 seen
+  ``group_key`` 返回值作命名空间前缀（防跨组 id 碰撞）并隔离 seen
   游标。派生必须与 ``process_task_type`` 的已见判定一致（同一 content_id）。
 
 ------------------------------------------------------------------------------
@@ -115,7 +115,7 @@ V1. 契约正确性必须由回归测试固定，至少覆盖：首次全量扫�
     → 空页终止）；中间翻页运行（部分命中页继续翻，整页命中终止）；重新发现
     含新内容（新 id 被处理，旧 id 被跳过）；源端删除场景（删中间/删最旧/删最新
     → 不重不漏）；崩溃重跑（seen 游标未推进 → 完整重扫 → 去重吸收）；
-    max_pages 截断不触发 on_missing；id_func 全失败早停不触发
+    max_pages 截断不触发 on_missing；item_id 全失败早停不触发
     on_missing；多 cursor_key 组共享 process_task_type 时 on_missing
     只报本组。
 """
@@ -124,7 +124,7 @@ from __future__ import annotations
 import logging
 import pickle
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from ..exceptions import TaskLiteError
 from ..models.result import TaskResult
@@ -184,11 +184,11 @@ class DiscoveryHandler:
     可被任何实现这两个协议的宿主直接复用；TaskLite 只是框架默认宿主。
 
     框架负责契约规定的全部语义：
-      - 从第 1 页起逐页扫描，page 由框架传入，用户 fetch_func 只拉一页；
+      - 从第 1 页起逐页扫描，page 由框架传入，用户 fetch 只拉一页；
       - 「已见」判定 = 本工具 seen 游标成员判定，完整集合由工具维护；
       - 整页命中或空页才终止；崩溃即整轮重扫，seen 游标只在父任务成功时
         原子发布；
-      - 每个新 item 以编码后的 content_id 交给 ``process_item_func``，
+      - 每个新 item 以编码后的 content_id 交给 ``process_item``，
         用户在其中 spawn 子任务，job_id 直接用框架传入的 content_id；
       - 防源端删除与记录漂移由「完整 seen 游标 + 整页命中」保证。
 
@@ -198,23 +198,23 @@ class DiscoveryHandler:
 
     def __init__(
         self,
-        fetch_func: Callable[[DiscoveryJob, DiscoveryContext, int], list[Any]],
-        id_func: Callable[[Any], str],
-        process_item_func: Callable[[DiscoveryJob, DiscoveryContext, Any, str], None],
+        fetch: Callable[[DiscoveryJob, DiscoveryContext, int], list[Any]],
+        item_id: Callable[[Any], str],
+        process_item: Callable[[DiscoveryJob, DiscoveryContext, Any, str], None],
         process_task_type: str,
-        group_key_func: Callable[[dict[str, Any]], str] | None = None,
+        group_key: Callable[[dict[str, Any]], str] | None = None,
         max_pages: int = 1000,
-        scan_mode: str = "incremental",
+        scan_mode: Literal["incremental", "full"] = "incremental",
         on_missing: Callable[[DiscoveryJob, DiscoveryContext, list[str]], None] | None = None,
         discovery_task_type: str = "discovery",
     ):
-        self.fetch_func = fetch_func
-        self.id_func = id_func
-        self.process_item_func = process_item_func
+        self.fetch = fetch
+        self.item_id = item_id
+        self.process_item = process_item
         # process 子任务的 task_type 与 discovery task_type、分组共同隔离 seen 游标。
         self.process_task_type = process_task_type
         self.discovery_task_type = discovery_task_type
-        self.group_key_func = group_key_func
+        self.group_key = group_key
         # 单次扫描的页数硬上限。持续更新的内容源可能永远无法整页命中
         # （新内容不断把旧内容顶到后面）——无上限时扫描无限翻页，直到超时
         # 被 TIMEOUT kill → Unknown → 失败档案不重试 → 发现链死亡。
@@ -226,7 +226,7 @@ class DiscoveryHandler:
             raise TaskLiteError(
                 f"scan_mode must be 'incremental' or 'full', got {scan_mode!r}"
             )
-        self.scan_mode = scan_mode
+        self.scan_mode: Literal["incremental", "full"] = scan_mode
         # full 模式可选的 missing 检测回调——扫描结束后把
         # 「已见但本次未扫到」的 content_id 差集交给业务（= 源端删除/缺失检测）。
         # 模块级可 pickle（spawn 约束）。
@@ -242,12 +242,12 @@ class DiscoveryHandler:
         key 长度 → 拼接边界可复原 → 不同 (key, cid) 对永不派生相同字符串
         （单射保持）。
         """
-        if self.group_key_func is None:
+        if self.group_key is None:
             return ""
-        key = self.group_key_func(job.payload)
+        key = self.group_key(job.payload)
         if not isinstance(key, str) or not key:
             raise TaskLiteError(
-                f"group_key_func must return a non-empty str, got {key!r}"
+                f"group_key must return a non-empty str, got {key!r}"
             )
         return f"{len(key)}:{key}"
 
@@ -327,9 +327,9 @@ class DiscoveryHandler:
     ) -> tuple[list[tuple[Any, str]], bool]:
         """逐 item 提取 (item, content_id)；返回 (entries, 页完整)。
 
-        id_func 逐 item 隔离——单个坏 item（抛异常/返回空串/非 str）跳过
+        item_id 逐 item 隔离——单个坏 item（抛异常/返回空串/非 str）跳过
         （不入任何集合、下次 run 重试），不崩整个扫描（否则该 discovery 链
-        永久死）。页完整 = 本页无任何 id_func 失败；失败项无法归位进
+        永久死）。页完整 = 本页无任何 item_id 失败；失败项无法归位进
         seen_this_run，是 on_missing 差集的不可信因素。
 
         所有成功提取的条目都进入 seen_this_run，供 full 模式缺失差集使用。
@@ -338,18 +338,18 @@ class DiscoveryHandler:
         page_intact = True
         for item in items:
             try:
-                cid = self.id_func(item)
+                cid = self.item_id(item)
             except Exception as e:
                 page_intact = False
                 logger.error(
-                    f"Discovery: id_func raised for an item; "
+                    f"Discovery: item_id raised for an item; "
                     f"skipping (will retry next run): {e}"
                 )
                 continue
             if not isinstance(cid, str) or not cid:
                 page_intact = False
                 logger.error(
-                    f"Discovery: id_func must return a non-empty str; "
+                    f"Discovery: item_id must return a non-empty str; "
                     f"{cid!r}; skipping (will retry next run)"
                 )
                 continue
@@ -363,10 +363,10 @@ class DiscoveryHandler:
     ) -> list[Any] | tuple[Any, ...]:
         """拉取一页；类型校验先于判空——""/None/False 等 falsy 非 list 返回值
         不得被静默当空页终止（fail-loud：结构 bug 不伪装页尾）。"""
-        items = self.fetch_func(job, ctx, page)
+        items = self.fetch(job, ctx, page)
         if not isinstance(items, (list, tuple)):
             raise TaskLiteError(
-                f"fetch_func must return a list of items, "
+                f"fetch must return a list of items, "
                 f"got {type(items).__name__}"
             )
         return items
@@ -383,7 +383,7 @@ class DiscoveryHandler:
         """逐页扫描主循环；返回 (本次扫到的 content_id 集合, 是否完整扫描)。
 
         不变式：on_missing 差集仅在完整扫描（空页终止）时语义成立。
-        max_pages 截断与 id_func 部分失败都意味着源上仍有本轮无法归位的
+        max_pages 截断与 item_id 部分失败都意味着源上仍有本轮无法归位的
         内容——失败 item 无法入 seen_this_run，差集会把它确定性误报为
         「已删除」。任何不完整因素必须使 completed_full=False（宁可不报，
         不可误报破坏性动作）。
@@ -412,14 +412,14 @@ class DiscoveryHandler:
             if not page_intact:
                 completed_full = False
 
-            # 整页 id_func 全失败 = 源结构异常：终止本轮扫描避免死循环
+            # 整页 item_id 全失败 = 源结构异常：终止本轮扫描避免死循环
             # （每页都失败、seen 游标零增长 → max_pages 前先止损），下轮重试。
             # 此早停也是不完整扫描——该页 item 及更深页内容仍在源上（只是
-            # id_func 解析失败），差集会把这些内容误报为「已删除」。
+            # item_id 解析失败），差集会把这些内容误报为「已删除」。
             if not page_entries:
                 logger.error(
                     f"Discovery: page {page} had {len(items)} items "
-                    f"but ALL id_func failed; stopping (will retry next run)."
+                    f"but ALL item_id failed; stopping (will retry next run)."
                 )
                 break
 
@@ -448,7 +448,7 @@ class DiscoveryHandler:
         page_all_seen: bool,
         known: set[str],
     ) -> None:
-        """处理本页新 item（process_item_func 逐 item 隔离——单个坏 item 不崩
+        """处理本页新 item（process_item 逐 item 隔离——单个坏 item 不崩
         整轮扫描；跳过不入任何集合，下次 run 重试。达失败档案阈值由 process
         子任务的任务层重试/失败档案吸收，本层不计数）。整页已见时复用
         page_all_seen 短路；同页重复 id 在首次成功处理后由 known 吸收。
@@ -457,11 +457,11 @@ class DiscoveryHandler:
             if page_all_seen or content_id in known:
                 continue
             try:
-                self.process_item_func(job, ctx, item, content_id)
+                self.process_item(job, ctx, item, content_id)
                 known.add(content_id)
             except Exception as e:
                 logger.error(
-                    f"Discovery: process_item_func failed for content "
+                    f"Discovery: process_item failed for content "
                     f"{content_id!r}; skipping, will retry next run: {e}"
                 )
 
@@ -508,15 +508,17 @@ class DiscoveryHandler:
 def register_discovery(
     host: DiscoveryHost,
     task_type: str,
-    fetch_func: Callable[[DiscoveryJob, DiscoveryContext, int], list[Any]],
-    id_func: Callable[[Any], str],
-    process_item_func: Callable[[DiscoveryJob, DiscoveryContext, Any, str], None],
+    /,
+    *,
+    fetch: Callable[[DiscoveryJob, DiscoveryContext, int], list[Any]],
+    item_id: Callable[[Any], str],
+    process_item: Callable[[DiscoveryJob, DiscoveryContext, Any, str], None],
     process_task_type: str,
-    group_key_func: Callable[[dict[str, Any]], str] | None = None,
+    group_key: Callable[[dict[str, Any]], str] | None = None,
     resources: dict[str, float] | None = None,
     max_pages: int = 1000,
     trigger: str = "always",
-    scan_mode: str = "incremental",
+    scan_mode: Literal["incremental", "full"] = "incremental",
     on_missing: Callable[[DiscoveryJob, DiscoveryContext, list[str]], None] | None = None,
 ) -> None:
     """注册纯任务模型增量发现 handler（per REQUIREMENTS CONTRACT）。
@@ -529,17 +531,17 @@ def register_discovery(
             任何实现 register_task 并接纳 trigger 规格的对象
             亦可——本函数不依赖框架具体类型）。
         task_type: 发现任务的 task_type（handler 名）。
-        fetch_func: ``(job, ctx, page) -> list[item]``。每次扫描从 page=1
+        fetch: ``(job, ctx, page) -> list[item]``。每次扫描从 page=1
             开始；返回空列表表示页尾（T1a）。
-        id_func: ``(item) -> content_id: str``。内容项全局唯一 id（不要求
+        item_id: ``(item) -> content_id: str``。内容项全局唯一 id（不要求
             单调递增）。返回非空 str，否则该 item 被隔离跳过。
-        process_item_func: ``(job, ctx, item, content_id) -> None``。对每个
+        process_item: ``(job, ctx, item, content_id) -> None``。对每个
             新 item 的处理逻辑（通常 spawn 一个子任务）。content_id 已经
             单射转义编码（不含 "::"、长度受限），可直接用作 ``Job.job_id``；
             spawn 的 task_type 必须是 ``process_task_type``。
         process_task_type: process 子任务的 task_type，与 discovery task_type
             和分组共同确定独立 seen 游标范围。
-        group_key_func: 可选。``(payload) -> str``，作 job_id 命名空间前缀，
+        group_key: 可选。``(payload) -> str``，作 job_id 命名空间前缀，
             同时隔离不同组的 seen 游标与缺失报告。
         resources: 发现任务自身的默认资源需求。
         max_pages: 单次扫描页数硬上限（活性保障条款，默认 1000）。
@@ -564,24 +566,24 @@ def register_discovery(
     except TaskLiteError as exc:
         raise TaskLiteError(str(exc).replace("task_type", "process_task_type", 1)) from exc
     for name, fn in (
-        ("fetch_func", fetch_func),
-        ("id_func", id_func),
-        ("process_item_func", process_item_func),
+        ("fetch", fetch),
+        ("item_id", item_id),
+        ("process_item", process_item),
     ):
         if not callable(fn):
             raise TaskLiteError(f"{name} must be callable, got {type(fn).__name__}")
-    if group_key_func is not None and not callable(group_key_func):
+    if group_key is not None and not callable(group_key):
         raise TaskLiteError(
-            f"group_key_func must be callable or None, "
-            f"got {type(group_key_func).__name__}"
+            f"group_key must be callable or None, "
+            f"got {type(group_key).__name__}"
         )
     # 代码级强制：discovery 回调必须模块级可 pickle，否则 spawn 子进程
     # 必然失败——把文档约定变成注册期 fail-loud。
     picklable_checks: tuple[tuple[str, Callable[..., Any] | None], ...] = (
-        ("fetch_func", fetch_func),
-        ("id_func", id_func),
-        ("process_item_func", process_item_func),
-        ("group_key_func", group_key_func),
+        ("fetch", fetch),
+        ("item_id", item_id),
+        ("process_item", process_item),
+        ("group_key", group_key),
         ("on_missing", on_missing),
     )
     for check_name, check_fn in picklable_checks:
@@ -599,11 +601,11 @@ def register_discovery(
     validate_trigger(trigger)
 
     handler = DiscoveryHandler(
-        fetch_func,
-        id_func,
-        process_item_func,
+        fetch,
+        item_id,
+        process_item,
         process_task_type,
-        group_key_func=group_key_func,
+        group_key=group_key,
         max_pages=max_pages,
         scan_mode=scan_mode,
         on_missing=on_missing,
