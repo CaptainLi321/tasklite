@@ -202,10 +202,10 @@ def test_discovery_callback_exception_keeps_identity_and_traceback(tmp_path, err
         raise original
 
     handler = DiscoveryHandler(
-        fail if callback == "fetch" else lambda *args: [],
-        lambda item: item,
-        lambda *args: None,
-        "process",
+        fetch=fail if callback == "fetch" else lambda *args: [],
+        item_id=lambda item: item,
+        process_item=lambda *args: None,
+        process_task_type="process",
         group_key=fail if callback == "group" else None,
     )
     job = Job("discover", "a")
