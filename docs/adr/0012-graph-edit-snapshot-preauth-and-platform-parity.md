@@ -55,6 +55,8 @@ from tasklite import (
 
 ### 3.1 原子图修整上下文：`TaskLite.edit`
 
+> **后续修订注记（[ADR-0013 §6 / §13](0013-pre-3.0-api-naming-finalization.md)）**：3.0.0 终审收口将 `dry_run: bool = True` 改为**必填关键字参数 `apply: bool`**（无默认值，须显式传入 `apply=False` 预览或 `apply=True` 落盘；CLI 仍保持缺省预览 + `--apply`）；`remove(..., entries=...)` 同步更名为 `scope=...`。下文保留 ADR-0012 原始正文。
+
 ```python
 with pipeline.edit(
     *,
@@ -165,6 +167,8 @@ with pipeline.edit(
 ---
 
 ### 3.2 Run 外显式路径预授权：`TaskLite.grant_authorization`
+
+> **后续修订注记（[ADR-0013 §13](0013-pre-3.0-api-naming-finalization.md)）**：3.0.0 终审收口将 `path` 改为仅位置参数（`grant_authorization(path, /, *, target_type)`），并将规范化后**完全相同路径且相同 `target_type`** 的重复调用改为幂等返回已有 `AuthorizationRecord`（保留原 `authorized_at`）；同路径不同类型或父子类型冲突仍抛 `TaskLiteError`。下文保留 ADR-0012 原始正文。
 
 ```python
 pipeline.grant_authorization(

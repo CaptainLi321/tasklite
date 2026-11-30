@@ -15,7 +15,7 @@
 轨迹**——是同一状态系统的第二入口，不是系统外野路径。
 
 **形态**：`tasklite exec --app <module:attr> --task <name> [--job-id ID] [--set k=v] [--input NAME=PATH] [--output NAME=PATH]`（亦等价于 `python -m tasklite exec ...`），
-argparse 标准库（零依赖红线无虞）；薄驱动器 = 六步调用顺序 1–4 步的模板化；`run()` 未来若返回 `RunReport`（或公开 `ExitReason`）可直接映射退出码与呈现。
+argparse 标准库（零依赖红线无虞）；薄驱动器 = 标准调用顺序前几步的模板化；`run()` 未来若返回 `RunReport`（或公开 `ExitReason`）可直接映射退出码与呈现。
 
 **实施前须裁决的三决策**：
 
@@ -40,7 +40,7 @@ argparse 标准库（零依赖红线无虞）；薄驱动器 = 六步调用顺�
 > 上述实现不构成解禁；第 5 项「超期准入控制」依赖 Job `deadline`、仍随本节冻结，与
 > Selection 的 `task_type` 准入不同轴。
 
-接线已全部就绪（`TaskLite(..., *, ordering_policy=..., requeue_policy=..., admission_policy=...)` 预留 kw-only 构造参数与引擎层唯一出口；候选准入见 ADR-0006 与 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md)），核心禁排序/退避计算红线不变。ADR-0013 已预留 `Job`/`Task` 字段名 `deadline`、`priority`、`period`（并立下规则：值为 `None` 的新调度字段不进入 `enqueue` 幂等投影），以及 `TaskResult.retry(*, delay_seconds=...)`（与 `RequeuePlan.delay_seconds` 同名）。候选按收益排序：
+接线已全部就绪（`TaskLite(..., *, ordering_policy=..., requeue_policy=..., admission_policy=...)` 预留 kw-only 构造参数与引擎层唯一出口；候选准入见 ADR-0006 与 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md)），核心禁排序/退避计算红线不变。ADR-0013 已预留 `Job`/`Task` 字段名 `deadline`、`priority`、`period`（配套兼容性规则：① 值为 `None` 的新调度字段不进入 `enqueue` 幂等投影；② `Job.to_dict()` 省略值为 `None` 的新调度字段以保持声明态序列化不变；③ `Job.from_dict()` 容忍这些键缺失；若新字段写入持久化 `job_snapshot`，实施前须同步评估 Schema 版本边界），以及 `TaskResult.retry(*, delay_seconds=...)`（与 `RequeuePlan.delay_seconds` 同名）。候选按收益排序：
 
 1. **软 EDF**：Job 增 deadline 字段 + `DeadlineOrderingPolicy`（消除队头阻塞，10 分钟大任务
    压住毫秒级告警的场景）；与 `first_enqueued_at` 协同可延伸 aging；
@@ -168,18 +168,19 @@ GUIDE 须有 Trigger 行为表、结果与提交效果表、文件类型与清�
 
 ## 6. 自定义 Resource 扩展协议 — 后续候选
 
-当前基线（ADR-0011 / ADR-0013）仅提供官方内置 `CapacityResource` 与 `IntervalResource`，公开类仅暴露配置规格，内部调度协议（`can_acquire`/`acquire`/`release`、三态查询结果、变更通知）与可变运行账目均封装在引擎内部。按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留公开抽象基类 `tasklite.resource.Resource` 与三态结果 `tasklite.resource.Availability`（替代内部 `ResourceQueryResult`），届时 `register_resource(resource, /)` 注解加宽为 `Resource`，两个内置配置类成为其子类。
+当前基线（ADR-0011 / ADR-0013）仅提供官方内置 `CapacityResource` 与 `IntervalResource`，公开类仅暴露不可变、可复用的配置规格，内部调度协议（`can_acquire`/`acquire`/`release`、三态查询结果、变更通知）与可变运行账目均封装在引擎内部运行时类中。按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留**配置 / 运行时分离**架构（与 `Backend.open(base_dir) -> StateBackend` 一致）：公开配置基类 `tasklite.resource.Resource` 提供 `open() -> ResourceRuntime`，`tasklite.resource.Availability` 作为运行时三态查询结果（替代内部 `ResourceQueryResult`），届时 `register_resource(resource, /)` 注解放宽为 `Resource`，两个内置配置类成为 `Resource` 子类且继续保持不可变、跨实例复用不共享运行状态。
 
 后续若开放用户自定义 `Resource` 扩展，需专门立项 ADR 并解决以下契约：
+- **配置与运行时分离**：`Resource` 为不可变配置基类，提供 `open() -> ResourceRuntime` 在每次 `TaskLite` 装配时创建独立运行时实例，不在配置对象上挂有状态方法（保证同一配置实例注册到多个 `TaskLite` 互不污染）；
 - **三态查询返回协议**：冻结公开的可用性查询结构 `Availability`（可用 / 暂不可用并给出预计下次检查时间 / 明确不可满足并附原因），替代内部 `ResourceQueryResult`。
-- **主线程唯一入口与线程安全通知**：明确 `can_acquire` / `acquire` / `release` 仅由主控制线程串行调用、禁止内部睡眠；同时开放线程安全的变更通知入口，并保证检查与等待之间不丢失唤醒。
-- **异常与跨 Run 生命周期**：明确扩展方法抛异常直接触发 Run 级框架故障（不承诺多资源部分获取回滚），且框架不在 Run 边界自动重置扩展对象内部状态。
+- **主线程唯一入口与线程安全通知**：明确 `ResourceRuntime` 的 `can_acquire` / `acquire` / `release` 仅由主控制线程串行调用、禁止内部睡眠；同时开放线程安全的变更通知入口，并保证检查与等待之间不丢失唤醒。
+- **异常与跨 Run 生命周期**：明确扩展方法抛异常直接触发 Run 级框架故障（不承诺多资源部分获取回滚），且框架不在 Run 边界自动重置运行时对象内部状态。
 
 ## 7. 宿主交互授权回调（`authorizer`） — 后续候选
 
 当前基线（ADR-0011 / ADR-0012）通过 `TASKLITE_DANGEROUS_AUTO_APPROVE=1` 环境变量、Run 外预授权 `grant_authorization()` 与默认终端询问处理主进程文件授权，授权管理公开 `grant_authorization()`、`list_authorizations()` 与 `revoke_authorization()`，不向宿主程序暴露可编程的 `TaskLite.authorizer` 回调属性。
 
-后续若需要支持 GUI/Web 宿主或自定义审批工作流动态接管授权询问，可立项 ADR 评估在构造期开放受控的授权判定回调协议：按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留 `TaskLite(..., *, authorizer: Callable[[AuthorizationRequest], bool | AuthorizationDecision] | None = None)`（单请求对象形态，以及 `AuthorizationRequest`、`AuthorizationDecision` 名称，含异步等待、`stop()` 唤醒与环境变量优先级语义），当前暂不作为稳定接口暴露。
+后续若需要支持 GUI/Web 宿主或自定义审批工作流动态接管授权询问，可立项 ADR 评估在构造期开放受控的授权判定回调协议：按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留 `TaskLite(..., *, authorizer: Callable[[AuthorizationRequest], bool | AuthorizationDecision] | None = None)`（单请求对象形态，`AuthorizationRequest` 与 `AuthorizationDecision` 归属 `tasklite.models`，与 `AuthorizationRecord` 统一落点；含异步等待、`stop()` 唤醒与环境变量 `TASKLITE_DANGEROUS_AUTO_APPROVE` 优先级语义），当前暂不作为稳定接口暴露。**测试接缝对齐要求**：当前非稳定测试辅助 `tasklite.testing.patch_authorizer(target, fn: Callable[[str, str], bool | None])` 与未来 `authorizer(AuthorizationRequest)` 签名不同，宿主授权回调立项落地时必须同步统一两者的回调签名。
 
 ## 8. 自定义后端扩展与受保护路径申报 — 后续候选
 

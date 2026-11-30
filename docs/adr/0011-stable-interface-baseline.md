@@ -500,6 +500,8 @@ Ctrl+C 关闭本 Run 的派发入口，不通过枚举现有 UID 实现排除。
 
 ### 只读观察
 
+> **后续演进提示（[ADR-0012](0012-graph-edit-snapshot-preauth-and-platform-parity.md) / [ADR-0013](0013-pre-3.0-api-naming-finalization.md)）**：`StateSnapshot.open(source, /, *, mode="lazy"|"eager")` 已支持 `"eager"` 模式，并新增 `get_cursor(key, /)`、`iter_attempts(..., outcome=..., run_id=...)` 与 `snap.report(*, baseline=None)`；外层已解析路径键定名为 `"resolved_files"`。**类型锁定**：3.x 内 `get_job` / `iter_jobs` / `iter_attempts` 的返回类型锁定为 `dict[str, Any]`（记录结构以文档与 JSON 契约为准），不原地改为 `TypedDict`（避免破坏既有用例的类型兼容性；若未来需要强类型记录，仅通过新增方法或参数扩展）。
+
 独立只读入口为 StateSnapshot，不再套外层 reader，不在 TaskLite 重复提供 Job 查询接口：
 
 ```python

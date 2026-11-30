@@ -19,24 +19,33 @@ from tasklite import (
 
 `JobContext` 不可直接构造，只由框架在 worker 内创建；测试请使用 `tasklite.testing.fake_ctx`。
 
-**命名约定**：布尔状态属性沿用 stdlib 惯例，不强加 `is_` 前缀（如 `closed`、`is_running`、`HttpResponse.ok`）；身份与主对象参数使用仅位置参数（`/`），其形参名不属于契约，不可按关键字传入。
+**命名与参数约定**：
+- 布尔状态属性沿用 stdlib 惯例，不强加 `is_` 前缀（如 `closed`、`is_running`、`HttpResponse.ok`）；
+- **仅位置参数（`/`）规则**：门面（`TaskLite`）、事务（`EditTransaction`）、上下文（`JobContext`）、快照（`StateSnapshot`）和配置对象（`SQLiteBackend`、`CapacityResource`、`IntervalResource`）的身份与主对象参数一律使用仅位置参数（`/`），其形参名不属于契约，不可按关键字传入；字段同名的领域记录构造器与编解码器（`Task`、`Job`、`make_job_uid`、`FileSpec`、`FileSpec.from_output`）保持可用关键字传参。
+- **三套词形对照**：状态（形容词）、单次物理执行事件（名词）与档案集合（复数）各司其职，互不混用：
 
-内置资源与运行排除规则从各自职责模块导入，不在根包重复导出：
+| 维度 | 对应字段 / 参数 | 合法取值 | 含义与归属 |
+| --- | --- | --- | --- |
+| **Job 状态** | `status`（`JobStatus`） | `"pending"` \| `"running"` \| `"succeeded"` \| `"failed"` | 作业当前所处生命周期状态（形容词） |
+| **单次结果** | `outcome`（`Outcome`） | `"success"` \| `"failure"` \| `"retry"` | `TaskResult.outcome` 与 `Attempt` 单次物理执行结果（名词） |
+| **档案分区** | `scope` | `"queue"` \| `"successes"` \| `"failures"` | `EditTransaction.remove(scope=...)` 与 CLI `--scope` 目标分区集合（复数；底层物理表 `failed` 属内部实现） |
+
+内置资源、运行排除规则与领域值类型别名从各自职责模块导入，不在根包重复导出：
 
 ```python
 from tasklite.resource import CapacityResource, IntervalResource
 from tasklite.selection import Exclude
+from tasklite.models import AuthorizationRecord, FileRole, JobStatus, Outcome
 ```
 
-可选工具（HTTP 请求、Discovery 扫描、测试辅助等）保留在各自模块中，**本版暂不承诺稳定兼容**，导入路径为：
+可选工具（HTTP 请求、Discovery 扫描、测试辅助等）保留在各自模块中，**本版暂不承诺稳定兼容**，完整导出清单与签名见 [`docs/API.md`](API.md#9-可选扩展与测试辅助模块)（其中 `tasklite.wrappers.http` 完整清单见 [`docs/API.md` §9.2](API.md#92-tasklitewrappershttp-http-工具集)）：
 
 ```python
-from tasklite.wrappers.http import HttpResponse, HttpExecutor, urllib_fetch, ResponseStore, SQLiteResponseStore, MemoryResponseStore
 from tasklite.wrappers.discovery import register_discovery
 from tasklite.testing import fake_ctx, patch_authorizer, patch_cleanup
 ```
 
-HTTP 工具返回 `HttpResponse`，4xx／5xx 响应保留状态、响应头和正文，传输异常原样抛出。handler 可显式 `return response.to_task_result()`：2xx／3xx 成功、429／5xx 申请重试、其余失败；状态码与可得的 Retry-After 秒数放在业务 metadata 中，不隐式控制资源或等待。`HttpExecutor(store, max_inline_retries=...)` 仅在一次请求调用内进行有限本地重试（与核心的 `max_retries_per_run` 是两层不同的重试）；429 立即返回，本地耗尽返回最后响应或抛出原始传输异常。
+HTTP 工具返回 `HttpResponse`，4xx／5xx 响应保留状态、响应头和正文，传输异常原样抛出。handler 可显式 `return response.to_task_result()`：2xx／3xx 成功、`RETRYABLE_STATUSES` 中的状态码（408、425、429 及可恢复的 5xx）申请重试、其余非 2xx／3xx 失败（`501`／`505` 等确定性服务端错误不重试）；状态码与可得的 Retry-After 秒数放在业务 metadata 中，不隐式控制资源或等待。`HttpExecutor(store, max_inline_retries=...)` 仅在一次请求调用内进行有限本地重试（与核心的 `max_retries_per_run` 是两层不同的重试），且内部已自动通过 `store.cached()` 包装抓取函数，直接调用 `HttpExecutor(store, max_inline_retries=2).wrap(urllib_fetch)` 即可，无需在外层叠加 `store.cached(...)`；429 立即返回，本地耗尽返回最后响应或抛出原始传输异常。
 
 ### 保留命名空间
 
@@ -179,11 +188,11 @@ Schema 6 包含以下核心表：
 
 ---
 
-## 3. 六步标准调用顺序与最小示例
+## 3. 标准调用顺序与最小示例
 
-TaskLite 遵循确定性的六步调用顺序：
+TaskLite 遵循确定性的调用顺序：
 
-**初始化 → `register_resource` → `register_task` → `enqueue` → `run` → `stop`**
+**初始化 → 注册（`register_resource` / `register_task`）→ `enqueue` → `run()` → `close()` / `with`**
 
 > **注意**：管理类 API（`edit()` / `get_cursor` / `set_cursor` / `grant_authorization` / `list_authorizations` / `revoke_authorization`）必须在 `run()` 外调用。
 
@@ -212,8 +221,11 @@ if __name__ == "__main__":
         pipeline.enqueue(Job("fetch", "item_1", payload={"content": "示例一"}))
         pipeline.enqueue(Job("fetch", "item_2", payload={"content": "示例二"}))
         pipeline.run()
-        pipeline.stop()
 ```
+
+#### 跨线程 / 信号停机（`stop()`）
+
+`pipeline.run()` 正常返回时调度循环已经结束，无需再调用 `pipeline.stop()`。`stop()` 专用于**在 `run()` 执行期间**由其他线程或信号处理器请求优雅排空（立刻停止新派发，等待所有在途子进程自然结算后退出；`run(install_signals=True)` 默认已自动将 `SIGINT`/`SIGTERM`/Windows `SIGBREAK` 路由至 `stop()`）。在 `run()` 之外（包括 `run()` 启动前或正常返回后）调用 `stop()` 为无操作且**不会锁存**，不影响后续新启动的 `run()`。
 
 实例构造时捕获主进程当前工作目录，作为该实例固定且统一的相对路径基准。`enqueue`、`ctx.spawn` 与运行期 `ctx.declare_file` 都使用该基准，不读取主进程或 worker 后来改变的工作目录；worker 改变自身 CWD 不改变子任务相对路径的含义。使用同一状态库接续执行时，应保持相同的实例路径基准；跨目录接续不在本版支持范围内。
 
@@ -228,10 +240,11 @@ Handler **必须显式返回 `TaskResult`**，严禁返回布尔值、元组或�
 ### JobContext 运行时接口
 
 传递给 handler 的 `ctx` 对象提供以下运行时能力：
+- `ctx.job -> Job`：当前正在执行的作业逻辑实例（只读属性，禁止重新赋值）；
 - `ctx.attempt_no -> int`：本次物理执行的全局序号（只读，跨 Run 单调递增）；
 - `ctx.spawn(job: Job, /) -> None`：在子进程中动态派生子任务（父任务成功提交时原子入队，父任务失败则零发布）；
-- `ctx.declare_file(name: str, spec: FileSpec) -> Path`：动态登记文件声明，等待主进程完成必要授权及显式请求的前置删除后，返回规范绝对路径；不创建父目录；
-- `ctx.file_path(name: str) -> Path`：查询已声明文件的绝对路径；
+- `ctx.declare_file(name: str, spec: FileSpec, /) -> Path`：动态登记文件声明（`name`、`spec` 为仅位置参数），等待主进程完成必要授权及显式请求的前置删除后，返回规范绝对路径；不创建父目录；
+- `ctx.file_path(name: str, /) -> Path`：查询已声明文件的绝对路径（`name` 为仅位置参数）；
 - `ctx.get_cursor(key: str, /) -> str | None`：读取派发快照与本次暂存更新；
 - `ctx.set_cursor(key: str, value: str | None, /) -> None`：更新或删除游标（父任务成功提交时原子持久化，失败或重试丢弃）。
 
@@ -269,7 +282,7 @@ FileSpec(
       print(pipeline.list_authorizations())
       pipeline.revoke_authorization("./output/report.csv")  # path 为仅位置参数
   ```
-  `grant_authorization` 属于一次性持久化运维动作（跨 Run 复用，不提供 `exist_ok`）：目标路径不要求已在磁盘存在；重复授权同规范路径（含 Windows 大小写等价路径）或存在父子 `file`/`directory` 类型矛盾时，一律抛出 `TaskLiteError`；父子目录授权独立存取与撤销，互不隐式合并。
+  `grant_authorization(path, /, *, target_type=...)` 属于持久化预授权操作（跨 Run 复用，目标路径不要求已在磁盘存在）：对**规范化后完全相同路径**（含 Windows 大小写等价路径）且**相同 `target_type`** 的重复调用幂等返回已有记录（保留原 `authorized_at`）；同路径不同类型或存在父子 `file`/`directory` 类型矛盾时一律抛出 `TaskLiteError`；父子目录授权独立存取与撤销，互不隐式合并。
 - 环境变量 `TASKLITE_DANGEROUS_AUTO_APPROVE=1`：危险开关，自动同意本进程实际请求且未命中硬性保护规则的框架文件操作，并记录实际授权路径；开启后框架不再逐项弹窗询问，请确保声明路径安全可控；
 - 等待授权决策时暂停新派发，继续处理已派发执行；初始派发前的授权等待不占用业务资源、不消费配额，也不计执行超时；
 - 运行中动态声明或结果清理的授权待决仍持有本次已获取的资源；动态声明等待期间暂停执行超时计时，收到有效结果后的清理不计执行超时；
@@ -286,9 +299,9 @@ FileSpec(
 
 所有运维与状态变更操作收敛在 `TaskLite` 门面，且**严格限于 `run()` 外部调用**。在 `run()` 执行期间调用公开管理 API 或再次调用 `run()`，框架主动抛出 `TaskLiteError`；底层库自然产生的异常保持原类型传播。
 
-### 原子图修整事务：`pipeline.edit()`
+### 原子图修整事务：`pipeline.edit(apply=...)`
 
-Run 外的作业新增、配置/路径演进替换、状态流转与条目移除统一经由 `with pipeline.edit(apply=..., note=...) as tx:` 完成：
+Run 外的作业新增、配置/路径演进替换、状态流转与条目移除统一经由 `with pipeline.edit(apply=..., note=...) as tx:` 完成（`apply` 为**必填关键字参数**，无默认值；CLI 仍保持缺省预览 + `--apply`）：
 
 ```python
 from tasklite import Job, SQLiteBackend, Task, TaskLite
@@ -296,8 +309,8 @@ from tasklite import Job, SQLiteBackend, Task, TaskLite
 with TaskLite(SQLiteBackend("./state.db")) as pipeline:
     pipeline.register_task(Task("fetch", fetch_handler))
 
-    # 默认 apply=False：仅校验并打印 diff 预览，零磁盘写入
-    with pipeline.edit(note="调大超时并重排") as tx:
+    # 显式传入 apply=False：仅校验并打印 diff 预览，零磁盘写入
+    with pipeline.edit(apply=False, note="调大超时并重排") as tx:
         if "fetch::item_1" in tx:
             tx.set_status("fetch::item_1", "pending", recursive=True)
             tx.replace(

@@ -97,6 +97,16 @@ from tasklite.resource import CapacityResource, IntervalResource
 from tasklite.selection import Exclude
 ```
 
+5. **领域值类型与字面量别名（`tasklite.models`）**：
+
+```python
+from tasklite.models import AuthorizationRecord, FileRole, JobStatus, Outcome
+```
+
+   > 稳定公开签名中出现的具名类型均可在稳定模块导入：`AuthorizationRecord`（`TypedDict`，含 `path`、`target_type`、`authorized_at` 三字段）、`FileRole`（`Literal["input", "output", "cache"]`）、`JobStatus`（`Literal["pending", "running", "succeeded", "failed"]`）与 `Outcome`（`Literal["success", "failure", "retry"]`）。
+   >
+   > **不可继承声明（`@typing.final`）**：全部 13 个公开具体类均标注 `@typing.final`（`TaskLite`、`SQLiteBackend`、`MemoryBackend`、`Task`、`Job`、`FileSpec`、`TaskResult`、`JobContext`、`StateSnapshot`、`EditTransaction`、`CapacityResource`、`IntervalResource`、`Exclude`），禁止外部继承。
+
 > [!IMPORTANT]
 > **主包隔离保证**：执行 `import tasklite` 保证**不隐式加载**任何可选适配层（`tasklite.wrappers`）。`tasklite.__all__` 仅含上述 12 个顶层名称。
 
@@ -259,7 +269,7 @@ with TaskLite(SQLiteBackend("./state.db")) as pipeline:
   ```
 - 若传入非 `Task` 对象或 `task.task_type` 已在内部注册表中存在，抛出 `TaskLiteError`。
 
-#### 3. `register_trigger(name: str, fn: Callable[[TriggerContext], bool]) -> None`
+#### 3. `register_trigger(name: str, fn: Callable[[TriggerContext], bool], /) -> None`
 
 > [!WARNING]
 > **非稳定扩展接缝声明**：`register_trigger` 以及作为判定回调入参的 `TriggerContext` 属于**实验性/非稳定扩展接缝**，TaskLite 不作稳定向后兼容承诺。其方法签名、上下文对象属性与回调生命周期可能随小版本演化。请勿将通过该接缝可访问的内部对象视为稳定公开 API 依赖。
@@ -332,7 +342,7 @@ from tasklite.models.trigger import TriggerContext
 - **行为与状态语义**：
   - 若在 `TaskLite` 已关闭后调用，抛出 `TaskLiteError`；
   - 幂等操作：多次调用无副作用；
-  - 若在空闲态（非 `run()` 期间）调用，安全记录标记，不影响后续新启动的 `run()`；
+  - 若在空闲态（`run()` 之外，包括 `run()` 启动前或返回后）调用，属于无操作且**不锁存**，不影响后续新启动的 `run()`；
   - 若在启动预检或运行期调用：发出单调状态转移请求，立刻停止调度循环派发**任何新作业**，主循环保持存活并安全等待所有当前在途（in-flight）的工作子进程完成结算后优雅退出。
 
 ---
@@ -342,23 +352,23 @@ from tasklite.models.trigger import TriggerContext
 > [!CAUTION]
 > 以下运维管理接口**仅允许在 `run()` 之外调用**。若在管线执行期或关闭后调用，直接抛出 `TaskLiteError`。
 
-#### 1. 原子图修整事务：`edit(*, apply=False, note=None) -> EditTransaction`
+#### 1. 原子图修整事务：`edit(*, apply: bool, note: str | None = None) -> EditTransaction`
 
-位于 [`tasklite/edit.py`](../tasklite/edit.py)，是 Run 外唯一的状态图增、删、替换与状态流转入口（取代并移除了预冻结版本的 `set_job_status` 与 `clear_history`）。
+位于 [`tasklite/edit.py`](../tasklite/edit.py)，是 Run 外唯一的状态图增、删、替换与状态流转入口（取代并移除了预冻结版本的 `set_job_status` 与 `clear_history`）。`EditTransaction` 标注 `@typing.final` 且禁止直接实例化（仅经 `pipeline.edit(...)` 获取）。
 
 ```text
 with pipeline.edit(
     *,
-    apply: bool = False,
+    apply: bool,
     note: str | None = None,
 ) as tx:
     ...
 ```
 
 - **生命周期与单写者互斥**：
-  - 仅限 `run()` 外且实例未关闭时调用；`apply` 必须为精确 `bool`，`note` 必须为 `str | None`，否则抛 `TaskLiteError`；
+  - 仅限 `run()` 外且实例未关闭时调用；`apply` 为**必填关键字参数**（无默认值，必须显式传入精确 `bool`；CLI 仍保持缺省预览 + `--apply`），`note` 必须为 `str | None`，否则抛 `TaskLiteError`；
   - 进入 `with` 块时获取状态库单写者互斥锁（SQLite 为 `<state_path>.lock`，内存后端为写锁）并加载一致基准状态，同时锁定当前 `TaskLite` 实例处于编辑态（事务期间调用同一实例的 `enqueue`、`set_cursor`、`get_cursor`、`grant_authorization`、`list_authorizations`、`revoke_authorization`、`register_*`、`run`、嵌套 `edit` 或 `close` 一律立即抛 `TaskLiteError`），退出 `with` 块时释放；同一 `EditTransaction` 实例不可重复进入，退出后禁止再调用写原语（但 `tx.before`、`tx.after`、`tx.diff()` 与 `uid in tx` 仍可只读访问）；
-  - 默认 `apply=False`（与 CLI `--apply` 同词）：执行完整闭环校验并生成 `tx.before`、`tx.after` 与 `tx.diff()`，退出时丢弃暂存修改、零磁盘写入；仅当显式传入 `apply=True` 且全部校验通过时，才在单个写事务内原子落盘。
+  - `apply=False`（预览模式，与 CLI 缺省预览语义一致）：执行完整闭环校验并生成 `tx.before`、`tx.after` 与 `tx.diff()`，退出时丢弃暂存修改、零磁盘写入；仅当显式传入 `apply=True` 且全部校验通过时，才在单个写事务内原子落盘。
 - **三表字面工作图模型与核心不变式**：
   - 事务内部直接维护内存三表工作图（`queue` / `successes` / `failed`）以及待补写的遗留 `running` 失败 `Attempt`；块内每次原语调用按字面顺序即时更新对应分区，仅强制维护 Schema 6 固有的 `successes ∩ failed == ∅` 互斥不变式；
   - **明确边界与 Non-goal**：`remove(..., scope=...)` 仅按字面清理指定分区，不做跨表隐式联动；`replace` / `replace_many` 不承诺保留原 `queue_position`；异名改名替换（`old_uid != new_uid`）会清空 `old_uid` 全部三张表分区以彻底消除残留旧节点；显式指定 `status="pending"` 会同步清除历史 `successes`/`failed` 档案；仅同名替换且 `status=None` 自动继承 `"pending"` 时保留旧终态档案（并通过 `tx.diff()` 的 `[WARNINGS]` 段与 `logger.warning` 提示用户自决）；
@@ -413,16 +423,16 @@ with pipeline.edit(
 
 #### 3. 路径授权管理：`grant_authorization`、`list_authorizations` 与 `revoke_authorization`
 
-- **`grant_authorization(path: str | Path, *, target_type: Literal["file", "directory"]) -> AuthorizationRecord`**：
-  - Run 外一次性持久化预授权入口，在状态库单写者互斥下执行；
+- **`grant_authorization(path: str | Path, /, *, target_type: Literal["file", "directory"]) -> AuthorizationRecord`**：
+  - Run 外持久化预授权入口，在状态库单写者互斥下执行（`path` 为仅位置参数）；
   - 相对路径基于 `TaskLite` 构造期固定的 `base_dir`，经统一 `PathPolicy`（仅展开最长已存在父前缀、绝不跟随叶节点链接、统一平台盘符/长名）解析为规范绝对路径；
   - `target_type` 为必填关键字参数（仅允许 `"file"` 或 `"directory"`）；**不要求目标路径在磁盘上已存在**，也不创建任何文件或目录；
   - **受保护路径硬拦截**：自动保护基于 `SQLiteBackend` 解析路径派生的全部 5 项内部路径（主库文件、`-wal`、`-shm`、`-journal`、`.lock`）以及文件系统根 / 盘符根 / UNC 根，按路径段元组双向重叠拦截，命中一律抛 `TaskLiteError`；
-  - **无 `exist_ok`，严格冲突拦截**：
-    - 若库中已存在**相同规范绝对路径**（或 Windows 下经 `os.path.normcase` 判定的大小写等价路径），无论 `target_type` 是否相同，均直接抛 `TaskLiteError`（不静默幂等、不刷新时间戳）；
-    - 若存在父子类型矛盾（如祖先已按 `"file"` 授权又授权子路径，或已存在子路径授权又将祖先按 `"file"` 授权），一律抛 `TaskLiteError`；
+  - **同路径同类型幂等与冲突硬拦截**：
+    - 若库中已存在**规范化后完全相同路径**（含 Windows 下经 `os.path.normcase` 判定的大小写等价路径）且**相同 `target_type`** 的记录，幂等返回已有记录（保留原 `authorized_at`，不刷新时间戳）；
+    - 若同路径存在**不同 `target_type`**，或存在父子类型矛盾（如祖先已按 `"file"` 授权又授权子路径，或已存在子路径授权又将祖先按 `"file"` 授权），一律抛 `TaskLiteError`；
     - 父子目录授权各自按精确规范绝对路径独立存取与撤销，互不隐式合并或覆盖；运行期交互式授权升级（`record_authorization` 的 `file -> directory` 覆盖）与运维期 `grant_authorization` 严格分离；
-  - **返回值**：返回与 `list_authorizations()` 单项同构的 `AuthorizationRecord`（`TypedDict`）字典 `{"path": str, "target_type": Literal["file", "directory"], "authorized_at": str}`。
+  - **返回值**：返回与 `list_authorizations()` 单项同构的 `AuthorizationRecord`（`from tasklite.models import AuthorizationRecord`，`TypedDict`）字典 `{"path": str, "target_type": Literal["file", "directory"], "authorized_at": str}`。
 - **`list_authorizations() -> list[AuthorizationRecord]`**：只读返回所有持久化在库中的主进程路径授权记录列表，按 `authorized_at ASC, path ASC` 排序。`AuthorizationRecord` 字段为：
   ```python
   {
@@ -483,7 +493,7 @@ Job(
 )
 ```
 
-- **身份唯一性**：作业的稳定唯一身份为 `job.uid = make_job_uid(task_type, job_id)`。
+- **身份唯一性与只读保护**：作业的稳定唯一身份为 `job.uid = make_job_uid(task_type, job_id)`；`job.task_type`、`job.job_id` 与 `job.uid` 均为**只读属性**，构造后禁止重新赋值（避免与 `uid` / 哈希及 `to_dict()` 脱节）。
 - **等价性与哈希**：`Job.__eq__` 与 `Job.__hash__` 仅取决于 `uid`。
 - **静态逻辑实例与 Attempt 物理执行解耦**：
   - `Job` 是纯静态逻辑实例，**不含 `attempt_no` 属性或构造参数**；本次物理执行的全局单调序号由 [`JobContext.attempt_no`](#33-jobcontext-运行时上下文) 承载，在状态快照中则置于外层记录 `record["attempt_no"]`；
@@ -495,7 +505,7 @@ Job(
   - `files`：仅接受 `dict[str, FileSpec]` 或 `None`（归一为 `{}`），字典键名不可含空字节。
 - **序列化与反序列化**：
   - `job.to_dict() -> dict[str, Any]`：导出作业声明态静态配置快照字典；
-  - `Job.from_dict(data: dict[str, Any]) -> Job`：从快照还原 `Job`（支持缺键回默认值，不含旧 `attempt_no` 兼容分支）。若快照中包含旧废弃字段（`rerun`、`timeout`、`max_retries`、`timeout_is_transient`），主动抛出 `TaskLiteError` 拒绝解析。
+  - `Job.from_dict(data: Mapping[str, Any]) -> Job`：从快照还原 `Job`（支持缺键回默认值，不含旧 `attempt_no` 兼容分支）。若快照中包含旧废弃字段（`rerun`、`timeout`、`max_retries`、`timeout_is_transient`），主动抛出 `TaskLiteError` 拒绝解析。
 
 ---
 
@@ -507,18 +517,18 @@ Job(
 直接调用 `JobContext(...)` 会抛出 `TaskLiteError`（框架内部经私有工厂构造）。单元测试场景的**唯一构造入口**为 [`tasklite.testing.fake_ctx(...)`](#91-tasklitetesting-单元测试工具)。
 
 #### 公开属性
-- `ctx.job`（`Job`，只读）：当前正在执行的作业逻辑实例；
-- `ctx.attempt_no`（`int`，只读）：本次物理执行的全局单调序号（从 `1` 开始，跨 Run 单调递增，不因 `remove` 归零；表达 Attempt 层的物理执行序号而非本轮重试次数）。
+- `ctx.job`（`Job`，只读 `@property`）：当前正在执行的作业逻辑实例，禁止重新赋值；
+- `ctx.attempt_no`（`int`，只读 `@property`）：本次物理执行的全局单调序号（从 `1` 开始，跨 Run 单调递增，不因 `remove` 归零；表达 Attempt 层的物理执行序号而非本轮重试次数）。
 
 > [!NOTE]
 > **内部状态彻底私有化**：`JobContext` 仅暴露 `ctx.job`、`ctx.attempt_no` 及受控交互方法（`spawn`, `declare_file`, `file_path`, `get_cursor`, `set_cursor`）。内部路径基准以及衍生作业、游标变更的暂存容器已彻底私有化，不向外部暴露任何内部配置或累积容器属性。所有衍生作业与游标变更必须经由 `ctx.spawn()` 与 `ctx.set_cursor()` 受控登记，并在作业成功结算时由主进程原子提交（单元测试观测可通过 [`tasklite.testing`](../tasklite/testing.py) 提供的 `spawned_jobs` 与 `cursor_updates` 只读辅助完成）。
 
 #### 公开方法
-1. **`file_path(name: str) -> Path`**：
-   - 返回当前作业中已声明文件（预声明或已完成动态声明）的规范绝对 `Path`；
+1. **`file_path(name: str, /) -> Path`**：
+   - 返回当前作业中已声明文件（预声明或已完成动态声明）的规范绝对 `Path`（`name` 为仅位置参数）；
    - 若名称未在当前作业声明中找到，抛出 `TaskLiteError`。
-2. **`declare_file(name: str, spec: FileSpec) -> Path`**：
-   - 在执行期间动态声明文件需求，向主进程发起授权与清理准备，成功后返回规范绝对 `Path`；
+2. **`declare_file(name: str, spec: FileSpec, /) -> Path`**：
+   - 在执行期间动态声明文件需求（`name`、`spec` 均为仅位置参数），向主进程发起授权与清理准备，成功后返回规范绝对 `Path`；
    - **同名声明幂等与冲突判定**：
      - 若同名声明已存在且配置完全一致：直接幂等复用，返回先前已绑定的路径；
      - 若同名声明已存在但配置不一致：立即抛出 `TaskLiteError`；
@@ -574,7 +584,7 @@ TaskResult.retry(*, message: str | None = None, metadata: dict[str, Any] | None 
    FileSpec(
        path: str | Path,
        *,
-       role: Literal["input", "output", "cache"],
+       role: FileRole,  # Literal["input", "output", "cache"]
        delete_existing: bool = False,
        delete_on_failure: bool = False,
        delete_on_success: bool = False,
@@ -586,7 +596,7 @@ TaskResult.retry(*, message: str | None = None, metadata: dict[str, Any] | None 
        producer_uid: str,
        output_name: str,
        *,
-       role: Literal["input", "output", "cache"],
+       role: FileRole,  # Literal["input", "output", "cache"]
        delete_existing: bool = False,
        delete_on_failure: bool = False,
        delete_on_success: bool = False,
@@ -596,10 +606,10 @@ TaskResult.retry(*, message: str | None = None, metadata: dict[str, Any] | None 
 #### 公开属性与序列化
 - `spec.path`（`str | None`，只读）：词法规范化路径；上游产物引用在尚未绑定前为 `None`；
 - `spec.producer_uid` / `spec.output_name`（`str | None`，只读）：上游引用信息；
-- `spec.role`（`"input" | "output" | "cache"`，只读）：文件角色；
+- `spec.role`（`FileRole`，即 `"input" | "output" | "cache"`，只读）：文件角色；
 - `spec.delete_existing` / `spec.delete_on_failure` / `spec.delete_on_success`（`bool`，只读）：三项显式删除清理开关；
 - `spec.is_output_ref`（`bool`，只读）：是否为上游产物引用；
-- `spec.to_dict() -> dict[str, Any]` 与 `FileSpec.from_dict(data) -> FileSpec`：严格 JSON 序列化与还原（未知键抛出 `TaskLiteError`）。
+- `spec.to_dict() -> dict[str, Any]` 与 `FileSpec.from_dict(data: Mapping[str, Any]) -> FileSpec`：严格 JSON 序列化与还原（未知键抛出 `TaskLiteError`）。
 
 #### 校验与清理契约
 - **角色与删除组合校验**：
@@ -649,7 +659,7 @@ StateSnapshot.open(
     - **支持在管线运行中或空闲态安全打开**；
   - **不接受 `SQLiteBackend` / `MemoryBackend` 配置值对象**，传入将抛出 `TaskLiteError`。
 - **公开属性、生命周期与释放**：
-  - **`source`**（`Any`，`@property` 只读属性）：打开该快照时传入的原始源对象或数据库路径（如 `str`、`Path` 或 `TaskLite` 实例）；
+  - **`source`**（`str | Path | TaskLite`，`@property` 只读属性）：打开该快照时传入的原始源对象或数据库路径（经 `EditTransaction` 创建的内存投影快照分别返回 `"edit:before"` / `"edit:after"`）；
   - **`closed`**（`bool`，`@property` 只读属性）：检查快照是否已关闭（与 `TaskLite.closed` 对称，不提供 `is_closed`）；关闭后调用任何查询方法均抛出 `TaskLiteError("StateSnapshot is closed")`；
   - 支持上下文管理器协议：`with StateSnapshot.open(...) as snapshot:`；
   - **`close() -> None`**：释放只读连接与内存副本；**关闭快照绝不会关闭底层的 `TaskLite` 实例**；`mode="eager"` 同样兼容 `with` 与 `close()`，显式 `close()` 后继续访问仍抛 `TaskLiteError`。
@@ -719,7 +729,7 @@ snapshot.get_cursor(key: str, /) -> str | None
 ```text
 snapshot.iter_jobs(
     *,
-    status: Literal["pending", "running", "succeeded", "failed"] | None = None,
+    status: JobStatus | None = None,  # Literal["pending", "running", "succeeded", "failed"]
     task_type: str | None = None,
 ) -> Iterator[dict[str, Any]]
 ```
@@ -897,15 +907,15 @@ Exclude(*, task_type: str)
 tasklite status <state_path>
 
 # 2. 纯状态流转（底层委托 TaskLite.edit().set_status）
-tasklite set-status <state_path> <uid> <pending|failed> (--recursive | --no-recursive) [--note TEXT] [--apply]
+tasklite set-status <state_path> <job_uid> <pending|failed> (--recursive | --no-recursive) [--note TEXT] [--apply]
 
 # 3. 移除状态条目（底层委托 TaskLite.edit().remove）
-tasklite remove <state_path> <uid> [--scope queue,successes,failures] (--recursive | --no-recursive) [--note TEXT] [--apply]
+tasklite remove <state_path> <job_uid> [--scope queue,successes,failures] (--recursive | --no-recursive) [--note TEXT] [--apply]
 ```
 
 - **`status <state_path>`**：以只读模式打开 SQLite 状态库并输出 `snap.report()`；绝不创建或修改数据库文件。
-- **`set-status <state_path> <uid> <pending|failed>`**：仅允许 `pending` 或 `failed`；`--recursive` 与 `--no-recursive` 为**必填互斥参数**（无默认值）；底层 100% 委托 `TaskLite.edit(apply=apply, note=note)` 与 `tx.set_status(...)`。
-- **`remove <state_path> <uid>`**：`--scope` 为逗号分隔的目标分区列表（默认 `queue,successes,failures`，仅允许该三项，传入 `attempts` 等非法值报错）；`--recursive` 与 `--no-recursive` 为**必填互斥参数**；底层 100% 委托 `TaskLite.edit(apply=apply, note=note)` 与 `tx.remove(..., scope=...)`，永不删除 `attempts` 或磁盘文件，永不重置 `job_sequences`。
+- **`set-status <state_path> <job_uid> <pending|failed>`**：仅允许 `pending` 或 `failed`；`--recursive` 与 `--no-recursive` 为**必填互斥参数**（无默认值）；底层 100% 委托 `TaskLite.edit(apply=apply, note=note)` 与 `tx.set_status(...)`。
+- **`remove <state_path> <job_uid>`**：`--scope` 为逗号分隔的目标分区列表（默认 `queue,successes,failures`，仅允许该三项，传入 `attempts` 等非法值报错）；`--recursive` 与 `--no-recursive` 为**必填互斥参数**；底层 100% 委托 `TaskLite.edit(apply=apply, note=note)` 与 `tx.remove(..., scope=...)`，永不删除 `attempts` 或磁盘文件，永不重置 `job_sequences`。
 
 ### 7.2 安全守卫、退出码与非目标
 
@@ -1060,13 +1070,14 @@ from tasklite.wrappers.http import (
 
 #### 1. 不变响应值对象 `HttpResponse` 与 `RETRYABLE_STATUSES`
 
-- **`RETRYABLE_STATUSES: frozenset[int]`**：公共瞬态可重试非 5xx 状态码集合（包含 `408`、`425`、`429`），由 `HttpResponse.to_task_result()` 与 `ResponseStore.cached()` 共用（全部 `>= 500` 的 5xx 状态码同样视为可重试瞬态状态）。
+- **`RETRYABLE_STATUSES: frozenset[int]`**：公共可重试瞬态状态码集合，完整包含 11 项：`frozenset({408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524})`，作为 `HttpResponse.to_task_result()` 重试判定与 `ResponseStore.cached()` 默认排除集合的唯一事实来源。
 
 ```text
 HttpResponse(
     status_code: int,
     headers: Mapping[str, str],
     body: bytes | str,
+    *,
     url: str = "",
 )
 ```
@@ -1075,15 +1086,15 @@ HttpResponse(
   - `headers`（`dict[str, str]`）：响应头映射，初始化时键名自动归一化为全小写；
   - `body`（`bytes`）：原始二进制响应体；
   - `text`（`str`，属性）：按 UTF-8 解码的响应文本；
-  - `url`（`str`）：请求对应的目标 URL；
+  - `url`（`str`，仅关键字可选参数，默认 `""`）：请求对应的目标 URL；
   - `ok`（`bool`，属性）：`200 <= status_code < 300` 时为 `True`。
 - **方法**：
   - `json() -> Any`：将响应体解析为 JSON 数据；
   - `header(name: str, default: str | None = None) -> str | None`：大小写不敏感查询指定响应头；
   - **`to_task_result() -> TaskResult`**：显式转换为任务结果值对象：
     - `2xx` / `3xx`：返回 `TaskResult.success(metadata={"status_code": ...})`；
-    - `status_code in RETRYABLE_STATUSES`（`408`、`425`、`429`）或 `>= 500`：返回 `TaskResult.retry(...)`（`429` 附带解析到的 `retry_after` 秒数）；
-    - 其余（4xx 等）：返回 `TaskResult.failure(...)`。
+    - `status_code in RETRYABLE_STATUSES`：返回 `TaskResult.retry(...)`（`429` 附带解析到的 `retry_after` 秒数）；
+    - 其余非 `2xx`/`3xx`：返回 `TaskResult.failure(...)`（`501` / `505` 等确定性服务端错误不重试）。
 
 #### 2. Cookie 解析与格式化工具
 
@@ -1135,12 +1146,12 @@ HttpResponse(
 
 #### 4. 响应存储器 `ResponseStore`、`SQLiteResponseStore` 与 `MemoryResponseStore`
 
-- **`SQLiteResponseStore(path: str | Path)`**：
-  - 基于独立 SQLite 数据库文件（WAL 模式）的 HTTP 响应持久化存储；
-  - `has(key: str) -> bool`：检查响应键是否存在；
-  - `get(key: str) -> HttpResponse | None`：读取已存响应；
-  - `put(key: str, url: str, status_code: int, headers: Mapping[str, str], body: bytes | str | Mapping[str, Any], method: str = "GET") -> None`：持久化响应；
-  - `cached(fetch_fn: Callable[..., Any], /, *, key_func: Callable[..., str] | None = None, ignore_statuses: Sequence[int] = ()) -> Callable[..., HttpResponse]`：包装请求函数，自动生成单射缓存键（可经 `key_func` 自定义键生成）。`RETRYABLE_STATUSES`（`408`、`425`、`429`）、全部 `5xx` 及 `ignore_statuses` 指定的状态码绝对不写入存储；
+- **`SQLiteResponseStore(path: str | Path, /)`**：
+  - 基于独立 SQLite 数据库文件（WAL 模式）的 HTTP 响应持久化存储（`path` 为仅位置参数）；
+  - `has(key: str, /) -> bool`：检查响应键是否存在（`key` 为仅位置参数）；
+  - `get(key: str, /) -> HttpResponse | None`：读取已存响应（`key` 为仅位置参数）；
+  - `put(key: str, /, *, url: str, status_code: int, headers: Mapping[str, str], body: bytes | str | Mapping[str, Any], method: str = "GET") -> None`：持久化响应（`key` 为仅位置参数，其余字段为仅关键字参数）；
+  - `cached(fetch_fn: Callable[..., Any], /, *, key_func: Callable[..., str] | None = None, ignore_statuses: Collection[int] = RETRYABLE_STATUSES) -> Callable[..., HttpResponse]`：包装请求函数，自动生成单射缓存键（可经 `key_func` 自定义键生成）。**保底不变式**：任何 `status_code >= 500` 以及 `RETRYABLE_STATUSES` 中的状态码**永不写入缓存**（即使显式传入 `ignore_statuses=()` 也不例外）；`ignore_statuses` 在此保底集合之上追加额外不缓存的状态码；
   - `make_key(url: str, /, *, method: str = "GET", params: Mapping[str, Any] | None = None, body: bytes | str | Mapping[str, Any] | None = None, headers: Mapping[str, str] | None = None) -> str`：单射确定性请求键生成器。
 - **`MemoryResponseStore()`**：
   - 纯内存字典响应存储，接口与 `SQLiteResponseStore` 一致，适合单元测试与轻量临时会话。
@@ -1159,7 +1170,7 @@ HttpExecutor(
 )
 ```
 - **参数说明**：
-  - `store`（仅位置参数）：可选绑定的 `ResponseStore` 响应存储器；
+  - `store`（仅位置参数）：可选绑定的 `ResponseStore` 响应存储器。**注意**：传入 `store` 后，`HttpExecutor.execute()` 内部已自动使用 `store.cached(fetch_fn)` 包装抓取函数，**不要再对外层叠加 `store.cached(...)`**（推荐直接写 `HttpExecutor(store, max_inline_retries=2).wrap(urllib_fetch)`；若需自定义 `key_func` 或 `ignore_statuses`，请传 `store=None`：`HttpExecutor(max_inline_retries=2).wrap(store.cached(urllib_fetch, key_func=...))`）；
   - `max_inline_retries`：自然网络异常与 5xx 状态码在本地工作进程内的最大即时重试次数（区别于框架回队重试预算 `max_retries_per_run`，默认 `0`）；
   - `retry_delay_base_seconds`：指数递增等待基数秒数（单次等待上限 `300.0s` 并带有 `±25%` 抖动）。
 - **测试注入参数**：
@@ -1214,5 +1225,5 @@ register_discovery(
   - `on_missing`：仅在 `full` 模式下有效，扫描结束后接收源端缺失 ID 差集回调。
 - **协议与辅助工具**：
   - `DiscoveryHost` 协议：要求提供单形态 `register_task(task: Task, /) -> None`；
-  - `DiscoveryHandler`：扫描核心 handler 类，框架无关；
+  - `DiscoveryHandler(*, fetch, item_id, process_item, process_task_type, group_key=None, max_pages=1000, scan_mode="incremental", on_missing=None, discovery_task_type="discovery")`：扫描核心 handler 类（全仅关键字参数，框架无关）；
   - `encode_content_id(content_id: str | None, *, max_len: int = 120) -> str`：内容 ID 确定性单射编码工具。

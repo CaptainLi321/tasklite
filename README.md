@@ -82,7 +82,7 @@ flowchart TD
 - 主进程持有排他文件授权（含 Run 外 `grant_authorization` / `list_authorizations` / `revoke_authorization`）与跨平台（Linux / Windows）安全清理职责，收尾时先执行授权清理后提交事务。
 
 ### 7. 🎛️ 原子图修整、只读快照与运维 CLI
-- Run 外通过 `pipeline.edit()` 原子执行作业增、删、替换与状态流转（默认仅预览，`edit(apply=True)` 才落盘），提交前全图闭环校验并支持 `tx.diff()` 预览；`attempts` 物理轨迹永不可删；
+- Run 外通过 `pipeline.edit(apply=...)` 原子执行作业增、删、替换与状态流转（`apply` 为必填关键字参数：`apply=False` 仅预览、`apply=True` 原子落盘），提交前全图闭环校验并支持 `tx.diff()` 预览；`attempts` 物理轨迹永不可删；
 - 只读 `StateSnapshot.open(..., mode="lazy"|"eager")` 与 `after.report(baseline=before)` 提供零句柄运行前后对比与耗时/ETA 报告；并内置极简运维 CLI（`tasklite` / `python -m tasklite status | set-status | remove`）；
 - `pipeline.run(exclude=Exclude(task_type="..."))` 支持按任务类型将作业安全留队至下次运行。
 
@@ -115,7 +115,6 @@ if __name__ == "__main__":
         pipeline.register_task(Task("greet", greet))
         pipeline.enqueue(Job("greet", "one", payload={"name": "TaskLite"}))
         pipeline.run()
-        pipeline.stop()
         with StateSnapshot.open(pipeline) as state:
             print(state.get_job("greet::one"))
 ```
@@ -213,7 +212,6 @@ for i in range(100):
     pipeline.enqueue(Job("analyze", f"doc_{i}", payload={"prompt": f"分析文本 {i}"}))
 
 pipeline.run()
-pipeline.stop()
 pipeline.close()
 ```
 

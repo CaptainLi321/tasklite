@@ -13,7 +13,9 @@
 - **不可变后端配置值对象与根包 12 导出**：在 `tasklite.backend` 公开并由根包再导出 `SQLiteBackend(path, /)` 与 `MemoryBackend()`；`tasklite.backend` 收口为纯公开配置模块（不再导出内部运行时类且不触发 `sqlite3` 导入）。
 - **`TaskLite.closed` 与 `StateSnapshot.get_cursor` / `iter_attempts` 过滤**：新增只读属性 `TaskLite.closed`；`StateSnapshot` 新增 `get_cursor(key, /)`，`iter_attempts()` 新增 `outcome=` 与 `run_id=` 过滤参数。
 - **保留命名空间与 `"__workers__"` 公开多槽位**：确立资源名 `__*`（`Task`/`Job.resources` 仅放行整数 `>= 1` 的 `"__workers__"`）、自定义触发器名必须含 `.`、游标键 `__*` 读写核心拦截（官方 wrappers 约定 `tasklite.*`）以及 `tasklite <子命令>` / `TASKLITE_*` 保留规则。
-- **HTTP 可重试状态码常量与授权记录类型**：`tasklite.wrappers.http` 新增 `RETRYABLE_STATUSES`（纳入 `408`、`425` 并由 `HttpResponse.to_task_result()` 与 `ResponseStore.cached()` 共用）；公开 `AuthorizationRecord`（`TypedDict`）。
+- **HTTP 可重试状态码常量与领域类型导出**：`tasklite.wrappers.http` 新增 `RETRYABLE_STATUSES: frozenset[int]`（完整包含 `408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524` 11 项，作为 `HttpResponse.to_task_result()` 重试判定与 `ResponseStore.cached()` 默认排除集合的唯一事实来源，并明确 `>= 500` 及 `RETRYABLE_STATUSES` 永不缓存保底不变式）；`tasklite.models` 新增公开导出 `AuthorizationRecord`（`TypedDict`）、`FileRole` 与 `JobStatus`。
+- **公开具体类 `@final`、只读身份属性与构造守卫**：全部 13 个公开具体类统一标注 `@typing.final`；`Job.task_type`、`Job.job_id` 与 `JobContext.job` 收紧为只读属性；`EditTransaction` 补齐构造守卫（禁止直接实例化）。
+- **重复预授权幂等与类型收口**：`TaskLite.grant_authorization(path, /, *, target_type)` 对规范化后完全相同路径且相同 `target_type` 的重复调用改为幂等返回已有记录（保留原 `authorized_at`），同路径不同类型或父子类型冲突仍抛 `TaskLiteError`；`Task.timeout_seconds` 默认值统一为 `3600.0` 并经 `float()` 归一化；`Job.from_dict` 参数放宽为 `Mapping[str, Any]`；`StateSnapshot.source` 属性注解精确为 `str | Path | TaskLite`；CLI 位置参数统一为 `<job_uid>`。
 
 ### 变更（向后不兼容）
 
@@ -22,12 +24,12 @@
   - `TaskResult.status` 更名为 `TaskResult.outcome`，类型别名 `TaskResultStatus` 更名为 `Outcome`；
   - `Job.attempt_no` 移除，改为 `JobContext.attempt_no`（只读）；
   - `JobContext` 禁止直接实例化（测试统一使用 `tasklite.testing.fake_ctx(..., failures=..., attempt_no=...)`，其中 `failed=` 改 `failures=` 并移除已废弃的 `artifacts=`）。
-- **仅位置参数与单形态注册**：身份与主对象参数统一改为仅位置参数（`/`）；`register_task` 收敛为单形态 `register_task(task: Task, /)`；`CapacityResource(name, /, *, capacity)` 将 `max_capacity` 更名为 `capacity`，`IntervalResource(name, /, *, interval_seconds)` 的 `name` 改为仅位置参数。
-- **图修整与 CLI 对称化**：`TaskLite.edit(*, apply=False, note=None)` 替代 `dry_run=True`；`EditTransaction.remove(job_uid, /, *, scope=..., recursive=...)` 与 CLI `--scope` 替代 `entries` / `--entries`；`set_status` 维持仅接受 `pending|failed` 并在传入 `"succeeded"` 时提示改用 `tx.replace` / `tx.add`。
+- **仅位置参数与单形态注册**：身份与主对象参数统一改为仅位置参数（`/`），补齐 `grant_authorization(path, /, *, target_type)`、`register_trigger(name, fn, /)`、`ctx.file_path(name, /)`、`ctx.declare_file(name, spec, /)`；`register_task` 收敛为单形态 `register_task(task: Task, /)`；`CapacityResource(name, /, *, capacity)` 将 `max_capacity` 更名为 `capacity`，`IntervalResource(name, /, *, interval_seconds)` 的 `name` 改为仅位置参数。
+- **图修整与 CLI 对称化**：`TaskLite.edit(*, apply: bool, note=None)` 替代 `dry_run=True` 且 `apply` 改为必填关键字参数（无默认值；CLI 仍保持缺省预览 + `--apply`）；`EditTransaction.remove(job_uid, /, *, scope=..., recursive=...)` 与 CLI `--scope` 替代 `entries` / `--entries`；`set_status` 维持仅接受 `pending|failed` 并在传入 `"succeeded"` 时提示改用 `tx.replace` / `tx.add`。
 - **快照契约收口**：`StateSnapshot.open(source, /, *, mode="lazy"|"eager")` 为唯一入口（禁止直接实例化，`"copy"` 更名为 `"eager"`）；`StateSnapshot.report(first, second)` 改为实例方法 `snap.report(*, baseline=None)`；快照记录外层已解析文件路径键由 `"files"` 更名为 `"resolved_files"`；`Exclude.matches_task_type` 私有化为 `_matches`。
 - **可选扩展与测试模块收敛**：
-  - `tasklite.wrappers.http`：`SnapshotStore` / `SQLiteSnapshotStore` / `MemorySnapshotStore` 更名为 `ResponseStore` / `SQLiteResponseStore` / `MemoryResponseStore`；`HttpExecutor(store=None, /, *, max_inline_retries=0, retry_delay_base_seconds=1.0, sleep_fn=..., jitter_fn=...)`；`make_key` / `cached` 改为仅位置 + kw-only 签名；
-  - `tasklite.wrappers.discovery`：`register_discovery(host, task_type, /, *, fetch, item_id, process_item, process_task_type, ...)` 回调参数去后缀并改为 kw-only；**已见游标前缀由 `__tasklite_discovery_seen_v1__:` 迁移为 `tasklite.discovery.seen.v1:`**（不保留旧前缀兼容读取；持有 dev3 增量扫描状态库的使用者换前缀后将触发一次全量重扫，如需保留旧已见集合请在库外自行重命名游标键）；
+  - `tasklite.wrappers.http`：`SnapshotStore` / `SQLiteSnapshotStore` / `MemorySnapshotStore` 更名为 `ResponseStore` / `SQLiteResponseStore` / `MemoryResponseStore`；`SQLiteResponseStore(path, /)`、`ResponseStore.has(key, /)` / `get(key, /)` / `put(key, /, *, url, status_code, headers, body, method="GET")`、`HttpResponse(status_code, headers, body, *, url="")`、`HttpExecutor(store=None, /, *, max_inline_retries=0, retry_delay_base_seconds=1.0, sleep_fn=..., jitter_fn=...)`（传入 `store` 时内部已自动包装 `store.cached()`）；`make_key` / `cached` 改为仅位置 + kw-only 签名；
+  - `tasklite.wrappers.discovery`：`register_discovery(host, task_type, /, *, fetch, item_id, process_item, process_task_type, ...)` 与 `DiscoveryHandler(*, fetch, ...)` 回调参数去后缀并改为 kw-only；**已见游标前缀由 `__tasklite_discovery_seen_v1__:` 迁移为 `tasklite.discovery.seen.v1:`**（不保留旧前缀兼容读取；持有 dev3 增量扫描状态库的使用者换前缀后将触发一次全量重扫，如需保留旧已见集合请在库外自行重命名游标键）；
   - `tasklite.testing`：`authorizer` / `cleanup_hook` 更名为 `patch_authorizer` / `patch_cleanup`；移除 `inject_resource`、`get_resource`、`seed_running_job` 出公开导出。
 
 ## [3.0.0.dev3] - 2026-11-26
