@@ -233,10 +233,15 @@ class TaskLite:
         """
         self._ensure_active("register_resource")
         adapted = adapt_resource(resource)
-        if adapted.name == WORKER_RESOURCE:
+        if adapted.name.startswith("__"):
+            if adapted.name == WORKER_RESOURCE:
+                raise TaskLiteError(
+                    f"Cannot register internal worker resource {WORKER_RESOURCE!r}; "
+                    f"worker concurrency must be configured via max_workers."
+                )
             raise TaskLiteError(
-                f"Cannot register internal worker resource {WORKER_RESOURCE!r}; "
-                f"worker concurrency must be configured via max_workers."
+                f"Cannot register resource {adapted.name!r}: "
+                f"resource names starting with '__' are reserved for framework internals."
             )
         if adapted.name in self._resources:
             raise TaskLiteError(f"Resource {adapted.name!r} already registered")

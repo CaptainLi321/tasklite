@@ -461,9 +461,68 @@ class TestRegisterTaskAndResource:
                 p.register_resource("api")  # type: ignore[arg-type]
             with pytest.raises(TaskLiteError, match="internal worker resource"):
                 p.register_resource(CapacityResource("__workers__", capacity=9.0))
+            with pytest.raises(TaskLiteError, match="reserved"):
+                p.register_resource(CapacityResource("__custom__", capacity=2.0))
+            with pytest.raises(TaskLiteError, match="reserved"):
+                p.register_resource(IntervalResource("__rate__", interval_seconds=1.0))
             with running(p):
                 with pytest.raises(TaskLiteError, match="register_resource"):
                     p.register_resource(CapacityResource("gpu", capacity=1.0))
+
+    def test_reserved_namespaces_workers_slots_and_cursors(self, tmp_path):
+        from tasklite.testing import fake_ctx
+
+        # 资源名：Task/Job 拒绝非 __workers__ 的 __* 键
+        with pytest.raises(TaskLiteError, match="reserved"):
+            Task("t", ok_handler, resources={"__gpu__": 1.0})
+        with pytest.raises(TaskLiteError, match="reserved"):
+            Job("t", "1", resources={"__deadline__": 1.0})
+
+        # __workers__ 必须是整数且 >= 1
+        for bad_slots in (0, 0.5, 1.5, -1, True):
+            with pytest.raises(TaskLiteError):
+                Task("t", ok_handler, resources={"__workers__": bad_slots})  # type: ignore[dict-item]
+            with pytest.raises(TaskLiteError):
+                Job("t", "1", resources={"__workers__": bad_slots})  # type: ignore[dict-item]
+
+        # 合法整数（int 或 is_integer() 的 float）放行
+        assert Task("t", ok_handler, resources={"__workers__": 2}).resources == {"__workers__": 2}
+        assert Job("t", "1", resources={"__workers__": 2.0}).resources == {"__workers__": 2.0}
+
+        # enqueue 幂等按有效态比较：显式 {"__workers__": 1} 与缺省等价
+        with make_pipeline(tmp_path) as p:
+            p.register_task(Task("t", ok_handler))
+            assert p.enqueue(Job("t", "j1", resources={"__workers__": 1})) is True
+            assert p.enqueue(Job("t", "j1")) is False
+            assert p.enqueue(Job("t", "j2")) is True
+            assert p.enqueue(Job("t", "j2", resources={"__workers__": 1})) is False
+            assert p.enqueue(Job("t", "j2", resources={"__workers__": 1.0})) is False
+            with pytest.raises(TaskLiteError, match="different effective configuration"):
+                p.enqueue(Job("t", "j2", resources={"__workers__": 2}))
+
+            # 快照中始终保留 __workers__
+            with StateSnapshot.open(p) as snap:
+                rec = snap.get_job("t::j2")
+                assert rec is not None
+                assert rec["job"]["resources"] == {"__workers__": 1.0}
+
+            # TaskLite 游标键拒绝 __ 前缀读写
+            with pytest.raises(TaskLiteError, match="reserved"):
+                p.get_cursor("__internal__")
+            with pytest.raises(TaskLiteError, match="reserved"):
+                p.set_cursor("__internal__", "v")
+            # tasklite.* 前缀允许读写（官方 wrappers 走公开通道）
+            p.set_cursor("tasklite.discovery.seen.v1:scope", "ok")
+            assert p.get_cursor("tasklite.discovery.seen.v1:scope") == "ok"
+
+        # JobContext 游标键拒绝 __ 前缀读写
+        ctx = fake_ctx(Job("t", "1"))
+        with pytest.raises(TaskLiteError, match="reserved"):
+            ctx.get_cursor("__internal__")
+        with pytest.raises(TaskLiteError, match="reserved"):
+            ctx.set_cursor("__internal__", "v")
+        ctx.set_cursor("tasklite.custom", "1")
+        assert ctx.get_cursor("tasklite.custom") == "1"
 
     def test_task_trigger_defaults_and_removed_register_transient(self, tmp_path):
         with make_pipeline(tmp_path) as p:

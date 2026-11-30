@@ -98,8 +98,8 @@ def test_user_trigger_exception_keeps_identity_and_traceback(tmp_path, backend, 
         raise original
 
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
-        pipeline.register_trigger("custom", trigger)
-        pipeline.register_task(Task("t", _handle, trigger="custom"))
+        pipeline.register_trigger("test.custom", trigger)
+        pipeline.register_task(Task("t", _handle, trigger="test.custom"))
         pipeline.enqueue(Job("t", "a"))
         with pytest.raises(error_type) as caught:
             pipeline.run(install_signals=False)

@@ -52,8 +52,8 @@ def test_startup_recovers_under_exclusive_lock_and_preserves_pending_order(tmp_p
         return False
 
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
-        pipeline.register_trigger("inspect", inspect_pending)
-        pipeline.register_task(Task("work", unexpected_worker, trigger="inspect"))
+        pipeline.register_trigger("test.inspect", inspect_pending)
+        pipeline.register_task(Task("work", unexpected_worker, trigger="test.inspect"))
         lock = try_acquire_lock(db_path)
         assert lock is not None
         try:

@@ -690,8 +690,8 @@ def test_current_terminal_record_ignores_later_authorization_attempt(
     target.write_text("业务数据")
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
         gate = [True]
-        p.register_trigger("gate", lambda ctx: gate[0])
-        p.register_task(Task("process", authorization_stopped_result_handler, trigger="gate"))
+        p.register_trigger("test.gate", lambda ctx: gate[0])
+        p.register_task(Task("process", authorization_stopped_result_handler, trigger="test.gate"))
         uid = "process::one"
         p.enqueue(Job("process", "one", payload={"mode": prior, "path": str(target)},
                       timeout_seconds=17, max_retries_per_run=2))

@@ -72,6 +72,11 @@ class TriggerRegistry:
         validate_trigger(name)
         if name in self.functions:
             raise TaskLiteError(f"trigger {name!r} already registered")
+        if "." not in name:
+            raise TaskLiteError(
+                f"custom trigger name {name!r} must contain '.' "
+                f"(unqualified names are reserved for built-in triggers)"
+            )
         if not callable(fn):
             raise TaskLiteError("trigger function must be callable")
         self.functions[name] = fn

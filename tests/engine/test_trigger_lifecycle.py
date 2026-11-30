@@ -88,9 +88,9 @@ def test_reverse_batch_evaluates_input_after_upstream_settles(tmp_path, mode):
             assert parent["run_id"] != first_produce_run_id
             return on_input_change(ctx)
 
-        second.register_trigger("observe", observe_input)
+        second.register_trigger("test.observe", observe_input)
         second.register_task(Task("produce", produce_input, trigger="always"))
-        second.register_task(Task("consume", consume_input, trigger="observe"))
+        second.register_task(Task("consume", consume_input, trigger="test.observe"))
         second.enqueue(Job(
             "consume",
             "result",
@@ -231,14 +231,14 @@ def test_zero_budget_retry_skips_gate_without_resetting_ordinary_candidate(tmp_p
             evaluated.append(ctx.has_succeeded)
             return len(evaluated) == 1
 
-        pipeline.register_trigger("gate", gate)
+        pipeline.register_trigger("test.gate", gate)
         pipeline.register_task(Task("child", zero_budget_child))
         pipeline.register_task(Task("parent", spawn_same_child))
         child = Job(
             "child",
             "item",
             payload={"calls_file": calls_file},
-            trigger="gate",
+            trigger="test.gate",
             max_retries_per_run=0,
         )
         pipeline.enqueue(child)
@@ -248,7 +248,7 @@ def test_zero_budget_retry_skips_gate_without_resetting_ordinary_candidate(tmp_p
             depends_on=[child.uid],
             payload={
                 "calls_file": calls_file,
-                "child_trigger": "gate",
+                "child_trigger": "test.gate",
                 "child_max_retries": 0,
             },
         ))
@@ -280,8 +280,8 @@ def _run_until_retry_committed(root, ready, release):
             return outcome
 
         store.apply_retry = retry_then_park  # type: ignore[method-assign]
-        pipeline.register_trigger("gated", lambda ctx: True)
-        pipeline.register_task(Task("retry", always_retry, max_retries_per_run=1, trigger="gated"))
+        pipeline.register_trigger("test.gated", lambda ctx: True)
+        pipeline.register_task(Task("retry", always_retry, max_retries_per_run=1, trigger="test.gated"))
         pipeline.enqueue(Job("retry", "item"))
         with in_process_workers(pipeline):
             pipeline.run(install_signals=False)
@@ -309,9 +309,9 @@ def test_new_run_rechecks_retry_pending_and_resets_budget(tmp_path, gate_allows)
         with StateSnapshot.open(recovered) as snap:
             pending = list(snap.iter_jobs(status="pending"))
             assert len(pending) == 1 and pending[0]["attempt_no"] is None
-        recovered.register_trigger("gated", lambda ctx: gate_allows)
+        recovered.register_trigger("test.gated", lambda ctx: gate_allows)
         handler = retry_again_then_succeed if gate_allows else always_retry
-        recovered.register_task(Task("retry", handler, max_retries_per_run=1, trigger="gated"))
+        recovered.register_task(Task("retry", handler, max_retries_per_run=1, trigger="test.gated"))
         with in_process_workers(recovered):
             recovered.run(install_signals=False)
         recovered.stop()
@@ -457,9 +457,9 @@ def test_trigger_exception_aborts_real_worker_and_preserves_recovery_candidates(
             _wait_for_file(tmp_path / "output" / "worker_ready")
             raise RuntimeError("trigger boundary")
 
-        pipeline.register_trigger("explode", explode_after_worker_ready)
+        pipeline.register_trigger("test.explode", explode_after_worker_ready)
         pipeline.register_task(Task("waiting", waiting_for_release, max_retries_per_run=0, trigger="always"))
-        pipeline.register_task(Task("later", discovered_child, trigger="explode"))
+        pipeline.register_task(Task("later", discovered_child, trigger="test.explode"))
         pipeline.enqueue(Job("waiting", "item", payload={"output_dir": output_dir}))
         pipeline.enqueue(Job("later", "item"))
         with pytest.raises(RuntimeError, match="trigger boundary"):
@@ -475,9 +475,9 @@ def test_trigger_exception_aborts_real_worker_and_preserves_recovery_candidates(
 
     (tmp_path / "output" / "worker_release").write_text("release", encoding="utf-8")
     with _pipeline(tmp_path) as recovered:
-        recovered.register_trigger("explode", lambda ctx: False)
+        recovered.register_trigger("test.explode", lambda ctx: False)
         recovered.register_task(Task("waiting", waiting_for_release, max_retries_per_run=0, trigger="always"))
-        recovered.register_task(Task("later", discovered_child, trigger="explode"))
+        recovered.register_task(Task("later", discovered_child, trigger="test.explode"))
         with in_process_workers(recovered):
             res = recovered.run(install_signals=False)
         recovered.stop()
@@ -504,7 +504,7 @@ def _fail_until_success(job, ctx):
 
 def _spawn_with_unknown_trigger(job, ctx):
     ctx.set_cursor("trigger/spawn", "must-not-publish")
-    ctx.spawn(Job("child", "good", payload=job.payload, trigger="allowed"))
+    ctx.spawn(Job("child", "good", payload=job.payload, trigger="test.allowed"))
     ctx.spawn(Job("child", "bad", payload=job.payload, trigger="missing"))
     return TaskResult.success()
 
@@ -601,7 +601,7 @@ def test_legacy_trigger_pending_is_preserved_and_rejected_on_use(tmp_path):
 def test_unknown_spawned_trigger_blocks_siblings_and_cursor_publication(tmp_path):
     calls_file = str(tmp_path / "output" / "until_success_calls.txt")
     with _pipeline(tmp_path, backend="memory") as pipeline:
-        pipeline.register_trigger("allowed", lambda ctx: True)
+        pipeline.register_trigger("test.allowed", lambda ctx: True)
         pipeline.register_task(Task("child", _record_until_success_call))
         pipeline.register_task(Task("parent", _spawn_with_unknown_trigger, trigger="always"))
         pipeline.enqueue(Job("parent", "root", payload={"calls_file": calls_file}))

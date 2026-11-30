@@ -135,7 +135,7 @@ from ..utils.jsonutil import dumps as _json_dumps, loads as _json_loads
 logger = logging.getLogger("tasklite")
 
 _SEEN_CURSOR_VERSION = 1
-_SEEN_CURSOR_PREFIX = "__tasklite_discovery_seen_v1__:"
+_SEEN_CURSOR_PREFIX = "tasklite.discovery.seen.v1:"
 
 
 # 宿主解耦协议：本模块仅依赖核心公开模型与工具面，不直接依赖引擎内部实现。

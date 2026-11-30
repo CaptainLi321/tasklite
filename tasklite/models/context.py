@@ -33,6 +33,17 @@ from .job import Job
 _CONTEXT_CONSTRUCT_TOKEN = object()
 
 
+def validate_cursor_key(key: Any) -> str:
+    """校验公开游标键：必须为非空 str，且不得使用框架保留的 ``__`` 前缀。"""
+    if not isinstance(key, str) or not key:
+        raise TaskLiteError(f"cursor key must be a non-empty str, got {key!r}")
+    if key.startswith("__"):
+        raise TaskLiteError(
+            f"cursor key {key!r} uses reserved '__' prefix"
+        )
+    return key
+
+
 def _validate_attempt_no(attempt_no: Any) -> int:
     """校验执行编号：必须为非 bool 的 int 且 >= 1。"""
     if not isinstance(attempt_no, int) or isinstance(attempt_no, bool):
@@ -275,18 +286,16 @@ class JobContext:
 
     def get_cursor(self, key: str, /) -> str | None:
         """读取高水位游标的当前值（含自身暂存写入）。"""
-        if not isinstance(key, str) or not key:
-            raise TaskLiteError(f"cursor key must be a non-empty str, got {key!r}")
+        validate_cursor_key(key)
         return self._cursors.get(key)
 
     def set_cursor(self, key: str, value: str | None, /) -> None:
         """暂存游标更新，job 成功时随事务原子提交。
 
-        key 必须为非空 str；value 必须为 str 或 None（None 表示删除游标，
-        空字符串为合法值）。
+        key 必须为非空 str 且不得以 ``__`` 开头；value 必须为 str 或 None
+        （None 表示删除游标，空字符串为合法值）。
         """
-        if not isinstance(key, str) or not key:
-            raise TaskLiteError(f"cursor key must be a non-empty str, got {key!r}")
+        validate_cursor_key(key)
         if value is not None and not isinstance(value, str):
             raise TaskLiteError(f"cursor value must be str or None, got {type(value).__name__}")
         self._cursor_updates[key] = value
@@ -297,4 +306,5 @@ class JobContext:
 
 __all__ = [
     "JobContext",
+    "validate_cursor_key",
 ]

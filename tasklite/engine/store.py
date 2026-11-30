@@ -23,6 +23,7 @@ from typing import Any, Literal, Mapping, Sequence
 from ..backend.base import AbstractStateBackend, GraphEditCommit
 from ..exceptions import TaskLiteError
 from ..models.artifact import FileSpec, resolve_file_spec
+from ..models.context import validate_cursor_key
 from ..models.job import Job
 from ..models.records import (
     AuthorizationRecord,
@@ -208,14 +209,12 @@ class StateStore:
 
     def get_cursor(self, key: str) -> str | None:
         """查询游标最新已提交值。"""
-        if not isinstance(key, str) or not key:
-            raise TaskLiteError(f"cursor key must be a non-empty str, got {key!r}")
+        validate_cursor_key(key)
         return self._backend.get_cursor(key)
 
     def set_cursor(self, key: str, value: str | None) -> None:
         """设置或删除单个游标键值（直接提交写后端并更新内存镜像）。"""
-        if not isinstance(key, str) or not key:
-            raise TaskLiteError(f"cursor key must be a non-empty str, got {key!r}")
+        validate_cursor_key(key)
         if value is not None and not isinstance(value, str):
             raise TaskLiteError(f"cursor value must be str or None, got {type(value).__name__}")
         self._backend.set_cursor(key, value)

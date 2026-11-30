@@ -1141,7 +1141,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
                     p.register_resource(CapacityResource("gpu", capacity=1))
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
-                    p.register_trigger("custom_trig", lambda ctx: True)
+                    p.register_trigger("test.custom_trig", lambda ctx: True)
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
                     p.run(install_signals=False)
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):

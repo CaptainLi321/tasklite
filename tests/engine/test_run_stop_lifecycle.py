@@ -568,12 +568,12 @@ def test_stop_with_retry_budget_reset_and_trigger_rearm(tmp_path):
     release_file = tmp_path / "release_1"
 
     p = TaskLite(MemoryBackend(), max_workers=1)
-    p.register_trigger("counting", counting_trigger)
+    p.register_trigger("test.counting", counting_trigger)
     p.register_task(Task(
         "t_retry",
         file_synced_retry_handler,
         max_retries_per_run=1,
-        trigger="counting",
+        trigger="test.counting",
     ))
     p.enqueue(Job("t_retry", "j1", payload={"ready_path": str(ready_file), "release_path": str(release_file)}))
 
@@ -879,8 +879,8 @@ def test_framework_exception_raises_directly(tmp_path):
     """Trigger 异常直接抛出，不伪装正常排空。"""
     p = TaskLite(MemoryBackend())
 
-    p.register_trigger("broken", broken_trigger)
-    p.register_task(Task("t", success_handler, trigger="broken"))
+    p.register_trigger("test.broken", broken_trigger)
+    p.register_task(Task("t", success_handler, trigger="test.broken"))
     p.enqueue(Job("t", "j1"))
 
     with pytest.raises(RuntimeError, match="framework trigger crashed"):

@@ -70,6 +70,17 @@ def validate_resource_amounts(resources: Any, where: str = "resources") -> None:
                 f"resource '{res_name}' amount in {where} must be non-negative, "
                 f"got {amount!r}"
             )
+        if res_name.startswith("__"):
+            if res_name != "__workers__":
+                raise TaskLiteError(
+                    f"resource name {res_name!r} in {where} uses reserved '__' prefix "
+                    f"(only '__workers__' is allowed)"
+                )
+            if amount < 1 or (isinstance(amount, float) and not amount.is_integer()):
+                raise TaskLiteError(
+                    f"resource '__workers__' amount in {where} must be an integer >= 1, "
+                    f"got {amount!r}"
+                )
 
 
 def validate_task_type(task_type: Any) -> None:

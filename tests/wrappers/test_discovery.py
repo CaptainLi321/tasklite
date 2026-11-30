@@ -16,7 +16,7 @@ from tasklite.wrappers.discovery import (
 )
 
 PAGESIZE = 3
-SEEN_PREFIX = "__tasklite_discovery_seen_v1__:"
+SEEN_PREFIX = "tasklite.discovery.seen.v1:"
 
 
 def _seen_orig(seen: set[str]) -> set[str]:

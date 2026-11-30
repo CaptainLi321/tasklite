@@ -349,8 +349,8 @@ def test_run_candidate_fault_preserves_pending_without_attempt(tmp_path, monkeyp
             ])
             action = "BEFORE INSERT ON failed WHEN NEW.job_uid = 'work::two'"
         else:
-            pipeline.register_trigger("reject", lambda ctx: False)
-            pipeline.enqueue(Job("work", "one", trigger="reject"))
+            pipeline.register_trigger("test.reject", lambda ctx: False)
+            pipeline.enqueue(Job("work", "one", trigger="test.reject"))
             action = "BEFORE DELETE ON queue"
         backend = pipeline._runtime.store.backend
         before_queue = backend.load_queue_jobs()
