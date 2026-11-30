@@ -126,7 +126,7 @@ def migrate_insert_middle_layer(
         )
 
         with pipeline.edit(
-            dry_run=not apply,
+            apply=apply,
             note=f"insert l1b_calibrate between {l1_uid} and {l2_uid}",
         ) as tx:
             # 1. 插入中间层为 succeeded（将强制验盘 calibrated.txt 并发布 artifacts）
@@ -208,12 +208,12 @@ def _run_self_demo() -> int:
         # 步骤 B：在磁盘准备新中间层 L1b 的产出文件
         (data_root / item_id / "calibrated.txt").write_text("calibrated(raw_v1)\n", encoding="utf-8")
 
-        print("--- [步骤 1] dry_run=True 预览 4 层中间插层扩为 5 层 ---")
+        print("--- [步骤 1] apply=False 预览 4 层中间插层扩为 5 层 ---")
         migrate_insert_middle_layer(
             state_path, data_root=data_root, item_id=item_id, rerun_downstream=False, apply=False
         )
 
-        print("\n--- [步骤 2] dry_run=False 原子落盘（保留 L2 succeeded，继续跑 L3/L4）---")
+        print("\n--- [步骤 2] apply=True 原子落盘（保留 L2 succeeded，继续跑 L3/L4）---")
         rc = migrate_insert_middle_layer(
             state_path, data_root=data_root, item_id=item_id, rerun_downstream=False, apply=True
         )
@@ -250,7 +250,7 @@ def main() -> int:
         action="store_true",
         help="插层后将 L2 及下游一并打回 pending 按新校准结果重算",
     )
-    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 dry_run=True 仅预览）")
+    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 apply=False 仅预览）")
     args = parser.parse_args()
 
     if args.state_path is None:

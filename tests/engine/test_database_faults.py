@@ -186,7 +186,7 @@ def test_predispatch_database_fault_propagates_without_attempt(tmp_path, monkeyp
     with TaskLite(SQLiteBackend(path)) as pipeline:
         pipeline.register_task(Task("work", _unexpected_handler))
         upstream = Job("work", "upstream")
-        with pipeline.edit(dry_run=False) as tx:
+        with pipeline.edit(apply=True) as tx:
             tx.add(upstream, status="succeeded")
         pipeline.enqueue(Job("work", "downstream", depends_on=[upstream.uid]))
         backend = pipeline._runtime.store.backend

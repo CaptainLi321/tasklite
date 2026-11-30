@@ -304,7 +304,7 @@ class TestCliSetStatus:
 
         assert rc == 0
         assert captured.err == ""
-        assert "dry_run=True" in captured.out
+        assert "apply=False" in captured.out
         assert upstream_uid in captured.out
         assert downstream_uid in captured.out
         assert "--apply" in captured.out
@@ -336,7 +336,7 @@ class TestCliSetStatus:
         ])
         out_single = capsys.readouterr().out
         assert rc_single == 0
-        assert "dry_run=False" in out_single
+        assert "apply=True" in out_single
 
         with StateSnapshot.open(db_path) as snap:
             up_job = snap.get_job(upstream_uid)
@@ -418,7 +418,7 @@ class TestCliRemove:
         rc_preview = main(["remove", str(db_path), failed_uid, "--no-recursive"])
         preview_out = capsys.readouterr().out
         assert rc_preview == 0
-        assert "dry_run=True" in preview_out
+        assert "apply=False" in preview_out
         assert "--apply" in preview_out
 
         with StateSnapshot.open(db_path) as snap:
@@ -451,7 +451,7 @@ class TestCliRemove:
             "remove",
             str(db_path),
             failed_uid,
-            "--entries",
+            "--scope",
             "attempts",
             "--no-recursive",
             "--apply",
@@ -465,7 +465,7 @@ class TestCliRemove:
             "remove",
             str(db_path),
             queued_job.uid,
-            "--entries",
+            "--scope",
             "queue",
             "--no-recursive",
             "--apply",
@@ -480,7 +480,7 @@ class TestCliRemove:
             "remove",
             str(db_path),
             failed_uid,
-            "--entries",
+            "--scope",
             "successes,failures",
             "--no-recursive",
             "--apply",
@@ -556,7 +556,7 @@ class TestCliSubprocessEndToEnd:
             "--recursive",
         )
         assert res_dry.returncode == 0, res_dry.stderr
-        assert "dry_run=True" in res_dry.stdout
+        assert "apply=False" in res_dry.stdout
         with StateSnapshot.open(db_path) as snap:
             up_job = snap.get_job(upstream_uid)
             assert up_job is not None and up_job["status"] == "succeeded"

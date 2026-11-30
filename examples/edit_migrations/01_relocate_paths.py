@@ -103,7 +103,7 @@ def migrate_relocate_paths(
     pipeline = TaskLite(SQLiteBackend(state_path))
     register_all_tasks(pipeline)
     try:
-        with pipeline.edit(dry_run=not apply, note=f"relocate data_root -> {new_root}") as tx:
+        with pipeline.edit(apply=apply, note=f"relocate data_root -> {new_root}") as tx:
             for job in build_jobs(new_root, datasets):
                 if job.uid in tx:
                     # status=None 自动继承原 succeeded / failed / pending 状态
@@ -153,10 +153,10 @@ def _run_self_demo() -> int:
 
         # 步骤 C：补齐 OS 搬迁 -> dry_run 预览 -> --apply 正式落盘
         shutil.copy2(old_disk / "ds_alpha" / "model.pt", new_disk / "ds_alpha" / "model.pt")
-        print("\n--- [演练 2] 全部文件就位后执行 dry_run=True 预览 ---")
+        print("\n--- [演练 2] 全部文件就位后执行 apply=False 预览 ---")
         migrate_relocate_paths(state_path, new_root=new_disk, datasets=datasets, apply=False)
 
-        print("\n--- [演练 3] 执行 dry_run=False 原子落盘 ---")
+        print("\n--- [演练 3] 执行 apply=True 原子落盘 ---")
         rc = migrate_relocate_paths(state_path, new_root=new_disk, datasets=datasets, apply=True)
         if rc != 0:
             return rc
@@ -179,7 +179,7 @@ def main() -> int:
     parser.add_argument("--state-path", type=Path, help="已有 SQLite 状态库路径（留空则运行自包含演示）")
     parser.add_argument("--new-root", type=Path, help="搬迁后的新数据根目录（与 --state-path 同用）")
     parser.add_argument("--datasets", nargs="+", default=["ds_alpha", "ds_beta"], help="待迁移数据集列表")
-    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 dry_run=True 仅预览）")
+    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 apply=False 仅预览）")
     args = parser.parse_args()
 
     if args.state_path is None:

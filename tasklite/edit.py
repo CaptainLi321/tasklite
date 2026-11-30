@@ -17,7 +17,7 @@ import copy
 from dataclasses import dataclass, field
 import logging
 import sys
-from typing import Any, Literal
+from typing import Any, Literal, TypeAlias
 
 from .backend.base import GraphEditCommit, RunningAttemptRecovery
 from .engine.recovery import build_unsettled_running_recovery
@@ -35,9 +35,11 @@ from .utils.encoding import parse_job_uid
 
 logger = logging.getLogger("tasklite")
 
+SettableStatus: TypeAlias = Literal["pending", "failed"]
+
 _VALID_ADD_STATUSES = frozenset({"pending", "succeeded", "failed"})
 _VALID_SET_STATUSES = frozenset({"pending", "failed"})
-_VALID_REMOVE_ENTRIES = frozenset({"queue", "successes", "failures"})
+_VALID_REMOVE_SCOPE = frozenset({"queue", "successes", "failures"})
 _STATUS_ORDER = ("pending", "running", "succeeded", "failed")
 
 
@@ -176,13 +178,13 @@ class EditTransaction:
         self,
         store: StateStore,
         *,
-        dry_run: bool = True,
+        apply: bool = False,
         note: str | None = None,
         ensure_active: Callable[[str], None] | None = None,
         set_editing: Callable[[bool], None] | None = None,
     ) -> None:
         self._store = store
-        self._dry_run = dry_run
+        self._apply = apply
         self._note = note
         self._ensure_active = ensure_active
         self._set_editing = set_editing
@@ -313,7 +315,7 @@ class EditTransaction:
 
             self._apply_canonical_output_paths(report.canonical_output_paths)
 
-            if not self._dry_run:
+            if self._apply:
                 commit = self._build_commit()
                 self._store.apply_graph_edit(commit)
 
@@ -600,7 +602,7 @@ class EditTransaction:
     def set_status(
         self,
         job_uid: str,
-        status: Literal["pending", "failed"],
+        status: SettableStatus,
         /,
         *,
         recursive: bool,
@@ -608,6 +610,11 @@ class EditTransaction:
         """纯状态流转（仅 pending/failed，零依赖 TaskRegistry，命中遗留 running 自动补写失败 Attempt）。"""
         self._require_active("set_status")
         valid_uid = _validate_uid(job_uid, param_name="job_uid")
+        if status == "succeeded":
+            raise TaskLiteError(
+                "人工成功请使用 tx.replace(job_uid, job, status='succeeded') "
+                "或 tx.add(job, status='succeeded')，以便核验产出"
+            )
         if type(status) is not str or status not in _VALID_SET_STATUSES:
             raise TaskLiteError(
                 f"set_status() status must be 'pending' or 'failed', got {status!r}"
@@ -655,7 +662,7 @@ class EditTransaction:
         job_uid: str,
         /,
         *,
-        entries: Collection[Literal["queue", "successes", "failures"]] = (
+        scope: Collection[Literal["queue", "successes", "failures"]] = (
             "queue",
             "successes",
             "failures",
@@ -667,19 +674,19 @@ class EditTransaction:
         valid_uid = _validate_uid(job_uid, param_name="job_uid")
         if type(recursive) is not bool:
             raise TaskLiteError(f"recursive must be a bool, got {type(recursive).__name__}")
-        if not isinstance(entries, Collection) or isinstance(entries, (str, bytes)):
+        if not isinstance(scope, Collection) or isinstance(scope, (str, bytes)):
             raise TaskLiteError(
-                "entries must be a collection of 'queue', 'successes', 'failures', "
-                f"got {type(entries).__name__}"
+                "scope must be a collection of 'queue', 'successes', 'failures', "
+                f"got {type(scope).__name__}"
             )
-        entry_set = set(entries)
-        if not entry_set:
-            raise TaskLiteError("entries must not be empty")
-        unknown = entry_set - _VALID_REMOVE_ENTRIES
+        scope_set = set(scope)
+        if not scope_set:
+            raise TaskLiteError("scope must not be empty")
+        unknown = scope_set - _VALID_REMOVE_SCOPE
         if unknown:
             raise TaskLiteError(
-                f"entries contains unknown or forbidden target(s): {sorted(unknown)!r}; "
-                f"allowed: {sorted(_VALID_REMOVE_ENTRIES)!r}"
+                f"scope contains unknown or forbidden target(s): {sorted(unknown)!r}; "
+                f"allowed: {sorted(_VALID_REMOVE_SCOPE)!r}"
             )
 
         targets = [valid_uid]
@@ -688,26 +695,26 @@ class EditTransaction:
 
         # 前置校验若删 queue 时命中的遗留 running
         recoveries: dict[str, RunningAttemptRecovery] = {}
-        if "queue" in entry_set:
+        if "queue" in scope_set:
             for t_uid in targets:
                 rec = self._prepare_running_recovery(t_uid)
                 if rec is not None:
                     recoveries[t_uid] = rec
 
         removed_count = 0
-        is_partial = entry_set != _VALID_REMOVE_ENTRIES
+        is_partial = scope_set != _VALID_REMOVE_SCOPE
         for t_uid in targets:
             removed_any = False
-            if "queue" in entry_set and t_uid in self._work.queue:
+            if "queue" in scope_set and t_uid in self._work.queue:
                 if t_uid in recoveries and t_uid not in self._recovery_attempts:
                     self._recovery_attempts[t_uid] = recoveries[t_uid]
                 del self._work.queue[t_uid]
                 removed_any = True
-            if "successes" in entry_set and t_uid in self._work.successes:
+            if "successes" in scope_set and t_uid in self._work.successes:
                 del self._work.successes[t_uid]
                 self._written_succeeded_uids.discard(t_uid)
                 removed_any = True
-            if "failures" in entry_set and t_uid in self._work.failed:
+            if "failures" in scope_set and t_uid in self._work.failed:
                 del self._work.failed[t_uid]
                 removed_any = True
 
@@ -782,7 +789,7 @@ class EditTransaction:
         before_total = sum(before_counts.values())
         after_total = sum(after_counts.values())
 
-        mode_tag = "dry_run=True" if self._dry_run else "dry_run=False"
+        mode_tag = "apply=True" if self._apply else "apply=False"
         lines: list[str] = [f"TaskLite Edit Diff ({mode_tag}):"]
         for st in _STATUS_ORDER:
             b_val = before_counts[st]
@@ -1294,4 +1301,5 @@ class EditTransaction:
 
 __all__ = [
     "EditTransaction",
+    "SettableStatus",
 ]

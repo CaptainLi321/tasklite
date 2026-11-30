@@ -387,7 +387,7 @@ class TestConstruction:
             with pytest.raises(TaskLiteError, match="Another run.*in progress"):
                 p2.run()
             with pytest.raises(TaskLiteError, match="Another run.*in progress"):
-                with p2.edit(dry_run=False) as tx:
+                with p2.edit(apply=True) as tx:
                     tx.set_status("t::j1", "failed", recursive=False)
             with pytest.raises(TaskLiteError, match="Another run.*in progress"):
                 p2.enqueue(Job("t", "j2"))
@@ -814,7 +814,7 @@ class TestEnqueue:
     def test_wall_hit_intake_and_run_guard(self, tmp_path):
         with make_pipeline(tmp_path) as p:
             p.register_task(Task("fetch", ok_handler))
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("fetch", "done"), status="succeeded")
             assert p.enqueue(Job("fetch", "done")) is True
             assert p.enqueue(Job("fetch", "a", timeout_seconds=17, payload={"timeout": "业务时限"})) is True
@@ -905,16 +905,16 @@ class TestManageApisAndRunOptions:
     def test_edit_cursors_and_guards(self, tmp_path):
         with make_pipeline(tmp_path) as p:
             p.register_task(Task("fetch", ok_handler))
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("fetch", "bad"), status="failed")
             with StateSnapshot.open(p) as snap:
                 assert snap.get_job("fetch::bad")["status"] == "failed"  # type: ignore[index]
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.set_status("fetch::bad", "pending", recursive=False)
             with StateSnapshot.open(p) as snap:
                 assert snap.get_job("fetch::bad")["status"] == "pending"  # type: ignore[index]
             with pytest.raises(TaskLiteError, match="does not exist"):
-                with p.edit(dry_run=False) as tx:
+                with p.edit(apply=True) as tx:
                     tx.set_status("fetch::nope", "pending", recursive=False)
 
             assert p.get_cursor("page") is None
@@ -923,12 +923,12 @@ class TestManageApisAndRunOptions:
             p.set_cursor("page", None)
             assert p.get_cursor("page") is None
 
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("fetch", "ok"), status="succeeded")
                 tx.add(Job("fetch", "bad_done"), status="failed")
-            with p.edit(dry_run=False) as tx:
-                assert tx.remove("fetch::ok", entries=("successes",), recursive=False) == 1
-                assert tx.remove("fetch::bad_done", entries=("failures",), recursive=False) == 1
+            with p.edit(apply=True) as tx:
+                assert tx.remove("fetch::ok", scope=("successes",), recursive=False) == 1
+                assert tx.remove("fetch::bad_done", scope=("failures",), recursive=False) == 1
             with StateSnapshot.open(p) as snap:
                 assert snap.get_job("fetch::ok") is None
                 assert snap.get_job("fetch::bad_done") is None

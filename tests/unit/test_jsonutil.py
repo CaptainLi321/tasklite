@@ -219,7 +219,7 @@ class TestStrictJsonValidationMatrix:
                     if intake == "enqueue":
                         pipeline.enqueue(job)
                     else:
-                        with pipeline.edit(dry_run=False) as tx:
+                        with pipeline.edit(apply=True) as tx:
                             tx.add(job, status="succeeded")
             with StateSnapshot.open(pipeline) as snapshot:
                 assert list(snapshot.iter_jobs()) == []
@@ -278,9 +278,9 @@ class TestStrictJsonValidationMatrix:
         with TaskLite(SQLiteBackend(tmp_path / "manual.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
             pipeline.register_task(Task("t", _accept_payload))
             job = Job("t", "manual", payload=expected)
-            with pipeline.edit(dry_run=False) as tx:
+            with pipeline.edit(apply=True) as tx:
                 tx.add(job, status="succeeded")
-            with pipeline.edit(dry_run=False) as tx:
+            with pipeline.edit(apply=True) as tx:
                 tx.replace(job.uid, Job("t", "manual", payload=expected), status="succeeded")
             job.payload["items"].clear()
             with StateSnapshot.open(pipeline) as snapshot:
@@ -354,7 +354,7 @@ class TestStrictJsonValidationMatrix:
                 assert reloaded is not None and reloaded["result"]["metadata"] == expected
 
             for status in ("failed", "succeeded", "pending"):
-                with pipeline.edit(dry_run=False, note="人工说明") as tx:
+                with pipeline.edit(apply=True, note="人工说明") as tx:
                     if status == "succeeded":
                         tx.replace(job.uid, job, status="succeeded")
                     else:

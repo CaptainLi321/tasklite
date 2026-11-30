@@ -283,18 +283,18 @@ class TaskLite:
     def edit(
         self,
         *,
-        dry_run: bool = True,
+        apply: bool = False,
         note: str | None = None,
     ) -> EditTransaction:
-        """进入 Run 外原子图修整事务上下文（默认 dry_run=True 预览，显式 dry_run=False 落盘）。"""
+        """进入 Run 外原子图修整事务上下文（默认 apply=False 预览，显式 apply=True 落盘）。"""
         self._ensure_active("edit")
-        if type(dry_run) is not bool:
-            raise TaskLiteError(f"dry_run must be a bool, got {type(dry_run).__name__}")
+        if type(apply) is not bool:
+            raise TaskLiteError(f"apply must be a bool, got {type(apply).__name__}")
         if note is not None and not isinstance(note, str):
             raise TaskLiteError(f"note must be a str or None, got {type(note).__name__}")
         return EditTransaction(
             self._runtime.store,
-            dry_run=dry_run,
+            apply=apply,
             note=note,
             ensure_active=self._ensure_active,
             set_editing=self._set_editing,

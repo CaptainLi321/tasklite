@@ -215,7 +215,7 @@ def test_input_contract_errors_and_untrusted_baseline(tmp_path):
 def test_failure_history_skipped_this_batch_allows_downstream():
     with TaskLite(MemoryBackend()) as pipeline:
         pipeline.register_task(Task("t", handle))
-        with pipeline.edit(dry_run=False, note="prior failure") as tx:
+        with pipeline.edit(apply=True, note="prior failure") as tx:
             tx.add(Job("t", "a"), status="failed")
         seen = []
         pipeline.register_trigger("test.observe", lambda ctx: seen.append(ctx.job.uid) or False)

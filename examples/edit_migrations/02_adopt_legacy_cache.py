@@ -94,7 +94,7 @@ def migrate_adopt_legacy_cache(
     pipeline = TaskLite(SQLiteBackend(state_path))
     register_all_tasks(pipeline)
     try:
-        with pipeline.edit(dry_run=not apply, note="adopt precomputed legacy cache") as tx:
+        with pipeline.edit(apply=apply, note="adopt precomputed legacy cache") as tx:
             for cache_job in build_legacy_cache_jobs(cache_dir, sample_ids):
                 # 只纳管尚未登记的节点；若强行对已有节点调 tx.add() 会抛 TaskLiteError 防覆盖
                 if cache_job.uid not in tx:
@@ -131,10 +131,10 @@ def _run_self_demo() -> int:
         for sid in sample_ids:
             (cache_dir / f"{sid}.parquet").write_text(f"legacy_cached_{sid}\n", encoding="utf-8")
 
-        print("--- [步骤 1] dry_run=True 预览历史缓存纳管 ---")
+        print("--- [步骤 1] apply=False 预览历史缓存纳管 ---")
         migrate_adopt_legacy_cache(state_path, cache_dir=cache_dir, sample_ids=sample_ids, apply=False)
 
-        print("\n--- [步骤 2] dry_run=False 原子纳管 ---")
+        print("\n--- [步骤 2] apply=True 原子纳管 ---")
         rc = migrate_adopt_legacy_cache(state_path, cache_dir=cache_dir, sample_ids=sample_ids, apply=True)
         if rc != 0:
             return rc
@@ -180,7 +180,7 @@ def main() -> int:
     parser.add_argument("--state-path", type=Path, help="已有 SQLite 状态库路径（留空则运行自包含演示）")
     parser.add_argument("--cache-dir", type=Path, help="历史缓存文件目录（与 --state-path 同用）")
     parser.add_argument("--samples", nargs="+", default=["s001", "s002"], help="待纳管样本 ID 列表")
-    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 dry_run=True 仅预览）")
+    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 apply=False 仅预览）")
     args = parser.parse_args()
 
     if args.state_path is None:

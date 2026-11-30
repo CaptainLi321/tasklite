@@ -97,7 +97,7 @@ def migrate_rename_branch(
     register_all_tasks(pipeline)
     try:
         mapping = build_rename_mapping(data_root, include_downstream=include_downstream)
-        with pipeline.edit(dry_run=not apply, note="add l2 ablation dimension to uid") as tx:
+        with pipeline.edit(apply=apply, note="add l2 ablation dimension to uid") as tx:
             present_mapping = {old_uid: new_job for old_uid, new_job in mapping.items() if old_uid in tx}
             tx.replace_many(present_mapping)
             print(tx.diff())
@@ -159,10 +159,10 @@ def _run_self_demo() -> int:
         assert rc_bad == 1
 
         # 步骤 D：上下游成对改名 -> dry_run 预览 -> --apply 正式落盘
-        print("\n--- [演练 2] 上下游成对改名（dry_run=True 预览）---")
+        print("\n--- [演练 2] 上下游成对改名（apply=False 预览）---")
         migrate_rename_branch(state_path, data_root=data_root, include_downstream=True, apply=False)
 
-        print("\n--- [演练 3] 执行 dry_run=False 原子落盘 ---")
+        print("\n--- [演练 3] 执行 apply=True 原子落盘 ---")
         rc = migrate_rename_branch(state_path, data_root=data_root, include_downstream=True, apply=True)
         if rc != 0:
             return rc
@@ -192,7 +192,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="场景 3：新增维度致老枝条改名迁移脚本")
     parser.add_argument("--state-path", type=Path, help="已有 SQLite 状态库路径（留空则运行自包含演示）")
     parser.add_argument("--data-root", type=Path, help="产物根目录（与 --state-path 同用）")
-    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 dry_run=True 仅预览）")
+    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 apply=False 仅预览）")
     args = parser.parse_args()
 
     if args.state_path is None:

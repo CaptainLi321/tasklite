@@ -929,7 +929,7 @@ def test_manual_failure_archive_omits_redundant_root_note_and_reads_legacy_root_
 
     with TaskLite(MemoryBackend()) as pipeline:
         pipeline.register_task(Task("work", _ok))
-        with pipeline.edit(dry_run=False, note="人工标记失败") as tx:
+        with pipeline.edit(apply=True, note="人工标记失败") as tx:
             tx.add(Job("work", "f1"), status="failed")
 
         raw_meta = pipeline._runtime.store.backend.load_failed()["work::f1"]

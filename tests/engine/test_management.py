@@ -50,7 +50,7 @@ def _blocked_management_worker(
         app.register_task(Task("work", _dummy_handler))
         ready.set()
         try:
-            with app.edit(dry_run=False) as tx:
+            with app.edit(apply=True) as tx:
                 tx.set_status("work::a", "failed", recursive=False)
         except BaseException as exc:
             Path(result_path).write_text(type(exc).__name__, encoding="utf-8")
@@ -73,12 +73,12 @@ class TestEditStatusAndAtomicity:
         for job in jobs:
             assert app.enqueue(job)
 
-        with app.edit(dry_run=False) as tx:
+        with app.edit(apply=True) as tx:
             tx.replace("work::a", jobs[0], status="succeeded")
             tx.set_status("work::b", "failed", recursive=False)
             tx.replace("work::c", jobs[2], status="succeeded")
 
-        with app.edit(dry_run=False) as tx:
+        with app.edit(apply=True) as tx:
             tx.set_status("work::a", target_status, recursive=True)
 
         assert [_status(app, job.uid)["status"] for job in jobs] == [
@@ -101,7 +101,7 @@ class TestEditStatusAndAtomicity:
             fail_read,
         )
         with pytest.raises(OSError, match="snapshot unavailable"):
-            with app.edit(dry_run=False) as tx:
+            with app.edit(apply=True) as tx:
                 tx.set_status("work::a", "failed", recursive=True)
 
         monkeypatch.undo()
@@ -109,25 +109,25 @@ class TestEditStatusAndAtomicity:
 
     def test_unknown_uid_and_duplicate_add_raise_public_error(self, app):
         with pytest.raises(TaskLiteError, match="does not exist"):
-            with app.edit(dry_run=False) as tx:
+            with app.edit(apply=True) as tx:
                 tx.set_status("work::missing", "failed", recursive=False)
 
-        with app.edit(dry_run=False) as tx:
+        with app.edit(apply=True) as tx:
             tx.add(Job("work", "same", payload={"version": 1}), status="succeeded")
 
         with pytest.raises(TaskLiteError, match="already exists"):
-            with app.edit(dry_run=False) as tx:
+            with app.edit(apply=True) as tx:
                 tx.add(Job("work", "same", payload={"version": 2}), status="succeeded")
 
     def test_invalid_arguments_are_rejected(self, app):
-        with pytest.raises(TaskLiteError, match="dry_run must be a bool"):
-            app.edit(dry_run="yes")  # type: ignore[arg-type]
+        with pytest.raises(TaskLiteError, match="apply must be a bool"):
+            app.edit(apply="yes")  # type: ignore[arg-type]
         with pytest.raises(TaskLiteError, match="note must be a str or None"):
             app.edit(note=123)  # type: ignore[arg-type]
 
         app.enqueue(Job("work", "a"))
-        with app.edit(dry_run=True) as tx:
-            with pytest.raises(TaskLiteError, match="set_status"):
+        with app.edit(apply=False) as tx:
+            with pytest.raises(TaskLiteError, match="人工成功请使用"):
                 tx.set_status("work::a", "succeeded", recursive=False)  # type: ignore[arg-type]
             with pytest.raises(TaskLiteError, match="recursive must be a bool"):
                 tx.set_status("work::a", "failed", recursive="yes")  # type: ignore[arg-type]
@@ -157,7 +157,7 @@ class TestEditStatusAndAtomicity:
 
             monkeypatch.setattr(sqlite_backend_module, "dumps", abort_third_dump)
             with pytest.raises(RuntimeError, match="injected SQLite abort"):
-                with app.edit(dry_run=False) as tx:
+                with app.edit(apply=True) as tx:
                     tx.set_status("work::a", "failed", recursive=True)
             monkeypatch.undo()
 
@@ -233,9 +233,9 @@ class TestEditRemoveAndSequence:
             with pytest.raises(
                 sqlite3.IntegrityError, match="injected successes delete failure"
             ):
-                with app.edit(dry_run=False) as tx:
-                    tx.remove("work::other", entries=("queue",), recursive=False)
-                    tx.remove("work::item", entries=("successes",), recursive=False)
+                with app.edit(apply=True) as tx:
+                    tx.remove("work::other", scope=("queue",), recursive=False)
+                    tx.remove("work::item", scope=("successes",), recursive=False)
 
             with StateSnapshot.open(app) as snapshot:
                 job = snapshot.get_job("work::item")
@@ -252,8 +252,8 @@ class TestEditRemoveAndSequence:
         app.run()
         first_attempt_no = next(iter(_snapshot_attempts(app)))["attempt_no"]
 
-        with app.edit(dry_run=False) as tx:
-            deleted = tx.remove("work::item", entries=("successes",), recursive=False)
+        with app.edit(apply=True) as tx:
+            deleted = tx.remove("work::item", scope=("successes",), recursive=False)
         assert deleted == 1
         assert app.get_cursor("cursor") == "value"
         with StateSnapshot.open(app) as snapshot:
@@ -267,18 +267,18 @@ class TestEditRemoveAndSequence:
         assert [a["attempt_no"] for a in attempts] == [first_attempt_no, first_attempt_no + 1]
 
     def test_validation_is_stable(self, app):
-        with app.edit(dry_run=True) as tx:
-            for entries, error, match in (
-                ([], TaskLiteError, "entries must not be empty"),
+        with app.edit(apply=False) as tx:
+            for scope, error, match in (
+                ([], TaskLiteError, "scope must not be empty"),
                 (["unknown"], TaskLiteError, "unknown or forbidden"),
                 (["attempts"], TaskLiteError, "unknown or forbidden"),
             ):
                 with pytest.raises(error, match=match):
-                    tx.remove("work::item", entries=entries, recursive=False)  # type: ignore[arg-type]
+                    tx.remove("work::item", scope=scope, recursive=False)  # type: ignore[arg-type]
             with pytest.raises(TaskLiteError, match="uid"):
-                tx.remove("", entries=("successes",), recursive=False)
+                tx.remove("", scope=("successes",), recursive=False)
             with pytest.raises(TaskLiteError, match="canonical"):
-                tx.remove("bad_uid", entries=("successes",), recursive=False)
+                tx.remove("bad_uid", scope=("successes",), recursive=False)
 
 
 class TestManagementAuthorizationSurface:
@@ -337,7 +337,7 @@ class TestCrossProcessManagementMutex:
 
             release_lock(fd)
             fd = None
-            with app.edit(dry_run=False) as tx:
+            with app.edit(apply=True) as tx:
                 tx.set_status("work::a", "failed", recursive=False)
             assert _status(app, "work::a")["status"] == "failed"
         finally:

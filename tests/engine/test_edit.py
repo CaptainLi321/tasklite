@@ -81,7 +81,7 @@ class TestResearchEvolutionScenarios:
             p.register_task(Task("step", _ok_handler))
             p.register_task(Task("consume", _consumer_handler))
 
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(
                     Job("step", "a", files={"out": FileSpec(old_dir / "a.dat", role="output")}),
                     status="succeeded",
@@ -119,7 +119,7 @@ class TestResearchEvolutionScenarios:
 
             # 1 个文件漏移（b.dat 缺失）-> 整单回滚，旧成功路径完全无损
             with pytest.raises(TaskLiteError, match="b.dat"):
-                with p.edit(dry_run=False, note="relocate D -> E") as tx:
+                with p.edit(apply=True, note="relocate D -> E") as tx:
                     for job in build_jobs(new_dir):
                         if job.uid in tx:
                             tx.replace(job.uid, job)
@@ -130,7 +130,7 @@ class TestResearchEvolutionScenarios:
 
             # 补齐 b.dat 后重跑迁移脚本 -> 全部自动继承原状态且产出指向新盘符
             (new_dir / "b.dat").write_text("beta", encoding="utf-8")
-            with p.edit(dry_run=False, note="relocate D -> E") as tx:
+            with p.edit(apply=True, note="relocate D -> E") as tx:
                 for job in build_jobs(new_dir):
                     if job.uid in tx:
                         tx.replace(job.uid, job)
@@ -181,7 +181,7 @@ class TestResearchEvolutionScenarios:
                     ),
                 },
             )
-            with p.edit(dry_run=False, note="adopt historical cache") as tx:
+            with p.edit(apply=True, note="adopt historical cache") as tx:
                 tx.add(cache_job, status="succeeded")
                 # 防覆盖既有同 UID 任务
                 with pytest.raises(TaskLiteError, match="already exists"):
@@ -226,21 +226,21 @@ class TestResearchEvolutionScenarios:
 
         with _make_pipeline(backend_kind, tmp_path) as p:
             p.register_task(Task("step", _ok_handler))
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("step", "1", files={"o": FileSpec(f1, role="output")}), status="succeeded")
                 tx.add(Job("step", "2", depends_on=["step::1"], files={"o": FileSpec(f2, role="output")}), status="succeeded")
                 tx.add(Job("step", "summary", depends_on=["step::2"]), status="pending")
 
             # 分支改名时漏迁下游 summary -> 孤儿检查当场拦截
             with pytest.raises(TaskLiteError, match="lost existing dependency"):
-                with p.edit(dry_run=False) as tx:
+                with p.edit(apply=True) as tx:
                     tx.replace_many({
                         "step::1": Job("step", "v2_1", files={"o": FileSpec(f1, role="output")}),
                         "step::2": Job("step", "v2_2", depends_on=["step::v2_1"], files={"o": FileSpec(f2, role="output")}),
                     })
 
             # 编号顺移 step::1 -> step::2, step::2 -> step::3，同时更新 summary
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.replace_many({
                     "step::1": Job("step", "2", files={"o": FileSpec(f1, role="output")}),
                     "step::2": Job("step", "3", depends_on=["step::2"], files={"o": FileSpec(f2, role="output")}),
@@ -258,7 +258,7 @@ class TestResearchEvolutionScenarios:
                 assert snap.get_job("step::summary")["job"]["depends_on"] == ["step::3"]  # type: ignore[index]
 
             # 互换两个独立节点 UID（step::2 <-> step::3 无依赖冲突）
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.replace_many({
                     "step::2": Job("step", "3", payload={"swapped": "from_2"}, files={"o": FileSpec(f1, role="output")}),
                     "step::3": Job("step", "2", payload={"swapped": "from_3"}, files={"o": FileSpec(f2, role="output")}),
@@ -280,7 +280,7 @@ class TestResearchEvolutionScenarios:
             with in_process_workers(p):
                 p.run(install_signals=False)
 
-            with p.edit(dry_run=False, note="bump timeout") as tx:
+            with p.edit(apply=True, note="bump timeout") as tx:
                 tx.set_status("up::1", "pending", recursive=True)
                 tx.replace("up::1", Job("up", "1", payload={"v": 2}, timeout_seconds=7200))
 
@@ -312,7 +312,7 @@ class TestResearchEvolutionScenarios:
             with in_process_workers(p):
                 p.run(install_signals=False)
 
-            with p.edit(dry_run=False, note="insert mid layer") as tx:
+            with p.edit(apply=True, note="insert mid layer") as tx:
                 tx.add(
                     Job(
                         "mid",
@@ -349,7 +349,7 @@ class TestResearchEvolutionScenarios:
             p.register_task(Task("l2", _ok_handler))
             p.register_task(Task("l3", _consumer_handler))
 
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("l1", "1"), status="succeeded")
                 tx.add(
                     Job("l2", "1", depends_on=["l1::1"], files={"art": FileSpec(l2_out, role="output")}),
@@ -366,7 +366,7 @@ class TestResearchEvolutionScenarios:
                 )
 
             # 拆分管线：移除前段 l1/l2，将切割面 l3 改为普通 role="input" 根节点
-            with p.edit(dry_run=False, note="split pipeline at l3") as tx:
+            with p.edit(apply=True, note="split pipeline at l3") as tx:
                 assert tx.remove("l1::1", recursive=False) == 1
                 assert tx.remove("l2::1", recursive=False) == 1
                 tx.replace(
@@ -412,7 +412,7 @@ class TestZeroRegistryDependency:
 
         # 全新空 TaskLite（不注册任何 task）直接运维
         with TaskLite(SQLiteBackend(db_path)) as ops:
-            with ops.edit(dry_run=False, note="cli requeue") as tx:
+            with ops.edit(apply=True, note="cli requeue") as tx:
                 assert "custom_a::1" in tx
                 assert "custom_b::2" in tx
                 tx.set_status("custom_a::1", "pending", recursive=True)
@@ -420,12 +420,12 @@ class TestZeroRegistryDependency:
                 assert "[↻ STATUS]" in diff_txt
                 assert "PASS" in diff_txt
 
-            with ops.edit(dry_run=False) as tx:
+            with ops.edit(apply=True) as tx:
                 assert tx.remove("custom_a::1", recursive=True) == 2
 
             # add / replace 仍强制要求已注册 task_type
             with pytest.raises(TaskLiteError, match="unknown task_type"):
-                with ops.edit(dry_run=False) as tx:
+                with ops.edit(apply=True) as tx:
                     tx.add(Job("custom_a", "new"), status="pending")
 
 
@@ -440,7 +440,7 @@ class TestValidationFourHardErrors:
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
             p.register_task(Task("t", _ok_handler))
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("t", "keep_up"), status="succeeded")
                 tx.add(Job("t", "surviving_child", depends_on=["t::keep_up"]), status="pending")
                 tx.add(Job("t", "no_out_prod"), status="succeeded")
@@ -452,7 +452,7 @@ class TestValidationFourHardErrors:
             # 4) manual_missing 声明不存在的物理 output 文件（Error 4）
             captured_diff = ""
             with pytest.raises(TaskLiteError) as exc_info:
-                with p.edit(dry_run=True) as tx:
+                with p.edit(apply=False) as tx:
                     tx.remove("t::keep_up", recursive=False)
                     tx.add(Job("t", "cycle_a", depends_on=["t::cycle_b"]), status="pending")
                     tx.add(Job("t", "cycle_b", depends_on=["t::cycle_a"]), status="pending")
@@ -515,7 +515,7 @@ class TestValidationFourHardErrors:
             )
 
             # 无关分支正常增删改完全不被连坐
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("t", "healthy"), status="pending")
             with StateSnapshot.open(p) as snap:
                 assert snap.get_job("t::healthy")["status"] == "pending"  # type: ignore[index]
@@ -534,7 +534,7 @@ class TestValidationFourHardErrors:
             with in_process_workers(p):
                 p.run(install_signals=False)
 
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(
                     Job(
                         "cons",
@@ -548,7 +548,7 @@ class TestValidationFourHardErrors:
 
             # 非 succeeded 上游若静态声明为 delete_on_success=True 或 role="input"，强制报错
             with pytest.raises(TaskLiteError, match="non-retained or non-output"):
-                with p.edit(dry_run=True) as tx:
+                with p.edit(apply=False) as tx:
                     tx.add(
                         Job(
                             "bad_prod",
@@ -581,7 +581,7 @@ class TestValidationFourHardErrors:
 
             # 受保护 state_path、根路径、符号链接均被 PathPolicy(mode="strict") 拦截
             with pytest.raises(TaskLiteError) as exc_info:
-                with p.edit(dry_run=True) as tx:
+                with p.edit(apply=False) as tx:
                     tx.add(Job("t", "prot", files={"o": FileSpec(state_path, role="output")}), status="succeeded")
                     tx.add(Job("t", "root", files={"o": FileSpec(Path(tmp_path.anchor), role="output")}), status="succeeded")
                     tx.add(Job("t", "sym", files={"o": FileSpec(link_file, role="output")}), status="succeeded")
@@ -596,7 +596,7 @@ class TestValidationFourHardErrors:
 
             monkeypatch.setattr(p._runtime.store.path_policy, "inspect", boom_inspect)
             with pytest.raises(PermissionError, match="simulated EACCES"):
-                with p.edit(dry_run=False) as tx:
+                with p.edit(apply=True) as tx:
                     tx.add(Job("t", "perm", files={"o": FileSpec(real_file, role="output")}), status="succeeded")
                     preview = tx.diff()
                     assert "[VALIDATION]" in preview
@@ -609,12 +609,12 @@ class TestValidationFourHardErrors:
         with TaskLite(MemoryBackend()) as p:
             p.register_task(Task("t", _ok_handler))
             depth = 1200
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("t", "n0"), status="pending")
                 for i in range(1, depth):
                     tx.add(Job("t", f"n{i}", depends_on=[f"t::n{i - 1}"]), status="pending")
             with pytest.raises(TaskLiteError, match="Dependency cycle detected"):
-                with p.edit(dry_run=True) as tx:
+                with p.edit(apply=False) as tx:
                     tx.replace("t::n0", Job("t", "n0", depends_on=[f"t::n{depth - 1}"]))
 
 
@@ -637,7 +637,7 @@ class TestFourReadOnlyWarnings:
             # - prod::dual_part (pending + successes 残留) -> 触发 Warning #2（单分区 remove）
             # - prod::rerun_cand (pending + successes 残留) -> 触发 Warning #3（replace 后 pending 仍带历史档案）
             # - prod::dyn_pending (pending 无静态 files) + cons::dyn_ref -> 触发 Warning #4
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("prod", "del_ok"), status="succeeded")
                 tx.add(Job("prod", "dual_part"), status="succeeded")
                 tx.add(Job("prod", "rerun_cand"), status="succeeded")
@@ -647,11 +647,11 @@ class TestFourReadOnlyWarnings:
             p.enqueue(Job("prod", "rerun_cand"))
 
             caplog.clear()
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 # Warning #1
                 tx.remove("prod::del_ok", recursive=False)
                 # Warning #2：仅从 queue 删 dual_part，successes 仍保留
-                assert tx.remove("prod::dual_part", entries=("queue",), recursive=False) == 1
+                assert tx.remove("prod::dual_part", scope=("queue",), recursive=False) == 1
                 # Warning #3：replace rerun_cand（pending），不隐式清其 successes 残留
                 tx.replace("prod::rerun_cand", Job("prod", "rerun_cand", payload={"new": 1}))
                 # Warning #4：引用非 succeeded 上游未静态声明的 output
@@ -706,7 +706,7 @@ class TestLegacyRunningRecoveryInEdit:
             seed_running_job(p, "t::target", execution_id="r_old.1", run_id="r_old", started_at="2026-01-01T00:00:00Z")
             seed_running_job(p, "t::untouched", execution_id="r_old.2", run_id="r_old", started_at="2026-01-01T00:00:01Z")
 
-            with p.edit(dry_run=False, note="recover running") as tx:
+            with p.edit(apply=True, note="recover running") as tx:
                 if op == "set_pending":
                     tx.set_status("t::target", "pending", recursive=False)
                 elif op == "set_failed":
@@ -716,7 +716,7 @@ class TestLegacyRunningRecoveryInEdit:
                 elif op == "replace_pending":
                     tx.replace("t::target", Job("t", "target", payload={"v": 2}), status="pending")
                 elif op == "remove_queue":
-                    assert tx.remove("t::target", entries=("queue",), recursive=False) == 1
+                    assert tx.remove("t::target", scope=("queue",), recursive=False) == 1
                 after_snap = tx.after
 
             with StateSnapshot.open(p) as reopened:
@@ -750,7 +750,7 @@ class TestLegacyRunningRecoveryInEdit:
                 p, "t::multi", execution_id="r1.1", run_id="r1", started_at="2026-01-01T00:00:00Z"
             )
 
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.set_status("t::multi", "pending", recursive=False)
                 tx.replace("t::multi", Job("t", "multi", payload={"step": 2}), status="pending")
                 tx.set_status("t::multi", "failed", recursive=False)
@@ -773,7 +773,7 @@ class TestLegacyRunningRecoveryInEdit:
                 with conn:
                     conn.execute("UPDATE job_sequences SET last_attempt_no = 99 WHERE job_uid = 't::bad'")
 
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 with pytest.raises(TaskLiteError, match="Invariant conflict"):
                     tx.set_status("t::bad", "failed", recursive=False)
                 # 工作图未留半成品变更
@@ -797,7 +797,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
         with in_process_workers(p):
             p.run(install_signals=False)
 
-        with p.edit(dry_run=False, note="update a") as tx:
+        with p.edit(apply=True, note="update a") as tx:
             tx.replace("t::a", Job("t", "a", payload={"unchanged": "X" * 500, "ver": 2}))
             tx.remove("t::b", recursive=False)
             diff_in_ctx = tx.diff()
@@ -835,7 +835,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
             p.register_task(Task("t", _ok_handler))
             p.enqueue(Job("t", "a"))
 
-            # 默认 dry_run=True：不落盘，退出后 before/after 可对比
+            # 默认 apply=False：不落盘，退出后 before/after 可对比
             with p.edit() as tx:
                 assert isinstance(tx, EditTransaction)
                 tx.add(Job("t", "b"), status="pending")
@@ -849,12 +849,12 @@ class TestSnapshotsDiffLifecycleAndMutex:
 
             # with 块内未捕获异常：跳过校验与提交，释放锁并传播原异常
             with pytest.raises(RuntimeError, match="user script aborted"):
-                with p.edit(dry_run=False) as tx:
+                with p.edit(apply=True) as tx:
                     tx.add(Job("t", "orphan_child", depends_on=["t::missing"]), status="pending")
                     raise RuntimeError("user script aborted")
 
             # 锁已释放，后续 edit 可正常进入
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("t", "after_abort"), status="pending")
             with StateSnapshot.open(p) as snap:
                 assert snap.get_job("t::after_abort") is not None
@@ -865,11 +865,11 @@ class TestSnapshotsDiffLifecycleAndMutex:
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
             p.register_task(Task("t", _ok_handler))
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(Job("t", "a"), status="pending")
                 tx.add(Job("t", "b"), status="pending")
 
-            with p.edit(dry_run=True) as tx:
+            with p.edit(apply=False) as tx:
                 # replace_many 第二项存在未注册 task_type，第一项不得留下半成品改动
                 with pytest.raises(TaskLiteError, match="unknown task_type"):
                     tx.replace_many({
@@ -895,9 +895,9 @@ class TestSnapshotsDiffLifecycleAndMutex:
         # Memory 单写者互斥（嵌套 edit 立即拒绝）
         with TaskLite(MemoryBackend()) as mem:
             mem.register_task(Task("t", _ok_handler))
-            with mem.edit(dry_run=True):
+            with mem.edit(apply=False):
                 with pytest.raises(TaskLiteError, match="concurrent"):
-                    with mem.edit(dry_run=True):
+                    with mem.edit(apply=False):
                         pass
 
             # Run 期拒绝
@@ -906,7 +906,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
                     mem.edit()
 
             # 不可重复进入同一事务对象
-            tx = mem.edit(dry_run=True)
+            tx = mem.edit(apply=False)
             with tx:
                 pass
             with pytest.raises(TaskLiteError, match="more than once"):
@@ -920,24 +920,24 @@ class TestSnapshotsDiffLifecycleAndMutex:
             assert fd is not None
             try:
                 with pytest.raises(TaskLiteError, match="Another run"):
-                    with p1.edit(dry_run=True):
+                    with p1.edit(apply=False):
                         pass
             finally:
                 release_lock(fd)
-            with p1.edit(dry_run=True) as tx:
+            with p1.edit(apply=False) as tx:
                 assert list(tx.before.iter_jobs()) == []
 
         # 基准库存在 successes ∩ failed 重叠时立即释放锁并抛 TaskLiteError
         overlap_db = tmp_path / "overlap.db"
         with TaskLite(SQLiteBackend(overlap_db)) as p2:
             p2.register_task(Task("t", _ok_handler))
-            with p2.edit(dry_run=False) as tx:
+            with p2.edit(apply=True) as tx:
                 tx.add(Job("t", "dup"), status="succeeded")
             with closing(sqlite3.connect(overlap_db)) as conn:
                 with conn:
                     conn.execute("INSERT INTO failed (job_uid, metadata) VALUES ('t::dup', '{}')")
             with pytest.raises(TaskLiteError, match="Invariant conflict"):
-                with p2.edit(dry_run=True):
+                with p2.edit(apply=False):
                     pass
             # 确认锁已释放（可立即重新获取文件锁）
             fd2 = try_acquire_lock(overlap_db, timeout=0)
@@ -966,14 +966,14 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
 
             # 未迁移 child 的依赖时，异名替换 old -> new 必报孤儿错误且不残留旧幽灵
             with pytest.raises(TaskLiteError, match="lost existing dependency"):
-                with p.edit(dry_run=False) as tx:
+                with p.edit(apply=True) as tx:
                     tx.replace("step::old", Job("step", "new"))
                     assert "step::old" not in tx
                     assert "step::new" in tx
                     assert tx.after.get_job("step::old") is None
 
             # 同步迁移 child 依赖后可干净提交，重开快照中彻底不存在 step::old
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.replace("step::old", Job("step", "new"))
                 tx.replace("step::child", Job("step", "child", depends_on=["step::new"]))
                 assert "step::old" not in tx
@@ -999,13 +999,13 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
             p.enqueue(Job("step", "item", payload={"ver": 1}))
 
             # 1) status=None 同名替换：保留历史 successes 档案并触发历史档案告警
-            with p.edit(dry_run=True) as tx:
+            with p.edit(apply=False) as tx:
                 tx.replace("step::item", Job("step", "item", payload={"ver": 2}))
                 diff_inherit = tx.diff()
                 assert "historical ['successes'] archive" in diff_inherit
 
             # 2) 显式 status='pending'：清空历史 successes 档案、无告警、下次 run() 真实执行新配置
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.replace("step::item", Job("step", "item", payload={"ver": 2}), status="pending")
                 diff_explicit = tx.diff()
                 assert "historical ['successes'] archive" not in diff_explicit
@@ -1033,7 +1033,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
             p.enqueue(Job("step", "alpha", payload={"origin": "alpha"}))
             p.enqueue(Job("step", "beta", payload={"origin": "beta"}))
 
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.replace_many({
                     "step::alpha": Job("step", "beta", payload={"from": "alpha"}),
                     "step::beta": Job("step", "alpha", payload={"from": "beta"}),
@@ -1070,7 +1070,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
             p.register_task(Task("step", _ok_handler))
 
             # 相对路径 + 父目录软链路径 add(..., status="succeeded")
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(
                     Job("step", "rel", files={"out": FileSpec("real_out/result.dat", role="output")}),
                     status="succeeded",
@@ -1093,12 +1093,12 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
                 assert snap.get_job("step::symparent")["files"]["out"]["path"] == expected_canonical  # type: ignore[index]
 
             # 基准为规范绝对路径，替换为指向同一物理文件的相对路径时 diff 不误报 files 变更
-            with p.edit(dry_run=False) as tx:
+            with p.edit(apply=True) as tx:
                 tx.add(
                     Job("step", "abs_base", files={"out": FileSpec(expected_canonical, role="output")}),
                     status="succeeded",
                 )
-            with p.edit(dry_run=True) as tx:
+            with p.edit(apply=False) as tx:
                 tx.replace(
                     "step::abs_base",
                     Job("step", "abs_base", files={"out": FileSpec("real_out/result.dat", role="output")}),
@@ -1123,7 +1123,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
             p.set_cursor("seed", "v0")
             p.grant_authorization(auth_target, target_type="directory")
 
-            with p.edit(dry_run=True):
+            with p.edit(apply=False):
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
                     p.enqueue(Job("t", "blocked"))
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
@@ -1147,7 +1147,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
                     p.close()
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
-                    p.edit(dry_run=True)
+                    p.edit(apply=False)
 
             # 正常退出后恢复可用，且块内被拒调用均零写入
             assert p.get_cursor("seed") == "v0"
@@ -1157,7 +1157,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
 
             # 异常退出后同样复位 _editing，实例恢复可用
             with pytest.raises(RuntimeError, match="boom"):
-                with p.edit(dry_run=True):
+                with p.edit(apply=False):
                     raise RuntimeError("boom")
 
             assert p.enqueue(Job("t", "after_exception")) is True
@@ -1174,7 +1174,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
 
         with _make_pipeline(backend_kind, tmp_path) as p:
             p.register_task(Task("t", _ok_handler))
-            with p.edit(dry_run=True) as tx:
+            with p.edit(apply=False) as tx:
                 tx.add(
                     Job("t", "manual_ok", files={"out": FileSpec(out_file, role="output")}),
                     status="succeeded",
@@ -1193,3 +1193,19 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
             assert tx.after is frozen_after
             assert tx._work.successes == work_after_exit
             assert tx._logged_warnings_version == version_before
+
+
+def test_set_status_succeeded_error_message_and_settable_status_alias() -> None:
+    """set_status 拒绝 'succeeded' 并明确提示使用 replace/add，且暴露 SettableStatus 别名。"""
+    from tasklite.edit import SettableStatus
+
+    assert SettableStatus is not None
+    with TaskLite(MemoryBackend()) as p:
+        p.register_task(Task("t", lambda job, ctx: TaskResult.success()))
+        p.enqueue(Job("t", "j1"))
+        with p.edit(apply=False) as tx:
+            with pytest.raises(
+                TaskLiteError,
+                match=r"人工成功请使用 tx\.replace\(job_uid, job, status='succeeded'\) 或 tx\.add\(job, status='succeeded'\)，以便核验产出",
+            ):
+                tx.set_status("t::j1", "succeeded", recursive=False)  # type: ignore[arg-type]

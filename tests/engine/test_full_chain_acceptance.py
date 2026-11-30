@@ -185,8 +185,8 @@ def test_remove_archive_preserves_attempts_and_monotonic_sequence(tmp_path):
         first_attempt_no = attempts[0]["attempt_no"]
         assert first_attempt_no == 1
 
-    with app.edit(dry_run=False) as tx:
-        assert tx.remove("work::item1", entries=("successes",), recursive=False) == 1
+    with app.edit(apply=True) as tx:
+        assert tx.remove("work::item1", scope=("successes",), recursive=False) == 1
     with StateSnapshot.open(db_path) as snap:
         assert snap.get_job("work::item1") is None
         assert len(list(snap.iter_attempts(job_uid="work::item1"))) == 1

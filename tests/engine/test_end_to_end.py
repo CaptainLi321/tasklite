@@ -170,7 +170,7 @@ class TestEndToEnd:
             assert [e["job_uid"] for e in entries] == ["work::item_eps"]
             assert entries[0]["job"]["payload"]["k"] == "v"
 
-        with p.edit(dry_run=False) as tx:
+        with p.edit(apply=True) as tx:
             tx.set_status("work::item_eps", "pending", recursive=False)
         with StateSnapshot.open(p) as snap:
             assert list(snap.iter_jobs(status="failed")) == []

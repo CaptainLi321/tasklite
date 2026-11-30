@@ -62,7 +62,7 @@ def test_cleared_manual_success_settles_dependency_as_missing(tmp_path):
     from tasklite.backend.base import GraphEditCommit
     from tasklite.backend.sqlite_backend import SQLiteStateBackend
 
-    with pipeline.edit(dry_run=False) as tx:
+    with pipeline.edit(apply=True) as tx:
         tx.add(Job("source", "up"), status="succeeded")
     assert pipeline.enqueue(Job("dependent", "down", depends_on=["source::up"])) is True
     raw_backend = SQLiteStateBackend(tmp_path / "dependency.db")
@@ -96,7 +96,7 @@ def test_missing_dependency_settles_while_unrelated_worker_is_in_flight(tmp_path
     from tasklite.backend.base import GraphEditCommit
     from tasklite.backend.sqlite_backend import SQLiteStateBackend
 
-    with pipeline.edit(dry_run=False) as tx:
+    with pipeline.edit(apply=True) as tx:
         tx.add(Job("source", "up"), status="succeeded")
     pipeline.enqueue(Job("dependent", "gap", depends_on=["source::up"]))
     pipeline.enqueue(Job("dependent", "down", depends_on=["dependent::gap"]))

@@ -299,7 +299,7 @@ def test_exclude_downstream_cycle_is_failed_not_masked(fake_process, tmp_path):
     pipeline.enqueue(Job("excluded_t", "a"))
     pipeline.enqueue(Job("rank", "b", depends_on=["excluded_t::a"]))
     pipeline.enqueue(Job("rank", "c", depends_on=["rank::b"]))
-    with pipeline.edit(dry_run=False) as tx:
+    with pipeline.edit(apply=True) as tx:
         tx.replace("rank::b", Job("rank", "b", depends_on=["excluded_t::a"]), status="succeeded")
     pipeline.enqueue(
         Job("rank", "b", depends_on=["excluded_t::a", "rank::c"])
@@ -515,7 +515,7 @@ def test_upstream_only_failure_skipped_by_trigger_fails_downstream(fake_process,
     pipeline.register_task(Task("upstream", ok_handler))
     pipeline.register_task(Task("downstream", ok_handler))
 
-    with pipeline.edit(dry_run=False) as tx:
+    with pipeline.edit(apply=True) as tx:
         tx.add(Job("upstream", "u"), status="failed")
     pipeline.enqueue(Job("upstream", "u", trigger="once"))
     pipeline.enqueue(Job("downstream", "d", depends_on=["upstream::u"]))

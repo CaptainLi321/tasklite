@@ -40,11 +40,11 @@ def _validate_existing_state_path(raw_path: str) -> Path:
     return verify_existing_sqlite_database(raw_path)
 
 
-def _parse_entries(raw_entries: str) -> list[Literal["queue", "successes", "failures"]]:
+def _parse_scope(raw_scope: str) -> list[Literal["queue", "successes", "failures"]]:
     """按逗号拆分并去除空白；空值或非法分区名保留交由 EditTransaction.remove 统一校验。"""
-    if not raw_entries.strip():
+    if not raw_scope.strip():
         return []
-    parts = [part.strip() for part in raw_entries.split(",")]
+    parts = [part.strip() for part in raw_scope.split(",")]
     return cast(list[Literal["queue", "successes", "failures"]], parts)
 
 
@@ -127,7 +127,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="目标作业规范 UID（task_type::job_id）",
     )
     remove_parser.add_argument(
-        "--entries",
+        "--scope",
         default="queue,successes,failures",
         help="逗号分隔的目标分区列表（默认: queue,successes,failures）",
     )
@@ -159,7 +159,7 @@ def _cmd_set_status(args: argparse.Namespace) -> int:
         "pending" if args.status == "pending" else "failed"
     )
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
-        with pipeline.edit(dry_run=not args.apply, note=args.note) as tx:
+        with pipeline.edit(apply=bool(args.apply), note=args.note) as tx:
             tx.set_status(args.uid, target_status, recursive=bool(args.recursive))
             _safe_print(tx.diff(), file=sys.stdout)
     if not args.apply:
@@ -172,10 +172,10 @@ def _cmd_set_status(args: argparse.Namespace) -> int:
 
 def _cmd_remove(args: argparse.Namespace) -> int:
     db_path = _validate_existing_state_path(args.state_path)
-    entries = _parse_entries(args.entries)
+    scope = _parse_scope(args.scope)
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
-        with pipeline.edit(dry_run=not args.apply, note=args.note) as tx:
-            tx.remove(args.uid, entries=entries, recursive=bool(args.recursive))
+        with pipeline.edit(apply=bool(args.apply), note=args.note) as tx:
+            tx.remove(args.uid, scope=scope, recursive=bool(args.recursive))
             _safe_print(tx.diff(), file=sys.stdout)
     if not args.apply:
         _safe_print(

@@ -96,7 +96,7 @@ def migrate_bump_timeout_and_rerun(
     register_all_tasks(pipeline)
     try:
         with pipeline.edit(
-            dry_run=not apply,
+            apply=apply,
             note=f"bump {upstream_uid} timeout_seconds -> {new_timeout_seconds} and rerun subtree",
         ) as tx:
             if upstream_uid not in tx:
@@ -165,12 +165,12 @@ def _run_self_demo() -> int:
             assert before_snap.get_job("downstream_eval::exp1_metric_5")["status"] == "failed"  # type: ignore[index]
 
         # 步骤 B：dry_run 预览 -> --apply 调大超时并级联打回 pending
-        print("--- [步骤 1] dry_run=True 预览调大 timeout_seconds 并级联重排 ---")
+        print("--- [步骤 1] apply=False 预览调大 timeout_seconds 并级联重排 ---")
         migrate_bump_timeout_and_rerun(
             state_path, upstream_uid="heavy_train::exp1", new_timeout_seconds=3600, apply=False
         )
 
-        print("\n--- [步骤 2] dry_run=False 原子落盘 ---")
+        print("\n--- [步骤 2] apply=True 原子落盘 ---")
         rc = migrate_bump_timeout_and_rerun(
             state_path, upstream_uid="heavy_train::exp1", new_timeout_seconds=3600, apply=True
         )
@@ -202,7 +202,7 @@ def main() -> int:
     parser.add_argument("--state-path", type=Path, help="已有 SQLite 状态库路径（留空则运行自包含演示）")
     parser.add_argument("--uid", default="heavy_train::exp1", help="需要调整超时的上游 UID")
     parser.add_argument("--timeout", type=float, default=3600.0, help="新的 timeout_seconds 值")
-    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 dry_run=True 仅预览）")
+    parser.add_argument("--apply", action="store_true", help="真正提交落盘（默认 apply=False 仅预览）")
     args = parser.parse_args()
 
     if args.state_path is None:
