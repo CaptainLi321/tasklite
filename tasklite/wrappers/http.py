@@ -1,4 +1,4 @@
-"""可选 HTTP 请求、响应与快照工具，本版不承诺稳定兼容。
+"""可选 HTTP 请求、响应与响应缓存工具，本版不承诺稳定兼容。
 
 请求返回原始响应，传输异常原样传播。handler 可显式返回
 response.to_task_result()，响应状态本身不会改变引擎重试预算。
@@ -26,7 +26,23 @@ from ..utils.encoding import encode_identifier
 from ..utils.jsonutil import dumps as _json_dumps, loads as _json_loads
 
 
-# 本地就地重试的单次等待封顶——大 max_retries 下无封顶的指数递增等待会
+# 可重试的瞬态 HTTP 状态码集合，由 HttpResponse.to_task_result() 与
+# ResponseStore.cached(..., ignore_statuses=...) 共用。
+RETRYABLE_STATUSES: tuple[int, ...] = (
+    408,
+    425,
+    429,
+    500,
+    502,
+    503,
+    504,
+    520,
+    521,
+    522,
+    524,
+)
+
+# 本地就地重试的单次等待封顶——大 max_inline_retries 下无封顶的指数递增等待会
 # 累计出巨量不可中断睡眠（wrapper 层自防；核心引擎不含等待计算，重试
 # 节奏唯一出口是 RequeuePolicy seam）。
 _LOCAL_RETRY_WAIT_MAX_SECONDS = 300.0
@@ -255,7 +271,7 @@ class HttpResponse:
         message = f"HTTP {self.status_code}"
         if self.status_code == 429:
             metadata["retry_after"] = _retry_after(self.headers)
-        if self.status_code == 429 or self.status_code >= 500:
+        if self.status_code in RETRYABLE_STATUSES:
             return TaskResult.retry(message=message, metadata=metadata)
         if 200 <= self.status_code < 400:
             return TaskResult.success(message=message, metadata=metadata)
@@ -266,10 +282,8 @@ class HttpResponse:
 
 
 # ==============================================================================
-# HTTP 响应结果转换与快照准入
+# HTTP 响应结果转换与缓存准入
 # ==============================================================================
-
-_TRANSIENT_NO_SNAPSHOT_STATUSES = frozenset({408, 425, 429})
 
 
 def _retry_after(headers: Mapping[str, str]) -> float | None:
@@ -289,11 +303,11 @@ def _retry_after(headers: Mapping[str, str]) -> float | None:
 
 
 # ==============================================================================
-# 3. 快照去重与离线重放（SnapshotStore）
+# 3. 响应去重与离线重放（ResponseStore）
 # ==============================================================================
 
-class SnapshotStore:
-    """快照存储基类协议。
+class ResponseStore:
+    """响应存储基类协议。
 
     内容寻址的原始 HTTP 响应缓存，支持断点重试与离线重放。
     """
@@ -301,6 +315,8 @@ class SnapshotStore:
     @staticmethod
     def make_key(
         url: str,
+        /,
+        *,
         method: str = "GET",
         params: Mapping[str, Any] | None = None,
         body: bytes | str | Mapping[str, Any] | None = None,
@@ -309,7 +325,7 @@ class SnapshotStore:
         """规范化生成请求唯一键（URL 参数排序 + Method 大写 + Body/身份头哈希）。
 
         Args:
-            url: 目标 URL。
+            url: 目标 URL（仅位置参数）。
             method: HTTP 方法（GET、POST 等）。
             params: 查询参数字典。
             body: 请求体内容（bytes、str 或 dict）。
@@ -321,7 +337,7 @@ class SnapshotStore:
             参数等价，key 亦相同），norm_query 以 str(v) 镜像线上 URL 形态。
         """
         parsed = urllib.parse.urlparse(url.strip())
-        query_items = SnapshotStore._canonical_query_items(parsed, params)
+        query_items = ResponseStore._canonical_query_items(parsed, params)
         norm_query = urllib.parse.urlencode(query_items)
         norm_url = urllib.parse.urlunparse(
             (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, parsed.params, norm_query, "")
@@ -331,12 +347,12 @@ class SnapshotStore:
 
         body_hash = ""
         if body:
-            raw_bytes = SnapshotStore._body_bytes(body)
+            raw_bytes = ResponseStore._body_bytes(body)
             body_hash = f"_{hashlib.sha256(raw_bytes).hexdigest()[:16]}"
 
         url_component = encode_identifier(norm_url)
-        params_hash = SnapshotStore._params_fingerprint(params)
-        header_hash = SnapshotStore._identity_headers_fingerprint(headers)
+        params_hash = ResponseStore._params_fingerprint(params)
+        header_hash = ResponseStore._identity_headers_fingerprint(headers)
         return f"{norm_method}::{url_component}{body_hash}{params_hash}{header_hash}"
 
     @staticmethod
@@ -489,11 +505,11 @@ class SnapshotStore:
         return status_code, headers, bytes(raw_body)
 
     def has(self, key: str) -> bool:
-        """检查是否存在有效快照。"""
+        """检查是否存在有效缓存响应。"""
         raise NotImplementedError
 
     def get(self, key: str) -> HttpResponse | None:
-        """获取快照响应，不存在返回 None。"""
+        """获取缓存响应，不存在返回 None。"""
         raise NotImplementedError
 
     def put(
@@ -505,21 +521,23 @@ class SnapshotStore:
         body: bytes | str | Mapping[str, Any],
         method: str = "GET",
     ) -> None:
-        """保存快照。"""
+        """保存响应。"""
         raise NotImplementedError
 
     def cached(
         self,
         fetch_fn: Callable[..., Any],
+        /,
+        *,
         key_func: Callable[..., str] | None = None,
-        ignore_statuses: Sequence[int] = (429, 500, 502, 503, 504, 520, 521, 522, 524),
+        ignore_statuses: Sequence[int] = RETRYABLE_STATUSES,
     ) -> Callable[..., HttpResponse]:
-        """包装请求函数，提供透明的快照缓存拦截。
+        """包装请求函数，提供透明的响应缓存拦截。
 
         Args:
-            fetch_fn: 底层网络请求函数。
+            fetch_fn: 底层网络请求函数（仅位置参数）。
             key_func: 自定义 Key 生成函数（默认使用 make_key）。
-            ignore_statuses: 额外不写入快照的状态码（408/425/429 与全部 5xx 始终保底跳过）。
+            ignore_statuses: 额外不写入缓存的状态码（RETRYABLE_STATUSES 与全部 5xx 始终保底跳过）。
 
         Returns:
             包装后的缓存函数。
@@ -541,11 +559,11 @@ class SnapshotStore:
             res = fetch_fn(url, *args, **kwargs)
             status_code, headers, raw_body = self._extract_response_fields(res)
 
-            # 不变式：瞬态状态（408/425/429 与全部 5xx）保底不写入快照
+            # 不变式：瞬态状态（RETRYABLE_STATUSES 与全部 5xx）保底不写入缓存
             # （防离线重放污染）；ignore_statuses 仅可在此基础上追加豁免
             # 状态码，不可收缩保底谓词。
             if not (
-                status_code in _TRANSIENT_NO_SNAPSHOT_STATUSES
+                status_code in RETRYABLE_STATUSES
                 or status_code >= 500
                 or status_code in ignore_statuses
             ):
@@ -563,25 +581,25 @@ class SnapshotStore:
         return wrapped
 
 
-class SQLiteSnapshotStore(SnapshotStore):
-    """基于 SQLite WAL 模式的持久化快照存储。
+class SQLiteResponseStore(ResponseStore):
+    """基于 SQLite WAL 模式的持久化响应存储。
 
     使用独立的 SQLite 数据库文件保存原始 HTTP 响应，支持断电保护与并发读取。
     """
 
-    def __init__(self, db_path: str | Path) -> None:
-        """初始化 SQLite 快照库。
+    def __init__(self, path: str | Path) -> None:
+        """初始化 SQLite 响应存储库。
 
         Args:
-            db_path: 数据库文件路径（如 './snapshots.db'）。
+            path: 数据库文件路径（如 './http_responses.db'）。
         """
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     @contextmanager
     def _get_conn(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn = sqlite3.connect(str(self.path), timeout=30.0)
         conn.execute("PRAGMA synchronous=NORMAL")
         try:
             yield conn
@@ -660,8 +678,8 @@ class SQLiteSnapshotStore(SnapshotStore):
             conn.commit()
 
 
-class MemorySnapshotStore(SnapshotStore):
-    """纯内存快照存储（适合测试与临时会话）。"""
+class MemoryResponseStore(ResponseStore):
+    """纯内存响应存储（适合测试与临时会话）。"""
 
     def __init__(self) -> None:
         self._data: dict[str, HttpResponse] = {}
@@ -694,20 +712,21 @@ class MemorySnapshotStore(SnapshotStore):
 # ==============================================================================
 
 class HttpExecutor:
-    """组合快照缓存与有限的本地请求重试，独立于 Job 重试预算。"""
+    """组合响应缓存与有限的本地请求重试，独立于 Job 重试预算。"""
 
     def __init__(
         self,
-        snapshot_store: SnapshotStore | None = None,
-        max_retries: int = 0,
-        retry_delay_base: float = 1.0,
+        store: ResponseStore | None = None,
+        /,
         *,
+        max_inline_retries: int = 0,
+        retry_delay_base_seconds: float = 1.0,
         sleep_fn: Callable[[float], None] = time.sleep,
         jitter_fn: Callable[[float, float], float] = random.uniform,
     ) -> None:
-        self.snapshot_store = snapshot_store
-        self.max_retries = max_retries
-        self.retry_delay_base = retry_delay_base
+        self.store = store
+        self.max_inline_retries = max_inline_retries
+        self.retry_delay_base_seconds = retry_delay_base_seconds
         self._sleep_fn = sleep_fn
         self._jitter_fn = jitter_fn
 
@@ -737,21 +756,21 @@ class HttpExecutor:
     ) -> Any:
         """执行请求；仅在本地重试自然网络异常与 5xx，429 立即返回。"""
         target_fn = fetch_fn
-        if self.snapshot_store is not None:
-            target_fn = self.snapshot_store.cached(target_fn)
-        for attempt in range(max(0, self.max_retries) + 1):
+        if self.store is not None:
+            target_fn = self.store.cached(target_fn)
+        for attempt in range(max(0, self.max_inline_retries) + 1):
             if attempt > 0:
-                self._sleep_fn(self._retry_wait(attempt, self.retry_delay_base, self._jitter_fn))
+                self._sleep_fn(self._retry_wait(attempt, self.retry_delay_base_seconds, self._jitter_fn))
             try:
                 response = target_fn(*args, **kwargs)
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
                 if isinstance(exc, urllib.error.HTTPError):
                     raise
-                if attempt >= self.max_retries:
+                if attempt >= self.max_inline_retries:
                     raise
                 continue
             status = _extract_status_code(response)
-            if status is None or status < 500 or attempt >= self.max_retries:
+            if status is None or status < 500 or attempt >= self.max_inline_retries:
                 return response
         raise AssertionError("request loop must return or raise")
 
@@ -937,13 +956,14 @@ def requests_fetch(
 
 
 __all__ = [
+    "RETRYABLE_STATUSES",
     "parse_netscape_cookies",
     "format_cookie_header",
     "HttpResponse",
     "HttpExecutor",
-    "SnapshotStore",
-    "SQLiteSnapshotStore",
-    "MemorySnapshotStore",
+    "ResponseStore",
+    "SQLiteResponseStore",
+    "MemoryResponseStore",
     "urllib_fetch",
     "requests_fetch",
 ]

@@ -13,14 +13,15 @@ from typing import Any
 
 import pytest
 
-from tasklite import Job, MemoryBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, MemoryBackend, StateSnapshot, Task, TaskLite, TaskResult
 from tasklite.testing import in_process_workers
 from tasklite.wrappers.http import (
+    RETRYABLE_STATUSES,
     HttpExecutor,
     HttpResponse,
-    MemorySnapshotStore,
-    SQLiteSnapshotStore,
-    SnapshotStore,
+    MemoryResponseStore,
+    ResponseStore,
+    SQLiteResponseStore,
     format_cookie_header,
     parse_netscape_cookies,
     requests_fetch,
@@ -96,74 +97,75 @@ def test_http_response_properties() -> None:
 
 
 # ==============================================================================
-# 5. SnapshotStore 幂等快照测试
+# 5. ResponseStore 幂等缓存测试
 # ==============================================================================
 
-def test_snapshot_store_make_key() -> None:
+def test_response_store_make_key() -> None:
     # URL 规范化：Query 排序一致性
-    k1 = SnapshotStore.make_key("https://api.test/v1?b=2&a=1", method="get")
-    k2 = SnapshotStore.make_key("https://api.test/v1?a=1&b=2", method="GET")
+    k1 = ResponseStore.make_key("https://api.test/v1?b=2&a=1", method="get")
+    k2 = ResponseStore.make_key("https://api.test/v1?a=1&b=2", method="GET")
     assert k1 == k2
     assert k1.startswith("GET::")
 
     # Body 影响 Key
-    k3 = SnapshotStore.make_key("https://api.test/v1", method="POST", body=b'{"payload": 1}')
-    k4 = SnapshotStore.make_key("https://api.test/v1", method="POST", body=b'{"payload": 2}')
+    k3 = ResponseStore.make_key("https://api.test/v1", method="POST", body=b'{"payload": 1}')
+    k4 = ResponseStore.make_key("https://api.test/v1", method="POST", body=b'{"payload": 2}')
     assert k3 != k4
 
 
 def test_make_key_identity_headers_injective() -> None:
-    """快照 key 的身份头段：凭证头变化必改 key，易变头不影响，与 body 段无歧义拼接。"""
-    k_base = SnapshotStore.make_key("https://api.test/a")
-    k_cookie = SnapshotStore.make_key("https://api.test/a", headers={"Cookie": "sid=1"})
+    """缓存 key 的身份头段：凭证头变化必改 key，易变头不影响，与 body 段无歧义拼接。"""
+    k_base = ResponseStore.make_key("https://api.test/a")
+    k_cookie = ResponseStore.make_key("https://api.test/a", headers={"Cookie": "sid=1"})
     assert k_base != k_cookie
 
     # 归一化：header 名大小写不影响 key
-    assert SnapshotStore.make_key("https://api.test/a", headers={"cookie": "sid=1"}) == k_cookie
+    assert ResponseStore.make_key("https://api.test/a", headers={"cookie": "sid=1"}) == k_cookie
     # 白名单外易变头不参与指纹
-    assert SnapshotStore.make_key("https://api.test/a", headers={"User-Agent": "ua"}) == k_base
+    assert ResponseStore.make_key("https://api.test/a", headers={"User-Agent": "ua"}) == k_base
     # url / body / 身份头三维组合互不碰撞
     keys = {
         k_base,
         k_cookie,
-        SnapshotStore.make_key("https://api.test/a", body=b"x"),
-        SnapshotStore.make_key("https://api.test/a", body=b"x", headers={"Cookie": "sid=1"}),
-        SnapshotStore.make_key("https://api.test/a", body=b"x", headers={"Cookie": "sid=2"}),
+        ResponseStore.make_key("https://api.test/a", body=b"x"),
+        ResponseStore.make_key("https://api.test/a", body=b"x", headers={"Cookie": "sid=1"}),
+        ResponseStore.make_key("https://api.test/a", body=b"x", headers={"Cookie": "sid=2"}),
     }
     assert len(keys) == 5
 
 
 def test_make_key_params_fingerprint_injective() -> None:
-    """params 值指纹须类型前缀隔离，None 与 "None" 等不同形态不得共享快照 key。
+    """params 值指纹须类型前缀隔离，None 与 "None" 等不同形态不得共享缓存 key。
 
     None 值参数与 requests 语义对齐全链路丢弃（wire、norm_query、指纹一致），
     与省略该参数同 key；字面 "None" 值保留参与指纹，二者不碰撞。
     """
-    base = SnapshotStore.make_key("https://api.test/a")
-    k_none = SnapshotStore.make_key("https://api.test/a", params={"a": None})
-    k_str = SnapshotStore.make_key("https://api.test/a", params={"a": "None"})
+    base = ResponseStore.make_key("https://api.test/a")
+    k_none = ResponseStore.make_key("https://api.test/a", params={"a": None})
+    k_str = ResponseStore.make_key("https://api.test/a", params={"a": "None"})
     assert k_none != k_str
 
     # str() 同串的其它类型对（int 1 vs "1"）同样不得碰撞
-    assert SnapshotStore.make_key("https://api.test/a", params={"a": 1}) != SnapshotStore.make_key(
+    assert ResponseStore.make_key("https://api.test/a", params={"a": 1}) != ResponseStore.make_key(
         "https://api.test/a", params={"a": "1"}
     )
     # None 值丢弃后与省略参数同 key；字面 "None" 值仍独立成 key
     assert k_none == base
     assert base != k_str
     # 混合 None 值与实值的 params 与剔除 None 后等价
-    assert SnapshotStore.make_key("https://api.test/a", params={"a": 1, "b": None}) == SnapshotStore.make_key(
+    assert ResponseStore.make_key("https://api.test/a", params={"a": 1, "b": None}) == ResponseStore.make_key(
         "https://api.test/a", params={"a": 1}
     )
     # dict 插入顺序不影响 key，相同 params 稳定同 key
-    assert SnapshotStore.make_key("https://api.test/a", params={"a": 1, "b": 2}) == SnapshotStore.make_key(
+    assert ResponseStore.make_key("https://api.test/a", params={"a": 1, "b": 2}) == ResponseStore.make_key(
         "https://api.test/a", params={"b": 2, "a": 1}
     )
 
 
-def test_sqlite_snapshot_store_crud(tmp_path: Path) -> None:
-    db_file = tmp_path / "snapshots.db"
-    store = SQLiteSnapshotStore(db_file)
+def test_sqlite_response_store_crud(tmp_path: Path) -> None:
+    db_file = tmp_path / "responses.db"
+    store = SQLiteResponseStore(db_file)
+    assert store.path == db_file
 
     key = store.make_key("https://api.example.com/user/100")
     assert store.has(key) is False
@@ -185,8 +187,8 @@ def test_sqlite_snapshot_store_crud(tmp_path: Path) -> None:
     assert cached.json() == {"id": 100, "name": "alice"}
 
 
-def test_memory_snapshot_store_crud() -> None:
-    store = MemorySnapshotStore()
+def test_memory_response_store_crud() -> None:
+    store = MemoryResponseStore()
     key = store.make_key("https://api.example.com/status")
 
     store.put(
@@ -202,8 +204,8 @@ def test_memory_snapshot_store_crud() -> None:
     assert cached.text == "OK"
 
 
-def test_snapshot_store_cached_decorator(tmp_path: Path) -> None:
-    store = SQLiteSnapshotStore(tmp_path / "snapshots.db")
+def test_response_store_cached_decorator(tmp_path: Path) -> None:
+    store = SQLiteResponseStore(tmp_path / "responses.db")
     fetch_count = 0
 
     def mock_fetch(url: str, **kwargs: Any) -> HttpResponse:
@@ -218,20 +220,20 @@ def test_snapshot_store_cached_decorator(tmp_path: Path) -> None:
     assert r1.text == "data-1"
     assert fetch_count == 1
 
-    # 第二次调用命中快照缓存，不增加 fetch_count
+    # 第二次调用命中缓存，不增加 fetch_count
     r2 = cached_fetch("https://api.test/item/1")
     assert r2.text == "data-1"
     assert fetch_count == 1
 
 
-def test_snapshot_cached_distinguishes_json_data_posts(local_http_server: str) -> None:
+def test_response_cached_distinguishes_json_data_posts(local_http_server: str) -> None:
     """同 URL 不同 json_data 的 POST 必须各发一次真实网络请求（Body 单射哈希契约）。
 
-    json_data 是 requests_fetch 的 JSON 请求体参数名，若未纳入快照 key，
+    json_data 是 requests_fetch 的 JSON 请求体参数名，若未纳入缓存 key，
     不同 JSON 体将共享同一 key 并静默命中首个请求的响应。
     """
     _TestHttpHandler.post_count = 0
-    store = MemorySnapshotStore()
+    store = MemoryResponseStore()
     cached_fetch = store.cached(requests_fetch)
 
     r1 = cached_fetch(f"{local_http_server}/count_post", method="POST", json_data={"action": "a"})
@@ -243,15 +245,15 @@ def test_snapshot_cached_distinguishes_json_data_posts(local_http_server: str) -
     assert _TestHttpHandler.post_count == 2
     assert r1.json()["echo_len"] != r2.json()["echo_len"]
 
-    # 相同 json_data 重放命中快照，不再发网络请求
+    # 相同 json_data 重放命中缓存，不再发网络请求
     r3 = cached_fetch(f"{local_http_server}/count_post", method="POST", json_data={"action": "a"})
     assert _TestHttpHandler.post_count == 2
     assert r3.json()["echo_len"] == r1.json()["echo_len"]
 
 
-def test_snapshot_cached_body_params_fingerprint() -> None:
-    """快照 key 的 body 指纹须按参数名聚合全部 body 类参数，混用互不碰撞。"""
-    store = MemorySnapshotStore()
+def test_response_cached_body_params_fingerprint() -> None:
+    """缓存 key 的 body 指纹须按参数名聚合全部 body 类参数，混用互不碰撞。"""
+    store = MemoryResponseStore()
     call_count = 0
 
     def mock_fetch(url: str, **kwargs: Any) -> HttpResponse:
@@ -275,16 +277,16 @@ def test_snapshot_cached_body_params_fingerprint() -> None:
         cached_fetch("https://api.test/post", method="POST", **combo)
     assert call_count == len(combos)
 
-    # 完全相同的参数组合命中快照
+    # 完全相同的参数组合命中缓存
     cached_fetch("https://api.test/post", method="POST", data={"k": 1})
     assert call_count == len(combos)
 
 
-def test_snapshot_cached_distinguishes_positional_args() -> None:
-    """以位置实参传参的请求必须各自真实发起，禁止静默命中同一快照。
+def test_response_cached_distinguishes_positional_args() -> None:
+    """以位置实参传参的请求必须各自真实发起，禁止静默命中同一缓存。
 
     默认 key 纳入全部位置实参（与关键字参数同权重）：遗漏位置实参时
-    page-2 会零网络零告警地命中 page-1 的快照。
+    page-2 会零网络零告警地命中 page-1 的缓存。
     """
     call_count = 0
 
@@ -294,7 +296,7 @@ def test_snapshot_cached_distinguishes_positional_args() -> None:
         page = args[0] if args else "default"
         return HttpResponse(status_code=200, headers={}, body=f"page-{page}".encode("utf-8"))
 
-    store = MemorySnapshotStore()
+    store = MemoryResponseStore()
     cached_fetch = store.cached(mock_fetch)
 
     r1 = cached_fetch("https://api.test/list", 1)
@@ -303,7 +305,7 @@ def test_snapshot_cached_distinguishes_positional_args() -> None:
     assert r2.text == "page-2"
     assert call_count == 2
 
-    # 相同位置实参命中快照，不再发起底层请求
+    # 相同位置实参命中缓存，不再发起底层请求
     cached_fetch("https://api.test/list", 1)
     assert call_count == 2
 
@@ -315,8 +317,8 @@ def test_snapshot_cached_distinguishes_positional_args() -> None:
     assert call_count == 4
 
 
-def test_snapshot_cached_distinguishes_identity_headers() -> None:
-    """换 Cookie/Authorization 后不得命中旧身份的快照（身份头纳入 key 指纹）。
+def test_response_cached_distinguishes_identity_headers() -> None:
+    """换 Cookie/Authorization 后不得命中旧身份的缓存（身份头纳入 key 指纹）。
 
     取舍：仅凭证/协商类头参与指纹，白名单外易变头（User-Agent 等）不参与——
     纳入全量 headers 会把同语义请求碎片化，摧毁命中率。
@@ -332,7 +334,7 @@ def test_snapshot_cached_distinguishes_identity_headers() -> None:
             who = str(h.get("Authorization") or h.get("Cookie") or "anon").replace(" ", "")
         return HttpResponse(status_code=200, headers={}, body=f"resp-{who}".encode("utf-8"))
 
-    store = MemorySnapshotStore()
+    store = MemoryResponseStore()
     cached_fetch = store.cached(mock_fetch)
 
     r1 = cached_fetch("https://api.test/me", headers={"Authorization": "Bearer token-a"})
@@ -351,8 +353,8 @@ def test_snapshot_cached_distinguishes_identity_headers() -> None:
     assert call_count == 3
 
 
-def test_snapshot_cached_distinguishes_params_value_types() -> None:
-    """同 URL 下 params 值不同形态必须各发一次真实请求，禁止静默命中同一快照。"""
+def test_response_cached_distinguishes_params_value_types() -> None:
+    """同 URL 下 params 值不同形态必须各发一次真实请求，禁止静默命中同一缓存。"""
     call_count = 0
 
     def mock_fetch(url: str, **kwargs: Any) -> HttpResponse:
@@ -361,7 +363,7 @@ def test_snapshot_cached_distinguishes_params_value_types() -> None:
         params = kwargs.get("params") or {}
         return HttpResponse(status_code=200, headers={}, body=f"val={params.get('a')!r}".encode("utf-8"))
 
-    store = MemorySnapshotStore()
+    store = MemoryResponseStore()
     cached_fetch = store.cached(mock_fetch)
 
     r1 = cached_fetch("https://api.test/a", params={"a": None})
@@ -370,13 +372,13 @@ def test_snapshot_cached_distinguishes_params_value_types() -> None:
     assert r1.text == "val=None"
     assert r2.text == "val='None'"
 
-    # 相同形态仍命中快照，不重复请求
+    # 相同形态仍命中缓存，不重复请求
     cached_fetch("https://api.test/a", params={"a": "None"})
     assert call_count == 2
 
 
-def test_snapshot_cached_distinguishes_cookies_and_auth_identity() -> None:
-    """cookies/auth 关键字实参变化必须各发真实请求，禁止跨身份静默命中同一快照。
+def test_response_cached_distinguishes_cookies_and_auth_identity() -> None:
+    """cookies/auth 关键字实参变化必须各发真实请求，禁止跨身份静默命中同一缓存。
 
     身份经 kwargs 而非请求头传递（requests 风格 session.request 的
     cookies=/auth=）时同样改变响应语义，必须与身份头白名单同机制进入指纹，
@@ -390,7 +392,7 @@ def test_snapshot_cached_distinguishes_cookies_and_auth_identity() -> None:
         who = (kwargs.get("cookies") or {}).get("session", "anon")
         return HttpResponse(status_code=200, headers={}, body=f"resp-{who}".encode("utf-8"))
 
-    store = MemorySnapshotStore()
+    store = MemoryResponseStore()
     cached_fetch = store.cached(mock_fetch)
 
     r_alice = cached_fetch("https://api.test/me", cookies={"session": "alice"})
@@ -399,7 +401,7 @@ def test_snapshot_cached_distinguishes_cookies_and_auth_identity() -> None:
     assert r_alice.text == "resp-alice"
     assert r_bob.text == "resp-bob"
 
-    # 相同 cookies 身份命中快照
+    # 相同 cookies 身份命中缓存
     cached_fetch("https://api.test/me", cookies={"session": "alice"})
     assert call_count == 2
 
@@ -418,21 +420,21 @@ def test_snapshot_cached_distinguishes_cookies_and_auth_identity() -> None:
     assert call_count == 6
 
 
-def test_snapshot_cached_skips_transient_statuses() -> None:
-    """瞬态状态（408/425/429 与全部 5xx）保底不写入快照；ignore_statuses 仅可追加。"""
-    store = MemorySnapshotStore()
+def test_response_cached_skips_transient_statuses() -> None:
+    """瞬态状态（RETRYABLE_STATUSES 与全部 5xx）保底不写入缓存；ignore_statuses 仅可追加。"""
+    store = MemoryResponseStore()
 
     def mock_fetch(url: str, **kwargs: Any) -> HttpResponse:
         return HttpResponse(status_code=int(kwargs["status"]), headers={}, body=b"err")
 
-    # ignore_statuses 传空元组，验证瞬态 4xx（408/425）与离散集遗漏的 5xx（如 501/511）同样被保底谓词拦截
+    # ignore_statuses 传空元组，验证瞬态 4xx（408/425/429）与离散集遗漏的 5xx（如 501/511）同样被保底谓词拦截
     cached_fetch = store.cached(mock_fetch, ignore_statuses=())
-    for status in (408, 425, 429, 500, 501, 511, 530):
+    for status in (*RETRYABLE_STATUSES, 501, 511, 530):
         resp = cached_fetch("https://api.test/flaky", method="GET", status=status)
         assert resp.status_code == status
         assert store.has(store.make_key("https://api.test/flaky", method="GET")) is False
 
-    # 正常响应仍写入快照
+    # 正常响应仍写入缓存
     def ok_fetch(url: str, **kwargs: Any) -> HttpResponse:
         return HttpResponse(status_code=200, headers={}, body=b"ok")
 
@@ -441,11 +443,11 @@ def test_snapshot_cached_skips_transient_statuses() -> None:
     assert store.has(store.make_key("https://api.test/ok", method="GET")) is True
 
 
-def test_snapshot_cached_urllib_native_response_status_passthrough() -> None:
+def test_response_cached_urllib_native_response_status_passthrough() -> None:
     """urllib 原生响应（仅 getcode()，无 status_code 属性）真实状态必须透传。
 
     状态提取默认 200 会让 getcode 回退成为死代码，非 200 响应以 200 身份
-    永久写入快照，崩溃重试/离线重放恒命中失真内容。
+    永久写入缓存，崩溃重试/离线重放恒命中失真内容。
     """
     class _FakeUrllibResponse:
         """模拟 http.client.HTTPResponse：只有 getcode/read/headers。"""
@@ -458,7 +460,7 @@ def test_snapshot_cached_urllib_native_response_status_passthrough() -> None:
 
         headers = {"content-type": "text/html"}
 
-    store = MemorySnapshotStore()
+    store = MemoryResponseStore()
     cached_fetch = store.cached(lambda url, **kwargs: _FakeUrllibResponse())
 
     resp = cached_fetch("https://api.test/item")
@@ -466,7 +468,9 @@ def test_snapshot_cached_urllib_native_response_status_passthrough() -> None:
 
     key = store.make_key("https://api.test/item")
     assert store.has(key) is True
-    assert store.get(key).status_code == 404
+    cached = store.get(key)
+    assert cached is not None
+    assert cached.status_code == 404
 
     # 无状态语义的返回值（数据体）仍按成功记录
     cached_data = store.cached(lambda url, **kwargs: {"ok": True})
@@ -563,11 +567,11 @@ def test_urllib_fetch_post(local_http_server: str) -> None:
 
 
 def test_urllib_fetch_drops_none_params_like_requests(local_http_server: str) -> None:
-    """params None 值与 requests 语义对齐丢弃：不上链，快照 key 与省略等价。
+    """params None 值与 requests 语义对齐丢弃：不上链，缓存 key 与省略等价。
 
     requests 对 params={"k": None} 直接丢弃该参数；若 urllib_fetch 以
-    str(v) 拼接上链，同一 params 映射在两后端线上请求不同而快照 key 相同，
-    共用同一 SnapshotStore 的混用脚本会静默串快照。
+    str(v) 拼接上链，同一 params 映射在两后端线上请求不同而缓存 key 相同，
+    共用同一 ResponseStore 的混用脚本会静默串缓存。
     """
     resp = urllib_fetch(f"{local_http_server}/echo", params={"k": None, "a": "1"})
     assert resp.text == "/echo?a=1"
@@ -586,7 +590,7 @@ def test_requests_fetch_success(local_http_server: str) -> None:
 
 class TestHttpExecutor:
     def test_execute_and_wrap_basic(self):
-        executor = HttpExecutor(max_retries=0)
+        executor = HttpExecutor(max_inline_retries=0)
         call_count = 0
 
         def sample_fetch(url: str):
@@ -604,9 +608,10 @@ class TestHttpExecutor:
         assert resp2.status_code == 200
         assert call_count == 2
 
-    def test_execute_with_snapshot_store(self):
-        store = MemorySnapshotStore()
-        executor = HttpExecutor(snapshot_store=store)
+    def test_execute_with_response_store(self):
+        store = MemoryResponseStore()
+        executor = HttpExecutor(store)
+        assert executor.store is store
         call_count = 0
 
         def sample_fetch(url: str, **kwargs):
@@ -618,7 +623,7 @@ class TestHttpExecutor:
         assert resp1.status_code == 200
         assert call_count == 1
 
-        # 第二次请求直接命中快照缓存，不调用底层 sample_fetch
+        # 第二次请求直接命中缓存，不调用底层 sample_fetch
         resp2 = executor.execute(sample_fetch, "https://example.com/cached")
         assert resp2.status_code == 200
         assert resp2.text == "data"
@@ -628,11 +633,17 @@ class TestHttpExecutor:
 class TestHttpExecutorRetryWaitShape:
     """HttpExecutor 本地重试等待形态（指数递增封顶 + 抖动）。
 
-    线性无上限等待（base×attempt）在大 max_retries 下累计睡眠巨大；
+    线性无上限等待（base×attempt）在大 max_inline_retries 下累计睡眠巨大；
     正确形状为 base×2^(n-1)（封顶 + ±25% 抖动）。
     """
 
-    def _run_with_capture(self, max_retries: int, retry_delay_base: float, *, jitter: float = 0.0) -> list[float]:
+    def _run_with_capture(
+        self,
+        max_inline_retries: int,
+        retry_delay_base_seconds: float,
+        *,
+        jitter: float = 0.0,
+    ) -> list[float]:
         sleeps: list[float] = []
         calls = {"n": 0}
 
@@ -641,8 +652,8 @@ class TestHttpExecutorRetryWaitShape:
             raise ConnectionError(f"transient #{calls['n']}")
 
         executor = HttpExecutor(
-            max_retries=max_retries,
-            retry_delay_base=retry_delay_base,
+            max_inline_retries=max_inline_retries,
+            retry_delay_base_seconds=retry_delay_base_seconds,
             sleep_fn=sleeps.append,
             jitter_fn=lambda a, b: jitter,
         )
@@ -652,19 +663,19 @@ class TestHttpExecutorRetryWaitShape:
 
     def test_retry_waits_follow_exponential_shape(self):
         """第 n 次重试等待 base×2^(n-1)（指数），而非线性 base×n。"""
-        sleeps = self._run_with_capture(max_retries=4, retry_delay_base=1.0)
+        sleeps = self._run_with_capture(max_inline_retries=4, retry_delay_base_seconds=1.0)
         assert sleeps == [1.0, 2.0, 4.0, 8.0]
 
     def test_retry_wait_capped(self):
-        """单次等待封顶，大 base/大 max_retries 不再产生巨量睡眠。"""
-        sleeps = self._run_with_capture(max_retries=30, retry_delay_base=1000.0)
+        """单次等待封顶，大 base/大 max_inline_retries 不再产生巨量睡眠。"""
+        sleeps = self._run_with_capture(max_inline_retries=30, retry_delay_base_seconds=1000.0)
         assert sleeps
         assert all(s <= 300.0 for s in sleeps)
         assert len(sleeps) == 30
 
     def test_retry_wait_respects_injected_jitter(self):
         """注入的 jitter_fn 精确作用于每次重试等待。"""
-        sleeps = self._run_with_capture(max_retries=3, retry_delay_base=2.0, jitter=0.25)
+        sleeps = self._run_with_capture(max_inline_retries=3, retry_delay_base_seconds=2.0, jitter=0.25)
         assert sleeps == [2.5, 5.0, 10.0]
 
 
@@ -690,7 +701,7 @@ class TestHttpTaskLiteIntegration:
     def test_http_fetch_success_in_pipeline(self, local_http_server: str) -> None:
         """成功场景：handler 发送 HTTP 请求获取 200，构造 TaskResult.success 返回。"""
         with TaskLite(MemoryBackend()) as app:
-            app.register_task("http_job", _fetch_success_handler)
+            app.register_task(Task("http_job", _fetch_success_handler))
             app.enqueue(Job("http_job", "j1", payload={"url": f"{local_http_server}/json"}))
             with in_process_workers(app):
                 app.run(install_signals=False)
@@ -705,7 +716,16 @@ class TestHttpTaskLiteIntegration:
 
 
 
-@pytest.mark.parametrize("code,outcome", [(200, "success"), (302, "success"), (404, "failure"), (429, "retry"), (503, "retry")])
+@pytest.mark.parametrize(
+    "code,outcome",
+    [
+        (200, "success"),
+        (302, "success"),
+        (404, "failure"),
+        (501, "failure"),
+        *((status, "retry") for status in RETRYABLE_STATUSES),
+    ],
+)
 def test_response_explicit_task_result(code, outcome):
     response = HttpResponse(status_code=code, headers={"Retry-After": "12"}, body=b"body")
     result = response.to_task_result()
@@ -746,7 +766,7 @@ def test_executor_returns_last_response_without_implicit_task_result(code, calls
         return response
 
     assert (
-        HttpExecutor(max_retries=2, retry_delay_base=0.5, sleep_fn=lambda _: None).execute(fetch)
+        HttpExecutor(max_inline_retries=2, retry_delay_base_seconds=0.5, sleep_fn=lambda _: None).execute(fetch)
         is response
     )
     assert count == calls
@@ -765,7 +785,7 @@ def test_executor_network_recovery_and_original_exhausted_exception():
         return response
 
     assert (
-        HttpExecutor(max_retries=1, retry_delay_base=0.5, sleep_fn=lambda _: None).execute(fetch)
+        HttpExecutor(max_inline_retries=1, retry_delay_base_seconds=0.5, sleep_fn=lambda _: None).execute(fetch)
         is response
     )
     assert count == 2
@@ -774,7 +794,7 @@ def test_executor_network_recovery_and_original_exhausted_exception():
         raise error
 
     with pytest.raises(ConnectionError) as caught:
-        HttpExecutor(max_retries=2, retry_delay_base=0.5, sleep_fn=lambda _: None).execute(fail)
+        HttpExecutor(max_inline_retries=2, retry_delay_base_seconds=0.5, sleep_fn=lambda _: None).execute(fail)
     assert caught.value is error
 
 
@@ -813,7 +833,7 @@ def _fetch_status_handler(job, ctx):
 @pytest.mark.parametrize("code,count", [(404, 1), (429, 2), (500, 2)])
 def test_handler_explicitly_returns_http_result(local_http_server, code, count):
     with TaskLite(MemoryBackend()) as app:
-        app.register_task("http", _fetch_status_handler, max_retries_per_run=1)
+        app.register_task(Task("http", _fetch_status_handler, max_retries_per_run=1))
         app.enqueue(Job("http", "a", payload={"url": f"{local_http_server}/{code}"}))
         with in_process_workers(app):
             app.run(install_signals=False)
@@ -888,12 +908,12 @@ def test_http_shared_primitives_consistency() -> None:
     assert http_mod._extract_status_code({"data": 1}) is None
 
 
-def test_sqlite_snapshot_store_wal_set_only_at_init(tmp_path: Path) -> None:
-    """SQLiteSnapshotStore 仅在初始化阶段设置 WAL pragma，纯读路径不重复触发。"""
+def test_sqlite_response_store_wal_set_only_at_init(tmp_path: Path) -> None:
+    """SQLiteResponseStore 仅在初始化阶段设置 WAL pragma，纯读路径不重复触发。"""
     import sqlite3
 
     db_file = tmp_path / "wal_check.db"
-    store = SQLiteSnapshotStore(db_file)
+    store = SQLiteResponseStore(db_file)
     with sqlite3.connect(str(db_file)) as conn:
         mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
     assert mode.lower() == "wal"
@@ -903,3 +923,66 @@ def test_sqlite_snapshot_store_wal_set_only_at_init(tmp_path: Path) -> None:
     assert store.has(key) is True
     resp = store.get(key)
     assert resp is not None and resp.body == b"ok"
+
+
+def test_http_module_exports_and_removed_aliases(tmp_path: Path) -> None:
+    """公开导出使用 ResponseStore 族与 RETRYABLE_STATUSES，不保留旧名别名。"""
+    import tasklite.wrappers.http as http_mod
+
+    assert RETRYABLE_STATUSES == (408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524)
+    assert set(http_mod.__all__) == {
+        "RETRYABLE_STATUSES",
+        "parse_netscape_cookies",
+        "format_cookie_header",
+        "HttpResponse",
+        "HttpExecutor",
+        "ResponseStore",
+        "SQLiteResponseStore",
+        "MemoryResponseStore",
+        "urllib_fetch",
+        "requests_fetch",
+    }
+    for removed in ("SnapshotStore", "SQLiteSnapshotStore", "MemorySnapshotStore"):
+        assert not hasattr(http_mod, removed)
+
+    # SQLiteResponseStore 接受 path 参数，不接受旧 db_path 参数
+    store = SQLiteResponseStore(path=tmp_path / "by_kw.db")
+    assert store.path == tmp_path / "by_kw.db"
+    with pytest.raises(TypeError):
+        SQLiteResponseStore(db_path=tmp_path / "legacy.db")  # type: ignore[call-arg]
+
+
+def test_http_signatures_positional_and_kw_only_constraints() -> None:
+    """make_key / cached / HttpExecutor 的仅位置参数与 kw-only 约束不可绕过。"""
+    import inspect
+
+    store = MemoryResponseStore()
+
+    def dummy_fetch(url: str, **kwargs: Any) -> HttpResponse:
+        return HttpResponse(200, {}, b"ok", url=url)
+
+    # ResponseStore.make_key: url 仅位置，其余 kw-only
+    with pytest.raises(TypeError):
+        ResponseStore.make_key(url="https://api.test/a")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        ResponseStore.make_key("https://api.test/a", "POST")  # type: ignore[misc]
+
+    # ResponseStore.cached: fetch_fn 仅位置，其余 kw-only，默认 ignore_statuses 为 RETRYABLE_STATUSES
+    cached_sig = inspect.signature(ResponseStore.cached)
+    assert cached_sig.parameters["ignore_statuses"].default == RETRYABLE_STATUSES
+    with pytest.raises(TypeError):
+        store.cached(fetch_fn=dummy_fetch)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        store.cached(dummy_fetch, lambda url: url)  # type: ignore[misc]
+
+    # HttpExecutor: store 仅位置，其余 kw-only，旧参数名不接受
+    with pytest.raises(TypeError):
+        HttpExecutor(store=store)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        HttpExecutor(store, 2)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        HttpExecutor(snapshot_store=store)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        HttpExecutor(max_retries=1)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        HttpExecutor(retry_delay_base=0.5)  # type: ignore[call-arg]
