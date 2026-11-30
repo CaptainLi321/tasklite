@@ -2,7 +2,7 @@
 
 状态：**已接受，待实施**。本记录固化接口定型讨论的最终决定，不代表当前安装版本已经提供这些能力；发布版本号、数据库版本号及下文列出的细节尚未冻结。当前使用仍以 [GUIDE](../GUIDE.md) 为准，实施及文档改版清单见 [ROADMAP](../ROADMAP.md#4-稳定-interface-基线与文档改版--已实施adr-0011)。
 
-> **后续演进提示**：本文部分条款（手工路径预授权、`set_job_status` / `clear_history` 收敛为 `TaskLite.edit()` 及 `Attempt` 永不可删、快照拷贝模式与报告等）已由 [ADR-0012](0012-graph-edit-snapshot-preauth-and-platform-parity.md) 增量修订并实施；下文保留原始裁决正文供历史追溯。
+> **后续演进提示**：本文部分条款（手工路径预授权、`set_job_status` / `clear_history` 收敛为 `TaskLite.edit()` 及 `Attempt` 永不可删、快照拷贝模式与报告等）已由 [ADR-0012](0012-graph-edit-snapshot-preauth-and-platform-parity.md) 增量修订并实施；3.0.0 发布前公开 API 命名与预留终审（`TaskLite(SQLiteBackend|MemoryBackend)` 与根包 12 导出、`register_task(Task)` 单形态、`TaskResult.outcome`/`JobContext.attempt_no`、仅位置参数、保留命名空间、排除规则仅限并集等）已由 [ADR-0013](0013-pre-3.0-api-naming-finalization.md) 进一步修订；下文保留原始裁决正文供历史追溯。
 
 ## 背景与取舍
 
@@ -25,6 +25,8 @@
 删除逐 Job 的 worker 执行锁、孤儿锁探测及其锁冲突重试路径，不以文件锁推断旧 worker 是否仍在执行。failed 不代表旧 worker 或其启动的外部程序已经停止；异常退出后再次执行前，由使用者确认旧执行已经结束。只为该锁服务的文件名编码和 UID 文件名长度限制一并删除，其他调用用途逐项核查。此决定替代 ADR-0010 保留逐 Job 执行锁的约定，状态库级互斥不受影响。
 
 ## 初始化、后端与线程边界
+
+> **后续演进提示**：本节构造签名 `TaskLite(*, backend=..., state_path=...)` 已由 [ADR-0013](0013-pre-3.0-api-naming-finalization.md) 修订为不可变配置值对象 `TaskLite(SQLiteBackend(path) | MemoryBackend(), /, *, max_workers=4)`，并新增 `TaskLite.closed` 属性；不接受外部有状态后端实例的生命周期约束保持不变。
 
 TaskLite 是由用户程序导入并调用的 Python 库，不解析宿主程序命令行参数。构造入口收束为：
 
@@ -668,6 +670,8 @@ Run 外限制以状态库级互斥落实，而非只检查当前 Python 对象�
 3. 确定发布版本号、数据库格式号、支持窗口及迁移／回退说明；当前不修改存量库。
 
 ### 导入路径与扩展方向
+
+> **后续演进提示**：[ADR-0013](0013-pre-3.0-api-naming-finalization.md) 已将公开配置值对象 `SQLiteBackend`、`MemoryBackend` 纳入根包（根包导出由 10 项调整为 12 项），并将 `Exclude` 的未来组合规则限定为排除语义下的并集（不做补集/白名单）。
 
 根包保留执行核心、值对象、只读入口、异常与身份工具；可扩展或未来可能扩展的能力从各自模块导入，不在根包重复再导出。导入位置与兼容承诺分开：内置资源和 Exclude 在子模块中仍属于稳定 API，但不因此开放自定义扩展协议。
 

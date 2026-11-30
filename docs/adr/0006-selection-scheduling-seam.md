@@ -1,6 +1,6 @@
 # 0006 Selection：第三类调度扩展 seam（候选准入/选择）
 
-> **后续演进说明**：本记录反映 v2 时期 `Exclude` / `Skip` 与 `TaskLite.selection(...)` 的设计。自 [ADR-0011](0011-stable-interface-baseline.md) 起，已移除 `Skip` 终态跳过与 `TaskLite.selection(...)` 入口，保留 `tasklite.selection.Exclude(task_type=...)` 作为 `TaskLite.run(exclude=...)` 参数（延迟留队语义）；Run 外状态修整由 `TaskLite.edit()`（[ADR-0012](0012-graph-edit-snapshot-preauth-and-platform-parity.md)）统一承接。下文保留历史裁决原文。
+> **后续演进说明**：本记录反映 v2 时期 `Exclude` / `Skip` 与 `TaskLite.selection(...)` 的设计。自 [ADR-0011](0011-stable-interface-baseline.md) 起，已移除 `Skip` 终态跳过与 `TaskLite.selection(...)` 入口，保留 `tasklite.selection.Exclude(task_type=...)` 作为 `TaskLite.run(exclude=...)` 参数（延迟留队语义）；Run 外状态修整由 `TaskLite.edit()`（[ADR-0012](0012-graph-edit-snapshot-preauth-and-platform-parity.md)）统一承接；[ADR-0013](0013-pre-3.0-api-naming-finalization.md) 进一步将 `Exclude` 的求值方法私有化（`_matches`），并将未来组合规则限定为排除语义下的并集（不做补集/白名单）。下文保留历史裁决原文。
 
 ## 上下文与决策动因
 

@@ -6,6 +6,30 @@
 
 ## [Unreleased]
 
+3.0.0 发布前公开 API 命名与预留终审落地（[ADR-0013](docs/adr/0013-pre-3.0-api-naming-finalization.md)），零数据库 Schema 变更（保持 Schema 6）。
+
+### 新增
+
+- **不可变后端配置值对象与根包 12 导出**：在 `tasklite.backend` 公开并由根包再导出 `SQLiteBackend(path, /)` 与 `MemoryBackend()`；`tasklite.backend` 收口为纯公开配置模块（不再导出内部运行时类且不触发 `sqlite3` 导入）。
+- **`TaskLite.closed` 与 `StateSnapshot.get_cursor` / `iter_attempts` 过滤**：新增只读属性 `TaskLite.closed`；`StateSnapshot` 新增 `get_cursor(key, /)`，`iter_attempts()` 新增 `outcome=` 与 `run_id=` 过滤参数。
+- **保留命名空间与 `"__workers__"` 公开多槽位**：确立资源名 `__*`（`Task`/`Job.resources` 仅放行整数 `>= 1` 的 `"__workers__"`）、自定义触发器名必须含 `.`、游标键 `__*` 读写核心拦截（官方 wrappers 约定 `tasklite.*`）以及 `tasklite <子命令>` / `TASKLITE_*` 保留规则。
+- **HTTP 可重试状态码常量与授权记录类型**：`tasklite.wrappers.http` 新增 `RETRYABLE_STATUSES`（纳入 `408`、`425` 并由 `HttpResponse.to_task_result()` 与 `ResponseStore.cached()` 共用）；公开 `AuthorizationRecord`（`TypedDict`）。
+
+### 变更（向后不兼容）
+
+- **后端初始化收敛为单一位置参数**：`TaskLite(backend="sqlite", state_path=...)` / `TaskLite(backend="memory")` 变更为 `TaskLite(SQLiteBackend(path), max_workers=...)` / `TaskLite(MemoryBackend(), max_workers=...)`。
+- **Task / Job / Attempt 三层清晰化**：
+  - `TaskResult.status` 更名为 `TaskResult.outcome`，类型别名 `TaskResultStatus` 更名为 `Outcome`；
+  - `Job.attempt_no` 移除，改为 `JobContext.attempt_no`（只读）；
+  - `JobContext` 禁止直接实例化（测试统一使用 `tasklite.testing.fake_ctx(..., failures=..., attempt_no=...)`，其中 `failed=` 改 `failures=` 并移除已废弃的 `artifacts=`）。
+- **仅位置参数与单形态注册**：身份与主对象参数统一改为仅位置参数（`/`）；`register_task` 收敛为单形态 `register_task(task: Task, /)`；`CapacityResource(name, /, *, capacity)` 将 `max_capacity` 更名为 `capacity`，`IntervalResource(name, /, *, interval_seconds)` 的 `name` 改为仅位置参数。
+- **图修整与 CLI 对称化**：`TaskLite.edit(*, apply=False, note=None)` 替代 `dry_run=True`；`EditTransaction.remove(job_uid, /, *, scope=..., recursive=...)` 与 CLI `--scope` 替代 `entries` / `--entries`；`set_status` 维持仅接受 `pending|failed` 并在传入 `"succeeded"` 时提示改用 `tx.replace` / `tx.add`。
+- **快照契约收口**：`StateSnapshot.open(source, /, *, mode="lazy"|"eager")` 为唯一入口（禁止直接实例化，`"copy"` 更名为 `"eager"`）；`StateSnapshot.report(first, second)` 改为实例方法 `snap.report(*, baseline=None)`；快照记录外层已解析文件路径键由 `"files"` 更名为 `"resolved_files"`；`Exclude.matches_task_type` 私有化为 `_matches`。
+- **可选扩展与测试模块收敛**：
+  - `tasklite.wrappers.http`：`SnapshotStore` / `SQLiteSnapshotStore` / `MemorySnapshotStore` 更名为 `ResponseStore` / `SQLiteResponseStore` / `MemoryResponseStore`；`HttpExecutor(store=None, /, *, max_inline_retries=0, retry_delay_base_seconds=1.0, sleep_fn=..., jitter_fn=...)`；`make_key` / `cached` 改为仅位置 + kw-only 签名；
+  - `tasklite.wrappers.discovery`：`register_discovery(host, task_type, /, *, fetch, item_id, process_item, process_task_type, ...)` 回调参数去后缀并改为 kw-only；**已见游标前缀由 `__tasklite_discovery_seen_v1__:` 迁移为 `tasklite.discovery.seen.v1:`**（不保留旧前缀兼容读取；持有 dev3 增量扫描状态库的使用者换前缀后将触发一次全量重扫，如需保留旧已见集合请在库外自行重命名游标键）；
+  - `tasklite.testing`：`authorizer` / `cleanup_hook` 更名为 `patch_authorizer` / `patch_cleanup`；移除 `inject_resource`、`get_resource`、`seed_running_job` 出公开导出。
+
 ## [3.0.0.dev3] - 2026-11-26
 
 3.0.0 的第四个开发预览版：增强默认状态报告与运维 CLI 入口，补齐常用场景示例，并完成双后端投影/结算对等与核心引擎边界收口。

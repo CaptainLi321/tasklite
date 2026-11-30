@@ -8,28 +8,27 @@
 
 ## 1. 单任务直达 CLI —— `分析完备，待立项 ADR`
 
-> **状态更新（ADR-0012）**：只读状态报告与纯 UID 级轻量运维 CLI（`tasklite` / `python -m tasklite status` / `set-status` / `remove`）已由 [ADR-0012](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md) 落地实现；本节仍待立项的是**单任务直达执行 CLI**（`tasklite run --app ...`）。
+> **状态更新（ADR-0012 / ADR-0013）**：只读状态报告与纯 UID 级轻量运维 CLI（`tasklite` / `python -m tasklite status` / `set-status` / `remove`）已由 [ADR-0012](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md) 落地实现；[ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 明确将单任务直达命令命名为 **`tasklite exec`**，而将 **`tasklite run`**（`tasklite run --app mod:attr [--exclude ...]`）保留给对应 `TaskLite.run()` 的整链路运行，避免 CLI 与 Python 同名异义。
 
 **动机**：单目标走「收集→分发→执行」全链路不便（补跑/调试/ad-hoc 场景）；本质是 aperiodic
 作业的直接准入（绕过 discovery 的 release 通道），与链路跑**共享同一 successes 去重与 attempts
 轨迹**——是同一状态系统的第二入口，不是系统外野路径。
 
-**形态**：`python -m tasklite run --app <module:attr> --task <name> --input X --output Y`，
-argparse 标准库（零依赖红线无虞）；薄驱动器 = 六步调用顺序 1–4 步的模板化；`run()` 的
-`RunSummary` 直接映射退出码与呈现。
+**形态**：`tasklite exec --app <module:attr> --task <name> [--job-id ID] [--set k=v] [--input NAME=PATH] [--output NAME=PATH]`（亦等价于 `python -m tasklite exec ...`），
+argparse 标准库（零依赖红线无虞）；薄驱动器 = 六步调用顺序 1–4 步的模板化；`run()` 未来若返回 `RunReport`（或公开 `ExitReason`）可直接映射退出码与呈现。
 
 **实施前须裁决的三决策**：
 
 | 决策点 | 建议 |
 |---|---|
 | app 入口约定 | 装配函数 `--app mymod.pipeline:build_engine`（无参调用返回 TaskLite 实例） |
-| **uid 一致性**（核心） | 直跑必须生成与链路相同的 uid 才能共享 successes 去重——装配约定可选工厂 `make_job(task_type, *, input, output) -> Job`；无工厂时要求显式 `--job-id`；派生规则是消费者域知识，不进库 |
-| 输入/输出键映射 | 先文档约定 `payload["input"]/payload["output"]` + 通用 `--set k=v`；Task 加 input_key/output_key 属 YAGNI，按需再加 |
+| **uid 一致性**（核心） | 直跑必须生成与链路相同的 uid 才能共享 successes 去重——装配约定可选工厂 `make_job(task_type, *, input, output) -> Job`；无工厂时要求显式 `--job-id`（对应 `Job.job_id`）；派生规则是消费者域知识，不进库 |
+| 输入/输出键映射 | `--set k=v` 对应 `payload`，`--input/--output NAME=PATH` 对应 `files` 的键名；Task 加 input_key/output_key 属 YAGNI，按需再加 |
 
 **红线**：CLI 不新增任何引擎语义（仅门面驱动 + ops 文本呈现）；`--input/--output` 快捷
 方式仅适用单输入单输出型 task，上下文型任务走 `--set` 或链路。
 
-**备注**：纯只读与 UID 级运维子命令（`status` / `set-status` / `remove`）已由 [ADR-0012](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md) 独立落地，不依赖本节 `--app` 装配入口。其中 `status` 当前保持零额外参数设计，后续如确有自动化消费或超大规模状态库按需筛选需求，可将可选过滤参数或 `--json` 输出作为按需候选单独评估。
+**备注**：纯只读与 UID 级运维子命令（`status` / `set-status` / `remove`）已由 [ADR-0012](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md) 独立落地，不依赖本节 `--app` 装配入口。`status` 后续预留 `tasklite status <state_path> [<job_uid>] [--json]`，其中 `--json` 直接复用 `StateSnapshot` 的稳定 JSON 契约（含 `"resolved_files"`）。
 
 ## 2. 调度策略族 —— `已搁置（库主 2026-10-02 裁决），解禁后逐策略小 ADR`
 
@@ -41,9 +40,7 @@ argparse 标准库（零依赖红线无虞）；薄驱动器 = 六步调用顺�
 > 上述实现不构成解禁；第 5 项「超期准入控制」依赖 Job `deadline`、仍随本节冻结，与
 > Selection 的 `task_type` 准入不同轴。
 
-接线已全部就绪（`TaskLite(*, ordering_policy=..., requeue_policy=...)` 门面构造参数 + 引擎层两个
-唯一出口——本节冻结族对应的排序/节奏两个出口；候选准入见 ADR-0006），核心禁排序/退避
-计算红线不变。候选按收益排序：
+接线已全部就绪（`TaskLite(..., *, ordering_policy=..., requeue_policy=..., admission_policy=...)` 预留 kw-only 构造参数与引擎层唯一出口；候选准入见 ADR-0006 与 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md)），核心禁排序/退避计算红线不变。ADR-0013 已预留 `Job`/`Task` 字段名 `deadline`、`priority`、`period`（并立下规则：值为 `None` 的新调度字段不进入 `enqueue` 幂等投影），以及 `TaskResult.retry(*, delay_seconds=...)`（与 `RequeuePlan.delay_seconds` 同名）。候选按收益排序：
 
 1. **软 EDF**：Job 增 deadline 字段 + `DeadlineOrderingPolicy`（消除队头阻塞，10 分钟大任务
    压住毫秒级告警的场景）；与 `first_enqueued_at` 协同可延伸 aging；
@@ -167,14 +164,14 @@ GUIDE 须有 Trigger 行为表、结果与提交效果表、文件类型与清�
 
 为同一状态库接续执行提供路径基准一致性检查，避免换目录后相对路径、外部程序配置及业务副作用改变语义。本版本由使用者保证路径基准一致，不检测跨目录使用，也不为其提供执行语义保证；路径授权和受保护路径规则不受影响。
 
-后续可考虑队列非空时拒绝换目录执行，但仅检查队列长度不足：队列为空仍可能通过失败档案恢复历史 Job。立项时必须一起明确 pending/running 接续、历史失败重跑的检查范围、目录绑定时机及解除条件。实施前另立 ADR，本轮不增加检查或持久化机制。
+后续可考虑队列非空时拒绝换目录执行，但仅检查队列长度不足：队列为空仍可能通过失败档案恢复历史 Job。立项时必须一起明确 pending/running 接续、历史失败重跑的检查范围、目录绑定时机及解除条件。按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留构造参数 `TaskLite(..., *, base_dir: str | Path | None = None)`（绑定信息写入 `engine_metadata`，不改 Schema）与运维解绑入口 `tasklite rebind <state_path> --base-dir …`。实施前另立 ADR，本轮不增加检查或持久化机制。
 
 ## 6. 自定义 Resource 扩展协议 — 后续候选
 
-当前基线（ADR-0011）仅提供官方内置 `CapacityResource` 与 `IntervalResource`，公开类仅暴露配置规格，内部调度协议（`can_acquire`/`acquire`/`release`、三态查询结果、变更通知）与可变运行账目均封装在引擎内部。
+当前基线（ADR-0011 / ADR-0013）仅提供官方内置 `CapacityResource` 与 `IntervalResource`，公开类仅暴露配置规格，内部调度协议（`can_acquire`/`acquire`/`release`、三态查询结果、变更通知）与可变运行账目均封装在引擎内部。按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留公开抽象基类 `tasklite.resource.Resource` 与三态结果 `tasklite.resource.Availability`（替代内部 `ResourceQueryResult`），届时 `register_resource(resource, /)` 注解加宽为 `Resource`，两个内置配置类成为其子类。
 
 后续若开放用户自定义 `Resource` 扩展，需专门立项 ADR 并解决以下契约：
-- **三态查询返回协议**：冻结公开的可用性查询结构（可用 / 暂不可用并给出预计下次检查时间 / 明确不可满足并附原因），替代内部 `ResourceQueryResult`。
+- **三态查询返回协议**：冻结公开的可用性查询结构 `Availability`（可用 / 暂不可用并给出预计下次检查时间 / 明确不可满足并附原因），替代内部 `ResourceQueryResult`。
 - **主线程唯一入口与线程安全通知**：明确 `can_acquire` / `acquire` / `release` 仅由主控制线程串行调用、禁止内部睡眠；同时开放线程安全的变更通知入口，并保证检查与等待之间不丢失唤醒。
 - **异常与跨 Run 生命周期**：明确扩展方法抛异常直接触发 Run 级框架故障（不承诺多资源部分获取回滚），且框架不在 Run 边界自动重置扩展对象内部状态。
 
@@ -182,13 +179,13 @@ GUIDE 须有 Trigger 行为表、结果与提交效果表、文件类型与清�
 
 当前基线（ADR-0011 / ADR-0012）通过 `TASKLITE_DANGEROUS_AUTO_APPROVE=1` 环境变量、Run 外预授权 `grant_authorization()` 与默认终端询问处理主进程文件授权，授权管理公开 `grant_authorization()`、`list_authorizations()` 与 `revoke_authorization()`，不向宿主程序暴露可编程的 `TaskLite.authorizer` 回调属性。
 
-后续若需要支持 GUI/Web 宿主或自定义审批工作流动态接管授权询问，可立项 ADR 评估在构造期或独立适配口开放受控的授权判定回调协议（含异步等待与 `stop()` 唤醒语义），当前暂不作为稳定接口暴露。
+后续若需要支持 GUI/Web 宿主或自定义审批工作流动态接管授权询问，可立项 ADR 评估在构造期开放受控的授权判定回调协议：按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留 `TaskLite(..., *, authorizer: Callable[[AuthorizationRequest], bool | AuthorizationDecision] | None = None)`（单请求对象形态，以及 `AuthorizationRequest`、`AuthorizationDecision` 名称，含异步等待、`stop()` 唤醒与环境变量优先级语义），当前暂不作为稳定接口暴露。
 
-## 8. 自定义后端受保护路径动态申报 — 后续候选
+## 8. 自定义后端扩展与受保护路径申报 — 后续候选
 
-当前基线仅内置 SQLite 与内存后端，不开放自定义后端扩展，状态库及副文件（`state_path`、`-wal`、`-shm`、`-journal`、`<state_path>.lock`）由统一路径策略模块按 `state_path` 单点派生保护，避免向后端接口引入多余方法。
+当前基线（ADR-0011 / ADR-0013）仅内置 `SQLiteBackend` 与 `MemoryBackend` 两个公开不可变配置值对象，不开放自定义后端扩展；状态库及副文件（SQLite 路径、`-wal`、`-shm`、`-journal`、`<state_path>.lock`）由配置对象私有钩子派生并汇入统一路径策略模块。
 
-后续若开放自定义持久化后端扩展，再由后端接口动态申报自身占用的内部路径并汇入路径策略模块。
+后续若开放自定义持久化后端扩展，按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留公开配置基类 `Backend`（提供 `open(base_dir)` 与 `protected_paths()`）与运行时协议 `StateBackend`（由内部 `AbstractStateBackend` 演进），`SQLiteBackend` 与 `MemoryBackend` 成为 `Backend` 子类，`TaskLite` 构造注解加宽为 `Backend`；有状态运行时实例始终由 `TaskLite` 创建并关闭。另预留 `SQLiteBackend(path, /, *, timeout_seconds=30.0)` 作为数据库专属配置位、`TaskLite.enqueue_many(jobs, /) -> int` 批量入队入口及 `run()` 返回值 `RunReport`（当前为 `None`，调用方不应依赖）。
 
 ---
 

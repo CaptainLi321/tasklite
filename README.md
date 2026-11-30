@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/CaptainLi321/tasklite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CaptainLi321/tasklite/actions/workflows/ci.yml)
 
-当前开发版本为 **3.0.0.dev3**，公开接口与兼容性说明见 [API 参考手册](docs/API.md)。
+当前开发版本为 **3.0.0.dev3**（3.0.0 公开接口已定稿：`TaskLite(SQLiteBackend(...))`、`register_task(Task(...))` 单一形态，3.x 预留项见 [ADR-0013](docs/adr/0013-pre-3.0-api-naming-finalization.md)），公开接口与兼容性说明见 [API 参考手册](docs/API.md)。
 
 ---
 
@@ -82,8 +82,8 @@ flowchart TD
 - 主进程持有排他文件授权（含 Run 外 `grant_authorization` / `list_authorizations` / `revoke_authorization`）与跨平台（Linux / Windows）安全清理职责，收尾时先执行授权清理后提交事务。
 
 ### 7. 🎛️ 原子图修整、只读快照与运维 CLI
-- Run 外通过 `pipeline.edit(dry_run=True)` 原子执行作业增、删、替换与状态流转，提交前全图闭环校验并支持 `tx.diff()` 预览；`attempts` 物理轨迹永不可删；
-- 只读 `StateSnapshot.open(..., mode="lazy"|"copy")` 与 `StateSnapshot.report()` 提供零句柄运行前后对比与耗时/ETA 报告；并内置极简运维 CLI（`tasklite` / `python -m tasklite status | set-status | remove`）；
+- Run 外通过 `pipeline.edit()` 原子执行作业增、删、替换与状态流转（默认仅预览，`edit(apply=True)` 才落盘），提交前全图闭环校验并支持 `tx.diff()` 预览；`attempts` 物理轨迹永不可删；
+- 只读 `StateSnapshot.open(..., mode="lazy"|"eager")` 与 `after.report(baseline=before)` 提供零句柄运行前后对比与耗时/ETA 报告；并内置极简运维 CLI（`tasklite` / `python -m tasklite status | set-status | remove`）；
 - `pipeline.run(exclude=Exclude(task_type="..."))` 支持按任务类型将作业安全留队至下次运行。
 
 ---
@@ -131,7 +131,7 @@ if __name__ == "__main__":
 由 `register_discovery` 通过独立公开游标持久化已见集合，增量同步时只要发现整页内容均已见过，自动刹车停止扫描：
 
 ```python
-from tasklite import TaskResult
+from tasklite import Job, TaskResult
 from tasklite.wrappers.discovery import register_discovery
 
 def fetch_page(job, ctx, page: int):
@@ -145,10 +145,10 @@ def process_item(job, ctx, post, content_id: str):
 
 register_discovery(
     pipeline,
-    task_type="discover_author",
-    fetch_func=fetch_page,
-    id_func=item_id,
-    process_item_func=process_item,
+    "discover_author",
+    fetch=fetch_page,
+    item_id=item_id,
+    process_item=process_item,
     process_task_type="download",
     resources={"api": 1.0},
 )
@@ -192,7 +192,7 @@ def fetch_handler(job, ctx):
 ```python
 import json
 from pathlib import Path
-from tasklite import TaskLite, Task, Job, TaskResult, FileSpec
+from tasklite import FileSpec, Job, SQLiteBackend, Task, TaskLite, TaskResult
 from tasklite.resource import IntervalResource
 
 def agent_worker(job: Job, ctx) -> TaskResult:
@@ -204,7 +204,7 @@ def agent_worker(job: Job, ctx) -> TaskResult:
     out_file.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return TaskResult.success(metadata={"tokens": result.get("usage", 0)})
 
-pipeline = TaskLite(backend="sqlite", state_path="./agent_state.db", max_workers=8)
+pipeline = TaskLite(SQLiteBackend("./agent_state.db"), max_workers=8)
 # 含清理标志的文件声明可通过交互授权或 TASKLITE_DANGEROUS_AUTO_APPROVE=1 确认
 pipeline.register_resource(IntervalResource("llm_rpm", interval_seconds=0.1))
 pipeline.register_task(Task("analyze", agent_worker, resources={"llm_rpm": 1.0}))
@@ -226,7 +226,7 @@ pipeline.close()
 | [`examples/trigger_chain.py`](examples/trigger_chain.py) | DAG 依赖链、`FileSpec.from_output` 具名产物传递、Run 外目录预授权与 `StateSnapshot` 验收 |
 | [`examples/rate_limit_and_retry.py`](examples/rate_limit_and_retry.py) | `IntervalResource` 周期限速、`CapacityResource` 并发配额、`TaskResult.retry` 自动重试与预算耗尽落盘、物理轨迹观测 |
 | [`examples/dynamic_spawn_and_cursor.py`](examples/dynamic_spawn_and_cursor.py) | `ctx.spawn` 动态衍生、`ctx.get_cursor` / `ctx.set_cursor` 事务游标与 `register_discovery` 两轮增量分页发现 |
-| [`examples/snapshot_report_and_exclude.py`](examples/snapshot_report_and_exclude.py) | `StateSnapshot.open(..., mode="copy")` 前后对比报告、`Exclude` 选择性留队与 `trigger="on_input_change"` |
+| [`examples/snapshot_report_and_exclude.py`](examples/snapshot_report_and_exclude.py) | `StateSnapshot.open(..., mode="eager")` 前后对比报告（`after.report(baseline=before)`）、`Exclude` 选择性留队与 `trigger="on_input_change"` |
 | [`examples/edit_migrations/`](examples/edit_migrations/) | 5 个 `pipeline.edit()` 原子图迁移脚本（换盘搬迁、历史缓存纳管、分支改名、调大超时重跑、中间插层） |
 
 ---
@@ -255,13 +255,13 @@ pipeline.close()
 tasklite/
 ├── pipeline.py          # TaskLite 核心门面与装配
 ├── edit.py              # EditTransaction：Run 外原子图修整事务与闭环校验
-├── snapshot.py          # StateSnapshot：只读一致状态快照、copy 模式与 JSON 查询
+├── snapshot.py          # StateSnapshot：只读一致状态快照、eager 模式与 JSON 查询
 ├── _report.py           # StateSnapshot.report 状态/耗时/ETA 与前后对比渲染
 ├── __main__.py          # 极简运维 CLI（tasklite / python -m tasklite status / set-status / remove）
 ├── selection.py         # 执行选择规则值对象 Exclude（候选准入 seam）
 ├── resource.py          # 内置资源公共导出门面 (CapacityResource, IntervalResource)
 ├── exceptions.py        # 异常族 (TaskLiteError)
-├── testing.py           # 测试辅助工具（fake_ctx / running / authorizer / in_process_workers 等）
+├── testing.py           # 测试辅助工具（fake_ctx / running / patch_authorizer / patch_cleanup / in_process_workers 等）
 ├── engine/              # 核心调度与执行引擎群
 │   ├── runtime.py       # 核心运行期深模块、主循环事件泵 (EngineRuntime)
 │   ├── config.py        # RunConfig 静态装配快照、默认值唯一解析点
@@ -284,7 +284,7 @@ tasklite/
 │   └── resource.py      # 内置资源实现
 ├── backend/             # SQLite WAL 强一致事务持久化后端与内存后端
 ├── models/              # Task / Job / Attempt / JobContext / TaskResult / FileSpec 数据模型
-├── wrappers/            # 可选工具：discovery.py（增量扫描）/ http.py（HTTP 请求、重试与快照）
+├── wrappers/            # 可选工具：discovery.py（增量扫描）/ http.py（HTTP 请求、重试与响应缓存）
 └── utils/               # 单射编码 (%XX 转义) / 瞬时 Pipe 通道 / 跨平台路径策略 / 文件锁 / 时钟 / JSON 校验
 ```
 

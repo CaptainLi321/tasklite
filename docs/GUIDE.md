@@ -6,14 +6,20 @@
 
 ## 1. 公开导入面与架构边界
 
-**唯一承诺稳定的顶层公开导入面**是 `tasklite/__init__.py` 导出的核心 10 个名称：
+**唯一承诺稳定的顶层公开导入面**是 `tasklite/__init__.py` 导出的核心 12 个名称：
 
 ```python
 from tasklite import (
-    TaskLite, Task, Job, JobContext, TaskResult, FileSpec,
-    StateSnapshot, TaskLiteError, make_job_uid, parse_job_uid,
+    TaskLite, SQLiteBackend, MemoryBackend, Task, Job, JobContext, TaskResult,
+    FileSpec, StateSnapshot, TaskLiteError, make_job_uid, parse_job_uid,
 )
 ```
+
+`SQLiteBackend(path, /)` 与 `MemoryBackend()` 是不可变的后端配置值对象，由 `TaskLite(backend, /, *, max_workers=4)` 的必填首参接收：`TaskLite(SQLiteBackend("./state.db"), max_workers=4)` 或 `TaskLite(MemoryBackend())`。传入字符串或其他对象抛出 `TaskLiteError`；`SQLiteBackend` 的相对路径按实例构造时固定的工作目录解析；同一个 `MemoryBackend()` 传给两个 `TaskLite` 得到两个互相独立的内存库。`Backend`、`StateBackend` 等后端扩展名字为 3.x 预留，3.0 不导出，详见 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md)。
+
+`JobContext` 不可直接构造，只由框架在 worker 内创建；测试请使用 `tasklite.testing.fake_ctx`。
+
+**命名约定**：布尔状态属性沿用 stdlib 惯例，不强加 `is_` 前缀（如 `closed`、`is_running`、`HttpResponse.ok`）；身份与主对象参数使用仅位置参数（`/`），其形参名不属于契约，不可按关键字传入。
 
 内置资源与运行排除规则从各自职责模块导入，不在根包重复导出：
 
@@ -25,12 +31,24 @@ from tasklite.selection import Exclude
 可选工具（HTTP 请求、Discovery 扫描、测试辅助等）保留在各自模块中，**本版暂不承诺稳定兼容**，导入路径为：
 
 ```python
-from tasklite.wrappers.http import HttpResponse, HttpExecutor, urllib_fetch, SQLiteSnapshotStore
+from tasklite.wrappers.http import HttpResponse, HttpExecutor, urllib_fetch, ResponseStore, SQLiteResponseStore, MemoryResponseStore
 from tasklite.wrappers.discovery import register_discovery
-from tasklite.testing import fake_ctx
+from tasklite.testing import fake_ctx, patch_authorizer, patch_cleanup
 ```
 
-HTTP 工具返回 `HttpResponse`，4xx／5xx 响应保留状态、响应头和正文，传输异常原样抛出。handler 可显式 `return response.to_task_result()`：2xx／3xx 成功、429／5xx 申请重试、其余失败；状态码与可得的 Retry-After 秒数放在业务 metadata 中，不隐式控制资源或等待。`HttpExecutor` 仅在一次请求调用内进行有限本地重试；429 立即返回，本地耗尽返回最后响应或抛出原始传输异常。
+HTTP 工具返回 `HttpResponse`，4xx／5xx 响应保留状态、响应头和正文，传输异常原样抛出。handler 可显式 `return response.to_task_result()`：2xx／3xx 成功、429／5xx 申请重试、其余失败；状态码与可得的 Retry-After 秒数放在业务 metadata 中，不隐式控制资源或等待。`HttpExecutor(store, max_inline_retries=...)` 仅在一次请求调用内进行有限本地重试（与核心的 `max_retries_per_run` 是两层不同的重试）；429 立即返回，本地耗尽返回最后响应或抛出原始传输异常。
+
+### 保留命名空间
+
+以下名字空间保留给框架，自定义名称须避开：
+
+| 命名空间 | 规则 |
+| --- | --- |
+| 资源名 | 以 `__` 开头的名字保留给框架；`register_resource` 一律拒绝，`Task`/`Job` 的 `resources` 中只放行 `"__workers__"` |
+| `__workers__` | 框架隐式注册 `CapacityResource("__workers__", capacity=max_workers)`，每个 Job 默认占 1 个槽位；写 `resources={"__workers__": n}` 表示占用 n 个 worker 槽位（单任务内部自带多进程/多线程时使用），`n` 必须是 ≥ 1 的整数值 |
+| 触发器名 | 不带点号的标识符属于内置触发器；自定义触发器名必须包含 `.`（如 `"myapp.business_hours"`） |
+| 游标键 | 以 `__` 开头的键保留给框架，读写均抛出 `TaskLiteError`；官方 wrappers 约定使用 `tasklite.` 前缀（如 discovery 的已见集合游标前缀 `tasklite.discovery.seen.v1:`），第三方库建议使用 `<包名>.` 前缀 |
+| CLI 与环境变量 | `tasklite <子命令>` 名称与 `TASKLITE_*` 环境变量保留给框架 |
 
 ### 架构红线与分层依赖
 
@@ -52,7 +70,7 @@ TaskLite 采用规格、逻辑实例与物理轨迹正交的三层模型：
 |---|---|---|
 | **Task（规格）** | 进程内静态规格模板：`task_type`、handler、默认 `resources`、`max_retries_per_run`、`timeout_seconds` | 进程内代码规格，不持久化；注册于 `TaskLite.register_task` |
 | **Job（逻辑实例）** | 一次有界激活的逻辑任务；`uid = make_job_uid(task_type, job_id)` 身份唯一且不变 | `queue` 行 `job_snapshot` JSON（`job_uid` 为主键） |
-| **Attempt（物理轨迹）** | 单次物理进程执行的轨迹记录：执行代号、起止时间、`outcome` 终态、结果与错误信息 | **append-only** 物理记录于 `attempts` 表 |
+| **Attempt（物理轨迹）** | 单次物理进程执行的轨迹记录：执行代号、起止时间、`outcome` 终态、结果与错误信息；序号 `attempt_no` 通过 `ctx.attempt_no` 在 handler 中读取（`Job` 上没有该属性） | **append-only** 物理记录于 `attempts` 表 |
 
 ### Task：规格层
 
@@ -72,7 +90,7 @@ task = Task(
     timeout_seconds=3600.0,        # 执行超时秒数（默认 3600，必须为有限正数）
     trigger="once",                # 本次 Run 的启动规则（默认 once）
 )
-pipeline.register_task(task)
+pipeline.register_task(task)  # 唯一形态：register_task(Task(...), /)
 ```
 
 `TaskRegistry` 契约：`task_type` 一对一绑定；重复注册与未注册查询均抛出 `TaskLiteError`。
@@ -122,9 +140,9 @@ Trigger 只决定一次 Run 中已入队 Job 是否启动，不主动入队，�
 
 ### Attempt：执行轨迹（append-only 旁路面）
 
-派发时只将 Job 持久化为 `running` 并分配单调递增的 `attempt_no`，不插入 Attempt。执行结算时，Attempt 与 Job 状态、档案及暂存效果在同一事务中追加；已提交的 Attempt 不再更新。异常退出遗留的 `running` 在下次取得状态库执行权后按失败结算，未派发的 `pending` 保留并参与新 Run 的 Trigger 判断。
+派发时只将 Job 持久化为 `running` 并分配单调递增的 `attempt_no`（handler 内以 `ctx.attempt_no` 读取，跨 Run 单调递增，不是本轮重试计数），不插入 Attempt。执行结算时，Attempt 与 Job 状态、档案及暂存效果在同一事务中追加；已提交的 Attempt 不再更新。异常退出遗留的 `running` 在下次取得状态库执行权后按失败结算，未派发的 `pending` 保留并参与新 Run 的 Trigger 判断。
 
-`outcome` 词汇表：
+`outcome` 词汇表（`TaskResult.outcome` 与 Attempt、快照中的 `outcome` 使用同一词汇）：
 
 - `success`：执行成功并结算；
 - `failure`：本次执行失败；通常 Job 进入 `failed`，但动态文件授权拒绝或等待期间停止时，受阻 worker 结束后 Job 回到 `pending`，本 Run 临时排除；
@@ -201,7 +219,7 @@ if __name__ == "__main__":
 
 ### Handler 返回值与 TaskResult
 
-Handler **必须显式返回 `TaskResult`**，严禁返回布尔值、元组或裸数据：
+Handler **必须显式返回 `TaskResult`**，严禁返回布尔值、元组或裸数据；返回值可通过 `result.outcome`（`"success"` | `"failure"` | `"retry"`）读取。`run()` 的返回值保留，当前为 `None`，调用方不应依赖：
 
 - `TaskResult.success(*, message=None, metadata=None)`：执行成功，`metadata` 必须为严格合法的 JSON 对象；
 - `TaskResult.failure(*, message=None, metadata=None)`：直接将 Job 结算为 `failed` 并写入失败档案，不消耗显式重试预算；
@@ -210,11 +228,12 @@ Handler **必须显式返回 `TaskResult`**，严禁返回布尔值、元组或�
 ### JobContext 运行时接口
 
 传递给 handler 的 `ctx` 对象提供以下运行时能力：
-- `ctx.spawn(job: Job) -> None`：在子进程中动态派生子任务（父任务成功提交时原子入队，父任务失败则零发布）；
+- `ctx.attempt_no -> int`：本次物理执行的全局序号（只读，跨 Run 单调递增）；
+- `ctx.spawn(job: Job, /) -> None`：在子进程中动态派生子任务（父任务成功提交时原子入队，父任务失败则零发布）；
 - `ctx.declare_file(name: str, spec: FileSpec) -> Path`：动态登记文件声明，等待主进程完成必要授权及显式请求的前置删除后，返回规范绝对路径；不创建父目录；
 - `ctx.file_path(name: str) -> Path`：查询已声明文件的绝对路径；
-- `ctx.get_cursor(key: str) -> str | None`：读取派发快照与本次暂存更新；
-- `ctx.set_cursor(key: str, value: str | None) -> None`：更新或删除游标（父任务成功提交时原子持久化，失败或重试丢弃）。
+- `ctx.get_cursor(key: str, /) -> str | None`：读取派发快照与本次暂存更新；
+- `ctx.set_cursor(key: str, value: str | None, /) -> None`：更新或删除游标（父任务成功提交时原子持久化，失败或重试丢弃）。
 
 ### 统一文件声明
 
@@ -242,13 +261,13 @@ FileSpec(
 文件声明用于路径管理、依赖传递与清理请求，不是 handler 的写入沙箱。读取默认允许；当任务声明 `delete_existing`、`delete_on_failure` 或 `delete_on_success` 时，主进程拥有授权检查与清理执行职责：
 - **Run 外显式预授权（推荐用于后台非交互流水线）**：
   ```python
-  from tasklite import TaskLite
+  from tasklite import SQLiteBackend, TaskLite
 
-  with TaskLite(backend="sqlite", state_path="./state.db") as pipeline:
+  with TaskLite(SQLiteBackend("./state.db")) as pipeline:
       pipeline.grant_authorization("./output", target_type="directory")
       pipeline.grant_authorization("./output/report.csv", target_type="file")
       print(pipeline.list_authorizations())
-      pipeline.revoke_authorization("./output/report.csv")
+      pipeline.revoke_authorization("./output/report.csv")  # path 为仅位置参数
   ```
   `grant_authorization` 属于一次性持久化运维动作（跨 Run 复用，不提供 `exist_ok`）：目标路径不要求已在磁盘存在；重复授权同规范路径（含 Windows 大小写等价路径）或存在父子 `file`/`directory` 类型矛盾时，一律抛出 `TaskLiteError`；父子目录授权独立存取与撤销，互不隐式合并。
 - 环境变量 `TASKLITE_DANGEROUS_AUTO_APPROVE=1`：危险开关，自动同意本进程实际请求且未命中硬性保护规则的框架文件操作，并记录实际授权路径；开启后框架不再逐项弹窗询问，请确保声明路径安全可控；
@@ -256,7 +275,7 @@ FileSpec(
 - 运行中动态声明或结果清理的授权待决仍持有本次已获取的资源；动态声明等待期间暂停执行超时计时，收到有效结果后的清理不计执行超时；
 - 初始派发前授权拒绝时，Job 保持 `pending`，不产生 Attempt；已进入 `running` 后授权拒绝或等待期间收到停止请求时，先结束受阻执行，再追加 `failure` Attempt、把 Job 回到 `pending`；两者均不写失败档案、不消耗重试预算；
 - 授权拒绝将受影响依赖链加入本 Run 临时排除；`stop()`／Ctrl+C 则停止整个 Run 的新派发；
-- **受保护 5 路径硬拦截**：状态库自身及自动派生的全部 5 项内部路径（`state_path`、`-wal`、`-shm`、`-journal` 与 `<state_path>.lock`）以及文件系统根 / 盘符根 / UNC 根绝对禁止声明、预授权或删除；
+- **受保护 5 路径硬拦截**：状态库自身及自动派生的全部 5 项内部路径（SQLite 路径、`-wal`、`-shm`、`-journal` 与 `<state_path>.lock`）以及文件系统根 / 盘符根 / UNC 根绝对禁止声明、预授权或删除；
 - **跨平台支持边界**：主进程物理文件/目录安全清理已同时支持 **Linux**（`dir_fd` / `O_NOFOLLOW` / `O_DIRECTORY` 与 `/proc/self/mountinfo`）与 **Windows**（无特权 `kernel32` 钉锁父目录 + `st_reparse_tag` 重解析点分类；Windows 下 NTFS Junction / 卷挂载点一律 fail-closed 拒绝，不隐式清除只读位，文件占用错误原样传播）。完整契约见 [`docs/API.md`](API.md#35-filespec-统一文件声明与清理授权)。
 
 授权等待是文件准备协议的一部分，不是资源挂起。`TaskResult.retry`、资源不足和授权等待具有不同语义，不共享重试或挂起入口。
@@ -269,16 +288,16 @@ FileSpec(
 
 ### 原子图修整事务：`pipeline.edit()`
 
-Run 外的作业新增、配置/路径演进替换、状态流转与条目移除统一经由 `with pipeline.edit(dry_run=..., note=...) as tx:` 完成：
+Run 外的作业新增、配置/路径演进替换、状态流转与条目移除统一经由 `with pipeline.edit(apply=..., note=...) as tx:` 完成：
 
 ```python
-from tasklite import FileSpec, Job, TaskLite
+from tasklite import Job, SQLiteBackend, Task, TaskLite
 
-with TaskLite(backend="sqlite", state_path="./state.db") as pipeline:
-    pipeline.register_task("fetch", fetch_handler)
+with TaskLite(SQLiteBackend("./state.db")) as pipeline:
+    pipeline.register_task(Task("fetch", fetch_handler))
 
-    # 默认 dry_run=True：仅校验并打印 diff 预览，零磁盘写入
-    with pipeline.edit(dry_run=True, note="调大超时并重排") as tx:
+    # 默认 apply=False：仅校验并打印 diff 预览，零磁盘写入
+    with pipeline.edit(note="调大超时并重排") as tx:
         if "fetch::item_1" in tx:
             tx.set_status("fetch::item_1", "pending", recursive=True)
             tx.replace(
@@ -292,26 +311,35 @@ with TaskLite(backend="sqlite", state_path="./state.db") as pipeline:
             )
         print(tx.diff())
 
-    # 确认 diff 无误后，显式传入 dry_run=False 原子落盘
-    with pipeline.edit(dry_run=False, note="清理废除分支") as tx:
-        tx.remove("fetch::item_2", recursive=False)
+    # 确认 diff 无误后，显式传入 apply=True 原子落盘（与 CLI --apply 同词）
+    with pipeline.edit(apply=True, note="清理废除分支") as tx:
+        tx.remove("fetch::item_2", scope=("queue", "successes", "failures"), recursive=False)
 ```
 
 常用原语与核心原则：
 - **原语速览**：
-  - `uid in tx`：查询工作图中是否存在该 `uid`；
-  - `tx.add(job, *, status="pending"|"succeeded"|"failed")`：纯新增节点（已存在报错防误覆盖）；
-  - `tx.replace(old_uid, new_job, *, status=None)` / `tx.replace_many(mapping, *, status=None)`：演进替换节点或批量编号顺移/互换，`status=None` 自动继承原状态（遗留 `running` 自动补写失败 `Attempt` 并收敛为 `failed`）；
-  - `tx.set_status(uid, "pending"|"failed", *, recursive=...)`：沿用既有快照流转状态（`recursive` 必填，刻意不包含 `"succeeded"`）；
-  - `tx.remove(uid, *, entries=("queue", "successes", "failures"), recursive=...)`：按字面从指定分区移除条目（`recursive` 必填）；
+  - `job_uid in tx`：查询工作图中是否存在该 `uid`；
+  - `tx.add(job, /, *, status="pending"|"succeeded"|"failed")`：纯新增节点（已存在报错防误覆盖）；
+  - `tx.replace(job_uid, new_job, /, *, status=None)` / `tx.replace_many(mapping, /, *, status=None)`：演进替换节点或批量编号顺移/互换，`status=None` 自动继承原状态（遗留 `running` 自动补写失败 `Attempt` 并收敛为 `failed`）；
+  - `tx.set_status(job_uid, "pending"|"failed", /, *, recursive=...)`：沿用既有快照流转状态（`recursive` 必填；只接受 `pending` 与 `failed` 及其理由，刻意不包含 `"succeeded"`，人工成功见下节）；
+  - `tx.remove(job_uid, /, *, scope=("queue", "successes", "failures"), recursive=...)`：按字面从指定分区（`scope`）移除条目（`recursive` 必填）；
   - `tx.before` / `tx.after` / `tx.diff()`：获取修改前后内存只读 `StateSnapshot` 与紧凑变更/告警/校验报告（`tx.diff()` 永不因校验错误中断渲染）。
 - **提交期全量攒错与原子回滚**：退出 `with` 块时一次性校验防删出新孤儿、活跃/成功/触碰节点零孤儿与无环、`from_output` 契约闭合以及非执行 `succeeded` 物理产出在场；任一违规即汇总抛出单一 `TaskLiteError` 并整单回滚，杜绝半成品脏库。
+- **人工成功**：见下节「人工成功（`completion_source="manual"`）」。
 - **非执行 `succeeded` 与双管线拆分原则**：凡经 `tx.add` 或 `tx.replace` 置为 `"succeeded"` 且声明了保留型 `role="output"` 的节点，其产出文件必须在磁盘真实存在（零文件删除副作用、不伪造 `Attempt`、记录 `completion_source="manual"`）。若跨机仅拷贝中间层产物而不保留前段巨型文件，应在切割面拆分为两个独立 Pipeline（前段 `output` 在后段作为普通 `role="input"`），不在单库内制造无物理产物的伪成功状态。
 - **审计不变式**：`attempts` 物理执行轨迹**永不可删**，`job_sequences` 单调递增编号进度**永不重置**；`edit()` 绝不删除任何磁盘文件。完整规范见 [`docs/API.md`](API.md#26-run-外状态运维图修整与授权接口)。
 
+#### 人工成功（`completion_source="manual"`）
+
+不经执行就把 Job 记为成功（如纳管历史缓存、中间插层）称为人工成功：
+
+- **入口只有** `tx.add(job, status="succeeded")` 与 `tx.replace(job_uid, job, status="succeeded")`；`set_status` 只接受 `pending` | `failed`，传入 `"succeeded"` 会报错并提示改用 `add`/`replace`。原因：`set_status` 是不依赖任务注册表的纯状态流转，而人工成功必须提供完整 `Job` 定义以核验产出，否则就是伪造成功；
+- 提交时触发第 4 项校验：声明了保留型 `role="output"` 的节点，其产出文件必须在磁盘真实存在；不伪造 `Attempt`，记录 `completion_source="manual"`；
+- 人工成功**不建立** `on_input_change` 的可信时间基线，之后该 Job 在该触发器下按无可信基线处理。
+
 #### 常见图迁移参考脚本
 
-仓库在 `examples/edit_migrations/` 提供了 5 个开箱即跑的原子图迁移参考脚本（默认不传 `--state-path` 可直接运行自包含演示，传入 `--state-path` 时默认 `dry_run=True` 预览、加 `--apply` 落盘）：
+仓库在 `examples/edit_migrations/` 提供了 5 个开箱即跑的原子图迁移参考脚本（默认不传 `--state-path` 可直接运行自包含演示，传入 `--state-path` 时默认仅预览、加 `--apply` 落盘）：
 
 | 迁移场景 | 参考脚本 | 核心原语 |
 | :--- | :--- | :--- |
@@ -324,7 +352,7 @@ with TaskLite(backend="sqlite", state_path="./state.db") as pipeline:
 ### 高水位游标读写
 
 ```python
-pipeline.set_cursor("offset", "10050")
+pipeline.set_cursor("offset", "10050")  # key/value 均为仅位置参数；`__` 前缀键保留给框架
 value = pipeline.get_cursor("offset")
 ```
 
@@ -332,7 +360,7 @@ value = pipeline.get_cursor("offset")
 
 ## 5. 只读一致状态快照、对比报告与运维 CLI
 
-`StateSnapshot` 是对状态库进行只读观察的单一权威入口。支持从数据库路径或 `TaskLite` 实例打开，并提供 `mode="lazy"`（默认流式只读事务）与 `mode="copy"`（单一事务加载后立即释放 SQLite 连接，零长期句柄占用）：
+`StateSnapshot` 是对状态库进行只读观察的单一权威入口。只有 `StateSnapshot.open(source, /, *, mode="lazy")` 一个入口（不可直接实例化），支持从数据库路径或 `TaskLite` 实例打开，并提供 `mode="lazy"`（默认流式只读事务）与 `mode="eager"`（单一事务加载后立即释放 SQLite 连接，零长期句柄占用）：
 
 ```python
 from tasklite import StateSnapshot
@@ -342,11 +370,11 @@ with StateSnapshot.open("./state.db") as snap:
     job = snap.get_job("fetch::item_1")
     print(job["status"], job["result"])
 
-# 方式二：运行前后零句柄对比（mode="copy" 立即关闭 SQLite 连接）
-before = StateSnapshot.open("./state.db", mode="copy")
+# 方式二：运行前后零句柄对比（mode="eager" 立即关闭 SQLite 连接）
+before = StateSnapshot.open("./state.db", mode="eager")
 # ... 执行长耗时 pipeline.run() ...
-after = StateSnapshot.open("./state.db", mode="copy")
-print(StateSnapshot.report(before, after))
+after = StateSnapshot.open("./state.db", mode="eager")
+print(after.report(baseline=before))  # 单快照直接 snap.report()
 before.close()
 after.close()
 ```
@@ -354,7 +382,7 @@ after.close()
 ### 一致性保证
 
 - `mode="lazy"` 下 SQLite 快照持有只读连接与独立事务，外部正在进行的写入与提交不会破坏快照打开时的一致性视图；
-- `mode="copy"` 在单一只读事务内读取一致快照后立即关闭底层 SQLite 连接，避免长耗时 `run()` 期间持握句柄；
+- `mode="eager"` 在单一只读事务内读取一致快照后立即关闭底层 SQLite 连接，避免长耗时 `run()` 期间持握句柄；
 - 内存快照在打开瞬间捕获一致性版本；快照只读，不阻塞写入者。
 
 ### 极简运维 CLI 速览
@@ -371,15 +399,15 @@ tasklite set-status ./state.db fetch::item_1 pending --recursive
 # 确认 diff 后显式提交落盘
 tasklite set-status ./state.db fetch::item_1 pending --recursive --apply
 
-# 移除指定作业条目（默认清理 queue,successes,failures，永不删 attempts）
-tasklite remove ./state.db fetch::item_2 --no-recursive --apply
+# 移除指定作业条目（--scope 默认 queue,successes,failures，永不删 attempts）
+tasklite remove ./state.db fetch::item_2 --scope failures --no-recursive --apply
 ```
 
 完整 CLI 参数与退出码契约见 [`docs/API.md`](API.md#7-极简运维命令行入口)。
 
 ### 结构化 JSON 查询结果样本
 
-`get_job(uid)` 与 `iter_jobs(...)` 返回标准规范字典：
+`get_job(job_uid, /)` 与 `iter_jobs(...)` 返回标准规范字典：
 
 ```python
 {
@@ -399,11 +427,12 @@ tasklite remove ./state.db fetch::item_2 --no-recursive --apply
                 "delete_on_success": False,
             }
         },
-        "resources": {"net": 1.0},
+        "resources": {"net": 1.0, "__workers__": 1.0},  # 有效配置：含默认注入的 worker 槽位
         "max_retries_per_run": 2,
         "timeout_seconds": 1800.0,
+        "trigger": "once",
     },
-    "files": {                          # 外层解析后的文件实际路径映射
+    "resolved_files": {                 # 外层解析后的文件实际路径映射（与 job["files"] 的声明态区分）
         "dest": {
             "path": "/abs/output/files/item_1.txt",
             "role": "output",
@@ -425,7 +454,9 @@ tasklite remove ./state.db fetch::item_2 --no-recursive --apply
 }
 ```
 
-`iter_attempts(job_uid=...)` 按 `attempt_no` 升序产出物理执行轨迹：
+`record["job"]` 是有效态配置（含继承的默认值与 `"__workers__"`），`Job.to_dict()` 是声明态（未声明 `__workers__` 就不输出）。`snap.get_cursor(key, /)` 可在 Run 期间只读查询游标。
+
+`iter_attempts(job_uid=..., task_type=..., outcome=..., run_id=...)`（均为关键字过滤参数）按 `attempt_no` 升序产出物理执行轨迹：
 
 ```python
 {
@@ -436,7 +467,7 @@ tasklite remove ./state.db fetch::item_2 --no-recursive --apply
     "started_at": "2026-11-08T10:00:00.123456Z",
     "settled_at": "2026-11-08T10:00:01.654321Z",
     "job": {...},
-    "files": {...},
+    "resolved_files": {...},
     "result": {...},
 }
 ```
@@ -462,7 +493,15 @@ tasklite remove ./state.db fetch::item_2 --no-recursive --apply
 
 | 历史用法 / 预 ADR-0011 接口 | ADR-0011 稳定基线标准 | 说明 |
 |---|---|---|
-| `TaskLite(name=..., state_dir=...)` | `TaskLite(backend="sqlite", state_path="./state.db")` | 后端必须显式选择；SQLite 显式指定状态库文件路径 |
+| `TaskLite(name=..., state_dir=...)`、`TaskLite(backend="sqlite", state_path=...)` | `TaskLite(SQLiteBackend("./state.db"))` / `TaskLite(MemoryBackend())` | 后端必须显式选择，以不可变配置值对象传入 |
+| `register_task("t", handler, ...)` | `register_task(Task("t", handler, ...))` | 单一注册形态 |
+| `result.status`、`job.attempt_no` | `result.outcome`、`ctx.attempt_no` | 执行结果词汇统一为 `outcome`；序号归属 Attempt 层 |
+| `edit(dry_run=False)`、`remove(entries=...)` | `edit(apply=True)`、`remove(scope=...)` | 与 CLI `--apply` / `--scope` 同词 |
+| `StateSnapshot(...)`、`StateSnapshot.report(a, b)`、`mode="copy"` | `StateSnapshot.open(...)`、`after.report(baseline=before)`、`mode="eager"` | 单一入口与方向明确的对比 |
+| `CapacityResource("x", max_capacity=2)` | `CapacityResource("x", capacity=2)` | 去除同义重复 |
+| `SnapshotStore` 族、`HttpExecutor(max_retries=)` | `ResponseStore` 族、`HttpExecutor(max_inline_retries=)` | 避免与 `StateSnapshot` 词根及核心重试预算混淆 |
+| `register_discovery(..., fetch_func=, id_func=, process_item_func=)` | `register_discovery(host, task_type, fetch=, item_id=, process_item=, process_task_type=)` | 回调参数去后缀 |
+| `testing.authorizer` / `testing.cleanup_hook` | `testing.patch_authorizer` / `testing.patch_cleanup` | 打补丁的上下文管理器统一 `patch_` 前缀 |
 | `return True, {"data": 1}` | `return TaskResult.success(metadata={"data": 1})` | handler 返回值统一收敛为显式 `TaskResult` 值对象 |
 | `raise RetryError(...)` | `return TaskResult.retry(message=...)` | 显式重试返回，消除内部魔法异常 |
 | `ctx.declare_output(path)` | `ctx.declare_file(name, FileSpec(path, role="output"))` | 统一文件声明对象，包含明确角色与清理权限 |
@@ -470,7 +509,7 @@ tasklite remove ./state.db fetch::item_2 --no-recursive --apply
 | `RateLimitResource(...)` | `IntervalResource(name, interval_seconds=...)` | `interval_seconds` 必须使用关键字参数，从 `tasklite.resource` 导入 |
 | `list_failures` / `clear_failures` / `retry_failure` / `set_job_status` / `clear_history` | `pipeline.edit()` / `StateSnapshot` | 状态修改、节点演进与条目移除统一收敛至原子图修整事务 `edit()`（`attempts` 永不可删），只读观测收敛至 `StateSnapshot` |
 | `pipeline.selection(...)` / `Skip` | `pipeline.run(exclude=Exclude(...))` | 删除复杂规则容器与 Skip 终态跳过，仅保留 Exclude 延迟留队 |
-| `RunSummary` / `pipeline.stats` | `pipeline.run()` 返回 `None`，查询用 `StateSnapshot` | 移除易过期的统计快照，由一致只读快照提供权威观察 |
+| `RunSummary` / `pipeline.stats` | `pipeline.run()` 返回值保留（当前为 `None`，调用方不应依赖），查询用 `StateSnapshot` | 移除易过期的统计快照，由一致只读快照提供权威观察 |
 
 ### 存量数据库说明
 
@@ -490,5 +529,5 @@ tasklite remove ./state.db fetch::item_2 --no-recursive --apply
 | [`examples/trigger_chain.py`](../examples/trigger_chain.py) | DAG 依赖链（`depends_on`）、具名产物传递（`FileSpec.from_output`）、`ctx.file_path`、Run 外显式预授权与 `StateSnapshot` 验收 |
 | [`examples/rate_limit_and_retry.py`](../examples/rate_limit_and_retry.py) | `IntervalResource` 周期限速、`CapacityResource` 并发配额、`TaskResult.retry` 重试与 `max_retries_per_run` 预算耗尽、`iter_attempts` 轨迹观测 |
 | [`examples/dynamic_spawn_and_cursor.py`](../examples/dynamic_spawn_and_cursor.py) | `ctx.spawn` 动态衍生、`ctx.get_cursor` / `ctx.set_cursor` 事务游标持久化、`register_discovery` 两轮增量分页扫描与整页命中刹车 |
-| [`examples/snapshot_report_and_exclude.py`](../examples/snapshot_report_and_exclude.py) | `StateSnapshot.open(..., mode="copy")` 前后对比与 `StateSnapshot.report`、`Exclude` 选择性留队与 `trigger="on_input_change"` |
+| [`examples/snapshot_report_and_exclude.py`](../examples/snapshot_report_and_exclude.py) | `StateSnapshot.open(..., mode="eager")` 前后对比与 `after.report(baseline=before)`、`Exclude` 选择性留队与 `trigger="on_input_change"` |
 | [`examples/edit_migrations/`](../examples/edit_migrations/) | 5 个 Run 外 `pipeline.edit()` 原子图迁移参考脚本（详见第 4 节迁移表） |

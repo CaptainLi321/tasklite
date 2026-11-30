@@ -1,6 +1,6 @@
 # TaskLite 领域概念词典
 
-嵌入式 Python 任务编排引擎，采用子进程隔离、单次执行 Pipe 通信、状态库级互斥与 ACID 事务持久化。核心模型为 Task / Job / Attempt 三层（ADR-0004 / ADR-0005 / ADR-0011 / ADR-0012）。
+嵌入式 Python 任务编排引擎，采用子进程隔离、单次执行 Pipe 通信、状态库级互斥与 ACID 事务持久化。核心模型为 Task / Job / Attempt 三层（ADR-0004 / ADR-0005 / ADR-0011 / ADR-0012 / ADR-0013）。
 
 ## Language
 
@@ -19,15 +19,15 @@ _Avoid_: Message, Item, Record, Execution
 _Avoid_: on_failure, RetryPolicy, SchedulerFlag
 
 **TaskResult**:
-任务 handler 的唯一合法显式返回类型：静态构造器 `TaskResult.success`、`TaskResult.failure`、`TaskResult.retry`。携带经过校验的严格 JSON `metadata` 与可选 `message`。
-_Avoid_: ReturnTuple, BoolStatus, ExceptionRethrow
+任务 handler 的唯一合法显式返回类型：类方法构造器 `TaskResult.success`、`TaskResult.failure`、`TaskResult.retry`，字段 `outcome: Outcome`（`Literal["success", "failure", "retry"]`）与 Attempt 结算结果词汇统一。携带经过校验的严格 JSON `metadata` 与可选 `message`。
+_Avoid_: ReturnTuple, BoolStatus, ExceptionRethrow, TaskResultStatus
 
 **FileSpec**:
 统一文件与产物声明值对象：携带 `path`（相对或绝对路径）、`role`（output/input/cache）以及三项显式删除授权（`delete_existing`、`delete_on_failure`、`delete_on_success`）。
 _Avoid_: ArtifactSpec, FileDecl, OutputPath
 
 **StateSnapshot**:
-统一只读一致状态快照、JSON 查询与可读报告入口：支持从数据库路径或 TaskLite 实例通过 `StateSnapshot.open(source, *, mode="lazy"|"copy")` 打开（`"copy"` 模式于单一只读事务加载后立即释放 SQLite 句柄）。提供 `get_job(uid)`、`iter_jobs(*, status=..., task_type=...)`、`iter_attempts(*, job_uid=..., task_type=...)` 返回标准化 JSON 字典，以及 `StateSnapshot.report(first, second=None)` 生成单快照状态/耗时/ETA 报告与双快照增量对比报告。
+统一只读一致状态快照、JSON 查询与可读报告入口：唯一入口为 `StateSnapshot.open(source, /, *, mode="lazy"|"eager")`（`"eager"` 模式于单一只读事务加载后立即释放 SQLite 句柄；禁止直接实例化）。提供 `get_job(job_uid, /)`、`iter_jobs(*, status=..., task_type=...)`、`iter_attempts(*, job_uid=..., task_type=..., outcome=..., run_id=...)`、`get_cursor(key, /)` 返回标准化 JSON 字典（外层已解析路径键为 `"resolved_files"`），以及实例方法 `snap.report(*, baseline=None)` 生成单快照状态/耗时/ETA 报告与双快照增量对比报告。
 _Avoid_: StatusReader, StateInspector, DBViewer
 
 **Attempt**:
@@ -43,7 +43,7 @@ _Avoid_: HandlerMap, Registry, TaskStore
 _Avoid_: PipelineEngine, Runner, Master, Coordinator
 
 **EditTransaction**:
-`TaskLite.edit(*, dry_run=True, note=None)` 返回的 Run 外原子图修整上下文对象：在状态库单写者互斥下基于内存三表工作图（`queue` / `successes` / `failed`）提供 `uid in tx`、`add`、`replace`、`replace_many`、`set_status`、`remove`、`before` / `after` 只读快照及 `diff()` 预览，退出时执行单次全量攒错闭环校验并在 `dry_run=False` 时原子提交；永不删除 `attempts` 或重置 `job_sequences`。
+`TaskLite.edit(*, apply=False, note=None)` 返回的 Run 外原子图修整上下文对象：在状态库单写者互斥下基于内存三表工作图（`queue` / `successes` / `failed`）提供 `uid in tx`、`add`、`replace`、`replace_many`、`set_status`、`remove(..., scope=..., recursive=...)`、`before` / `after` 只读快照及 `diff()` 预览，退出时执行单次全量攒错闭环校验并在 `apply=True` 时原子提交；永不删除 `attempts` 或重置 `job_sequences`。
 _Avoid_: StateMigrator, GraphPatch, HistoryEditor
 
 **TaskLiteError**:
@@ -97,26 +97,40 @@ _Avoid_: ErrorManager, DeadlockResolver, StateRepository
 _Avoid_: RepairService, AbortHandler, Rescuer
 
 **JobContext**:
-传递给 handler 的执行上下文，属于一次物理执行：提供 `spawn`、`declare_file`、`file_path`、`get_cursor` 与 `set_cursor`。
+传递给 handler 的执行上下文，属于一次物理执行（禁止直接实例化，测试唯一入口为 `tasklite.testing.fake_ctx`）：提供只读 `attempt_no`（本次物理执行的全局单调序号）、`spawn`、`declare_file`、`file_path`、`get_cursor` 与 `set_cursor`。
 _Avoid_: TaskContext, ExecContext, HandlerEnv
+
+**Reserved Namespaces（保留命名空间）**:
+全库统一「`__` 前缀归核心保留，带点号包名前缀归属各扩展方」：资源名 `__*` 归核心保留（`Task`/`Job.resources` 仅放行整数 `>= 1` 的 `"__workers__"` 公开多槽位，`register_resource` 拒绝所有 `__*`）；自定义触发器名必须含 `.`（无点号留给内置触发器）；游标键 `__*` 读写均被核心拒绝，官方 wrappers 约定 `tasklite.*`；`tasklite <子命令>` 与 `TASKLITE_*` 环境变量保留给框架。
 
 ### Persistence
 
+> **命名约定**：不带 `State` 的 `*Backend`（`SQLiteBackend`、`MemoryBackend`）为公开不可变配置值对象，归属 `tasklite.backend` 并在根包再导出；带 `State` 的 `*StateBackend`（`SQLiteStateBackend`、`InMemoryStateBackend`）为由 `TaskLite` 创建并持有的内部运行时实现。
+
+**SQLiteBackend**:
+公开不可变 SQLite 后端配置值对象 `SQLiteBackend(path, /)`，传给 `TaskLite(SQLiteBackend("./state.db"))`；不持有数据库连接，相对路径在 `TaskLite` 构造时相对实例固定基准目录解析。
+_Avoid_: SQLite, DBConfig
+
+**MemoryBackend**:
+公开不可变内存后端配置值对象 `MemoryBackend()`，传给 `TaskLite(MemoryBackend())`；不持有状态，同一实例传入多个 `TaskLite` 各自得到相互独立的内存库。
+_Avoid_: Memory, EphemeralBackend
+
 **SQLiteStateBackend**:
-默认 ACID 存储后端，采用 SQLite WAL 模式与 immediate 写事务。状态库采用 Schema 6（`user_version=6`），核心表包括 `queue`、`successes`、`failed`、`attempts`、`job_sequences`、`cursors`、`engine_metadata` 与 `authorizations(path TEXT PRIMARY KEY, target_type TEXT, authorized_at TEXT)`。只读预检阶段 fail-loud 拒绝旧版本（Schema ≤ 5）与异形库。
+默认内部 ACID 运行时后端，采用 SQLite WAL 模式与 immediate 写事务。状态库采用 Schema 6（`user_version=6`），核心表包括 `queue`、`successes`、`failed`、`attempts`、`job_sequences`、`cursors`、`engine_metadata` 与 `authorizations(path TEXT PRIMARY KEY, target_type TEXT, authorized_at TEXT)`。只读预检阶段 fail-loud 拒绝旧版本（Schema ≤ 5）与异形库。
 _Avoid_: SQLiteDriver, DBBackend
 
 **InMemoryStateBackend**:
-纯内存零 IO 存储后端，提供一致快照隔离，用于快速单测与内存管线。
+纯内存零 IO 内部运行时后端，提供一致快照隔离，用于快速单测与内存管线。
 _Avoid_: MockBackend, FakeDB, MemoryStorage
 
 ### Optional Wrappers & Utilities
 
 **wrappers.http**:
-可选网络请求与快照缓存工具（`HttpResponse`, `urllib_fetch`, `SQLiteSnapshotStore`）。本版不作稳定兼容承诺，文档须显式标注。
+可选网络请求与响应缓存工具（`HttpResponse`, `urllib_fetch`, `ResponseStore`, `SQLiteResponseStore`, `MemoryResponseStore`, `HttpExecutor`, `RETRYABLE_STATUSES`）。本版不作稳定兼容承诺，文档须显式标注。
+_Avoid_: SnapshotStore, SQLiteSnapshotStore, MemorySnapshotStore
 
 **wrappers.discovery**:
-可选增量分页扫描工具（`register_discovery`）。本版不作稳定兼容承诺，文档须显式标注。
+可选增量分页扫描工具（`register_discovery`，游标前缀约定 `tasklite.discovery.seen.v1:`）。本版不作稳定兼容承诺，文档须显式标注。
 
 **tasklite.testing**:
-单元测试与受控接缝辅助工具（`fake_ctx` / `running` / `authorizer` / `in_process_workers` / `spawned_jobs` / `cursor_updates`）。本版不作稳定兼容承诺，文档须显式标注。
+单元测试与受控接缝辅助工具（`fake_ctx` / `running` / `patch_authorizer` / `patch_cleanup` / `in_process_workers` / `InProcessWorkerLauncher` / `observe_wait` / `FakeClock` / `monotonic_clock` / `spawned_jobs` / `cursor_updates`）。本版不作稳定兼容承诺，文档须显式标注。
