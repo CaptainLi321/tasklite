@@ -19,7 +19,7 @@ from .models.trigger import BUILTIN_TRIGGER_FUNCTIONS, TriggerContext
 from .engine.channel import ExecutionChannel
 from .engine.config import RunConfig
 from .engine.governor import DeadlockGovernor
-from .engine.resource import CapacityResource, ResourceManager, adapt_resource
+from .engine.resource import CapacityLimiter, ResourceManager, adapt_resource
 from .resource import (
     CapacityResource as PublicCapacityResource,
     IntervalResource as PublicIntervalResource,
@@ -36,7 +36,7 @@ from .utils.artifact import PathPolicy
 logger = logging.getLogger("tasklite")
 
 # 内部 worker 资源：每个 job 默认占用 1 个 worker 槽位。经
-# CapacityResource 实现，复用资源调度逻辑控制并发度；常量本体在
+# CapacityLimiter 实现，复用资源调度逻辑控制并发度；常量本体在
 # models/job.py（全仓库唯一定义点）。
 _DEFAULT_MAX_WORKERS = 4
 
@@ -156,7 +156,7 @@ class TaskLite:
     def _build_resources(tasks: TaskRegistry, max_workers: int) -> ResourceManager:
         """资源管理器装配：注入 Task 默认资源读口与 worker 容量资源。"""
         resources = ResourceManager(tasks=tasks)
-        resources[WORKER_RESOURCE] = CapacityResource(
+        resources[WORKER_RESOURCE] = CapacityLimiter(
             WORKER_RESOURCE, capacity=float(max_workers)
         )
         return resources

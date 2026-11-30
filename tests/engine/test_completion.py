@@ -22,8 +22,8 @@ from tasklite.engine.completion import CompletionMachine
 
 from tasklite.engine.in_flight import InFlightJob, InFlightTracker
 from tasklite.engine.resource import (
-    CapacityResource,
-    IntervalResource,
+    CapacityLimiter,
+    IntervalLimiter,
     ResourceManager,
 )
 from tasklite.engine.session import RunSession
@@ -51,7 +51,7 @@ class CompletionEnv:
     def __init__(self, tmp_path, *, extra_resources=None):
 
         resources_map = {
-            "__workers__": CapacityResource("__workers__", capacity=2.0),
+            "__workers__": CapacityLimiter("__workers__", capacity=2.0),
         }
         if extra_resources:
             resources_map.update(extra_resources)
@@ -153,7 +153,7 @@ class TestCompleteJobSuccess:
     """complete_job 成功生命周期。"""
 
     def test_success_lifecycle(self, tmp_path, monkeypatch):
-        env = CompletionEnv(tmp_path, extra_resources={"gpu": CapacityResource("gpu", capacity=10.0)})
+        env = CompletionEnv(tmp_path, extra_resources={"gpu": CapacityLimiter("gpu", capacity=10.0)})
         input_file = tmp_path / "in.csv"
         input_file.write_text("input", encoding="utf-8")
         cache_file = tmp_path / "temporary.cache"
@@ -468,7 +468,7 @@ class TestSuspensionApplication:
     """资源释放契约。"""
 
     def test_resource_released_before_commit(self, tmp_path):
-        cap = CapacityResource("slots", capacity=1.0)
+        cap = CapacityLimiter("slots", capacity=1.0)
         env = CompletionEnv(tmp_path, extra_resources={"slots": cap})
         cap.acquire(1.0)
         assert cap.used == 1.0
@@ -742,7 +742,7 @@ def test_completion_rejects_missing_output(tmp_path, monkeypatch):
 def test_declaration_environment_fault_preserves_running_state(tmp_path):
     env = CompletionEnv(
         tmp_path,
-        extra_resources={"api": IntervalResource("api", interval_seconds=0.01)},
+        extra_resources={"api": IntervalLimiter("api", interval_seconds=0.01)},
     )
     entry = env.track_entry(Job("t", "limited"))
 
@@ -795,7 +795,7 @@ def test_retry_cleanup_failure_settles_failure_without_retry(tmp_path, monkeypat
 def test_reaped_batch_finishes_other_result_after_cleanup_error(tmp_path, monkeypatch):
     env = CompletionEnv(
         tmp_path,
-        extra_resources={"api": IntervalResource("api", interval_seconds=0.01)},
+        extra_resources={"api": IntervalLimiter("api", interval_seconds=0.01)},
     )
     broken = tmp_path / "broken"
     broken.write_text("partial", encoding="utf-8")

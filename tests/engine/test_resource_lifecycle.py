@@ -23,8 +23,8 @@ from tasklite import (
     TaskResult,
 )
 from tasklite.engine.resource import (
-    IntervalResource as _InternalIntervalResource,
-    Resource,
+    IntervalLimiter as _InternalIntervalResource,
+    ResourceRuntime as Resource,
     ResourceQueryResult,
     RunNotifier,
 )

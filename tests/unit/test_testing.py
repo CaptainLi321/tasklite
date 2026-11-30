@@ -12,7 +12,7 @@ from tasklite.engine.admission import ImmediateRequeuePolicy, TriggerRegistry
 from tasklite.engine.channel import ExecutionChannel
 from tasklite.engine.config import RunConfig
 from tasklite.engine.governor import DeadlockGovernor
-from tasklite.engine.resource import CapacityResource, ResourceManager
+from tasklite.engine.resource import CapacityLimiter, ResourceManager
 from tasklite.engine.runtime import EngineRuntime
 from tasklite.models.job import WORKER_RESOURCE
 from tasklite.models.task import TaskRegistry
@@ -45,7 +45,7 @@ def _job(task_type="fetch", job_id="j1"):
 def _make_runtime() -> EngineRuntime:
     """最小 EngineRuntime 装配（InMemory 后端零 IO）。"""
     resources = ResourceManager()
-    resources[WORKER_RESOURCE] = CapacityResource(WORKER_RESOURCE, capacity=2.0)
+    resources[WORKER_RESOURCE] = CapacityLimiter(WORKER_RESOURCE, capacity=2.0)
     return EngineRuntime(
         config=RunConfig.resolve(
             backend=InMemoryStateBackend(),
@@ -422,13 +422,13 @@ class TestPatchAndInProcessWorkersHandles:
             disk = get_resource(pipeline, "disk")
             assert disk.capacity == 2.0
 
-            replacement = CapacityResource("disk", capacity=5.0)
+            replacement = CapacityLimiter("disk", capacity=5.0)
             with inject_resource(pipeline, "disk", replacement) as injected:
                 assert injected is replacement
                 assert get_resource(pipeline, "disk") is replacement
             assert get_resource(pipeline, "disk") is disk
 
-            extra = CapacityResource("ephemeral", capacity=1.0)
+            extra = CapacityLimiter("ephemeral", capacity=1.0)
             with inject_resource(pipeline, "ephemeral", extra):
                 assert get_resource(pipeline, "ephemeral") is extra
             with pytest.raises(KeyError):

@@ -529,7 +529,7 @@ def broken_trigger(ctx):
 
 
 from tasklite.engine.resource import (
-    CapacityResource as _InternalCapacityResource,
+    CapacityLimiter as _InternalCapacityResource,
     ResourceQueryResult as _ResourceQueryResult,
 )
 

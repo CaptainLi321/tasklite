@@ -9,7 +9,7 @@ from tasklite.engine.governor import (
     DeadlockGovernor,
     partition_standstill,
 )
-from tasklite.engine.resource import IntervalResource
+from tasklite.engine.resource import IntervalLimiter
 from tasklite.engine.scheduler import DeadlockAttribution, JobScheduler, StandstillFacts
 from tasklite.engine.session import RunSession
 from tasklite.engine.store import StateStore
@@ -333,7 +333,7 @@ class TestSelectionClosedLoopArbitration:
             ],
             exclude=exclude,
         )
-        resource = IntervalResource("api", interval_seconds=30.0)
+        resource = IntervalLimiter("api", interval_seconds=30.0)
         resource.acquire(1.0)
         scheduler = JobScheduler({"api": resource}, session=store.session)
         facts = scheduler.scan_next_runnable(store.state, frozenset()).standstill_facts()

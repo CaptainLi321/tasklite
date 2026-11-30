@@ -629,7 +629,7 @@ def test_running_snapshot_projects_queue_started_at_until_settlement(tmp_path, m
                 running_snapshots.append((snapshot, current))
 
         from tasklite.engine.launcher import PreparedWorker
-        from tasklite.engine.resource import CapacityResource as InternalCapacityResource
+        from tasklite.engine.resource import CapacityLimiter as InternalCapacityResource
         from tasklite.testing import InProcessWorkerLauncher
 
         class _TrackingLauncher(InProcessWorkerLauncher):

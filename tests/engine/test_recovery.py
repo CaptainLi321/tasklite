@@ -13,7 +13,7 @@ from tasklite.engine.completion import CompletionMachine
 from tasklite.engine.in_flight import InFlightJob, InFlightTracker
 from tasklite.engine.launcher import PreparedWorker, WorkerLauncher
 from tasklite.engine.recovery import RecoveryOrchestrator
-from tasklite.engine.resource import CapacityResource, ResourceManager
+from tasklite.engine.resource import CapacityLimiter, ResourceManager
 from tasklite.engine.session import RunSession
 from tasklite.engine.store import StateStore
 from tasklite.engine.types import JobHandle
@@ -248,7 +248,7 @@ class TestAbortInFlight:
         resource_mgr = (
             resource_mgr
             if resource_mgr is not None
-            else ResourceManager({"api": CapacityResource("api", capacity=1.0)})
+            else ResourceManager({"api": CapacityLimiter("api", capacity=1.0)})
         )
         in_flight = InFlightTracker()
         authorization = AuthorizationCoordinator(

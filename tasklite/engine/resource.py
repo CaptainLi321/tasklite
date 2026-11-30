@@ -1,4 +1,4 @@
-"""内部资源体系：CapacityResource / IntervalResource / ResourceManager 与事件等待。
+"""内部资源体系：CapacityLimiter / IntervalLimiter / ResourceManager 与事件等待。
 
 ResourceManager 是统一资源管理器深模块：资源注册表（Dict-like）、
 Task 默认资源单点合并、三态可用性评估（可用、暂不可用、明确不可满足）、
@@ -46,8 +46,8 @@ class ResourceQueryResult:
     reason: str | None = None
 
 
-class Resource(ABC):
-    """统一内部资源基类。"""
+class ResourceRuntime(ABC):
+    """统一内部资源运行时基类。"""
 
     def __init__(self, name: str) -> None:
         self.name = _validate_resource_name(name)
@@ -82,7 +82,7 @@ class Resource(ABC):
         """归还 amount 个单位的资源（job 终结时由框架调用）。"""
 
 
-class IntervalResource(Resource):
+class IntervalLimiter(ResourceRuntime):
     """控制操作频率，每次获准后下次至少等待 interval_seconds * amount。
 
     本次获取获准后，下次获取至少等待 interval_seconds * amount，任务结束不返还时间配额。
@@ -117,10 +117,10 @@ class IntervalResource(Resource):
         """时间片消费不可撤销，完成不退时间配额（no-op）。"""
 
     def __repr__(self) -> str:
-        return f"IntervalResource(name={self.name!r}, interval_seconds={self.interval_seconds})"
+        return f"IntervalLimiter(name={self.name!r}, interval_seconds={self.interval_seconds})"
 
 
-class CapacityResource(Resource):
+class CapacityLimiter(ResourceRuntime):
     """控制并发量，如最多 4 个并发 worker 或 8000 MB 显存。"""
 
     def __init__(self, name: str, *, capacity: float) -> None:
@@ -171,7 +171,7 @@ class CapacityResource(Resource):
 
     def __repr__(self) -> str:
         return (
-            f"CapacityResource(name={self.name!r}, used={self.used}, "
+            f"CapacityLimiter(name={self.name!r}, used={self.used}, "
             f"capacity={self.capacity})"
         )
 
@@ -248,7 +248,7 @@ class RunNotifier:
             self._event.clear()
 
 
-class ResourceManager(MutableMapping[str, Resource]):
+class ResourceManager(MutableMapping[str, ResourceRuntime]):
     """统一资源管理器深模块。
 
     统一负责：
@@ -261,10 +261,10 @@ class ResourceManager(MutableMapping[str, Resource]):
 
     def __init__(
         self,
-        resources: Mapping[str, Resource] | None = None,
+        resources: Mapping[str, ResourceRuntime] | None = None,
         tasks: TaskRegistry | Mapping[str, Any] | None = None,
     ) -> None:
-        self._resources: dict[str, Resource] = (
+        self._resources: dict[str, ResourceRuntime] = (
             dict(resources) if resources is not None else {}
         )
         self.tasks: TaskRegistry | Mapping[str, Any] = (
@@ -289,10 +289,10 @@ class ResourceManager(MutableMapping[str, Resource]):
         if self._notifier is not None:
             self._notifier.notify()
 
-    def __getitem__(self, key: str) -> Resource:
+    def __getitem__(self, key: str) -> ResourceRuntime:
         return self._resources[key]
 
-    def __setitem__(self, key: str, value: Resource) -> None:
+    def __setitem__(self, key: str, value: ResourceRuntime) -> None:
         if self._notifier is not None:
             value.bind_notifier(self._notifier)
         self._resources[key] = value
@@ -436,12 +436,12 @@ class ResourceManager(MutableMapping[str, Resource]):
         return worker_res.can_acquire(amount)
 
 
-def adapt_resource(resource: PublicCapacityResource | PublicIntervalResource) -> Resource:
+def adapt_resource(resource: PublicCapacityResource | PublicIntervalResource) -> ResourceRuntime:
     """将公开资源配置规格适配为引擎内部可调度资源实例。"""
     if isinstance(resource, PublicCapacityResource):
-        return CapacityResource(resource.name, capacity=resource.capacity)
+        return CapacityLimiter(resource.name, capacity=resource.capacity)
     if isinstance(resource, PublicIntervalResource):
-        return IntervalResource(resource.name, interval_seconds=resource.interval_seconds)
+        return IntervalLimiter(resource.name, interval_seconds=resource.interval_seconds)
     raise TaskLiteError(
         f"register_resource expects a CapacityResource or IntervalResource instance, "
         f"got {type(resource).__name__}"
@@ -449,9 +449,9 @@ def adapt_resource(resource: PublicCapacityResource | PublicIntervalResource) ->
 
 
 __all__ = [
-    "Resource",
-    "IntervalResource",
-    "CapacityResource",
+    "ResourceRuntime",
+    "IntervalLimiter",
+    "CapacityLimiter",
     "adapt_resource",
     "ResourceQueryResult",
     "ResourceEvaluation",

@@ -17,9 +17,9 @@ import pytest
 from tasklite import TaskLiteError
 
 from tasklite.engine.resource import (
-    CapacityResource,
-    IntervalResource,
-    Resource,
+    CapacityLimiter,
+    IntervalLimiter,
+    ResourceRuntime,
     ResourceEvaluation,
     ResourceManager,
     ResourceQueryResult,
@@ -74,8 +74,8 @@ class TestPublicImport:
             "release_overruns",
             "next_available",
         ):
-            assert not hasattr(cap, attr), f"CapacityResource 不应暴露 {attr}"
-            assert not hasattr(interval, attr), f"IntervalResource 不应暴露 {attr}"
+            assert not hasattr(cap, attr), f"CapacityLimiter 不应暴露 {attr}"
+            assert not hasattr(interval, attr), f"IntervalLimiter 不应暴露 {attr}"
 
 
 class TestIntervalResource:
@@ -83,8 +83,8 @@ class TestIntervalResource:
 
     def test_keyword_only_constructor(self):
         with pytest.raises(TypeError):
-            IntervalResource("test", 2.0)  # type: ignore[misc]
-        res = IntervalResource("test", interval_seconds=2.0)
+            IntervalLimiter("test", 2.0)  # type: ignore[misc]
+        res = IntervalLimiter("test", interval_seconds=2.0)
         assert res.name == "test"
         assert res.interval_seconds == 2.0
 
@@ -92,7 +92,7 @@ class TestIntervalResource:
         clock = FakeClock()
         monkeypatch.setattr(_RESOURCE_TIME, clock)
 
-        res = IntervalResource("test", interval_seconds=2.0)
+        res = IntervalLimiter("test", interval_seconds=2.0)
         res.acquire(1.0)
 
         query = res.can_acquire(1.0)
@@ -110,7 +110,7 @@ class TestIntervalResource:
         clock = FakeClock()
         monkeypatch.setattr(_RESOURCE_TIME, clock)
 
-        res = IntervalResource("test", interval_seconds=2.0)
+        res = IntervalLimiter("test", interval_seconds=2.0)
         query = res.can_acquire(1.0)
         assert query.is_available is True
         assert query.wait_seconds == 0.0
@@ -119,7 +119,7 @@ class TestIntervalResource:
         clock = FakeClock()
         monkeypatch.setattr(_RESOURCE_TIME, clock)
 
-        res = IntervalResource("test", interval_seconds=2.0)
+        res = IntervalLimiter("test", interval_seconds=2.0)
         res.acquire(3.0)
 
         clock.advance(5.9)
@@ -136,7 +136,7 @@ class TestIntervalResource:
         clock = FakeClock()
         monkeypatch.setattr(_RESOURCE_TIME, clock)
 
-        res = IntervalResource("test", interval_seconds=2.0)
+        res = IntervalLimiter("test", interval_seconds=2.0)
         res.acquire(1.0)
         res.acquire(1.0)
 
@@ -153,7 +153,7 @@ class TestIntervalResource:
         clock = FakeClock()
         monkeypatch.setattr(_RESOURCE_TIME, clock)
 
-        res = IntervalResource("test", interval_seconds=2.0)
+        res = IntervalLimiter("test", interval_seconds=2.0)
         res.acquire(1.0)
         res.release(1.0)
 
@@ -166,7 +166,7 @@ class TestIntervalResource:
         clock = FakeClock()
         monkeypatch.setattr(_RESOURCE_TIME, clock)
 
-        res = IntervalResource("test", interval_seconds=2.0)
+        res = IntervalLimiter("test", interval_seconds=2.0)
         with pytest.raises(TaskLiteError, match="amount must be non-negative"):
             res.acquire(-1.0)
         with pytest.raises(TaskLiteError, match="amount must be non-negative"):
@@ -175,11 +175,11 @@ class TestIntervalResource:
     @pytest.mark.parametrize("bad_interval", [0.0, -1.0, float("nan"), float("inf")])
     def test_invalid_interval_rejected(self, bad_interval):
         with pytest.raises(TaskLiteError, match="interval_seconds"):
-            IntervalResource("test", interval_seconds=bad_interval)
+            IntervalLimiter("test", interval_seconds=bad_interval)
 
     def test_non_numeric_interval_rejected(self):
         with pytest.raises(TaskLiteError, match="interval_seconds"):
-            IntervalResource("test", interval_seconds=True)  # type: ignore[arg-type]
+            IntervalLimiter("test", interval_seconds=True)  # type: ignore[arg-type]
 
 
 class TestCapacityResource:
@@ -187,13 +187,13 @@ class TestCapacityResource:
 
     def test_keyword_only_constructor(self):
         with pytest.raises(TypeError):
-            CapacityResource("test", 5.0)  # type: ignore[misc]
-        res = CapacityResource("test", capacity=5.0)
+            CapacityLimiter("test", 5.0)  # type: ignore[misc]
+        res = CapacityLimiter("test", capacity=5.0)
         assert res.name == "test"
         assert res.capacity == 5.0
 
     def test_basic_enforcement(self):
-        res = CapacityResource("test", capacity=5.0)
+        res = CapacityLimiter("test", capacity=5.0)
         res.acquire(3.0)
 
         # 再次申请 3.0：3+3=6 > 5，容量不足（暂不可用，无恢复时间，不周期轮询）
@@ -209,26 +209,26 @@ class TestCapacityResource:
         assert query.wait_seconds == 0.0
 
     def test_impossible_request(self):
-        res = CapacityResource("test", capacity=5.0)
+        res = CapacityLimiter("test", capacity=5.0)
         query = res.can_acquire(6.0)
         assert query.is_available is False
         assert query.is_impossible is True
         assert query.reason is not None
 
     def test_acquire_exceeds_capacity_raises(self):
-        res = CapacityResource("test", capacity=5.0)
+        res = CapacityLimiter("test", capacity=5.0)
         with pytest.raises(TaskLiteError, match="exceeds resource capacity"):
             res.acquire(6.0)
 
     def test_acquire_beyond_available_is_rejected(self):
-        res = CapacityResource("test", capacity=5.0)
+        res = CapacityLimiter("test", capacity=5.0)
         res.acquire(4.0)
         with pytest.raises(TaskLiteError, match="capacity exceeded"):
             res.acquire(2.0)
 
     def test_release_notifies_bound_notifier(self):
         notifier = RunNotifier()
-        res = CapacityResource("test", capacity=2.0)
+        res = CapacityLimiter("test", capacity=2.0)
         res.bind_notifier(notifier)
 
         res.acquire(2.0)
@@ -240,7 +240,7 @@ class TestCapacityResource:
     @pytest.mark.parametrize("bad_capacity", [-1.0, float("nan"), float("inf")])
     def test_invalid_capacity_rejected(self, bad_capacity):
         with pytest.raises(TaskLiteError, match="capacity"):
-            CapacityResource("test", capacity=bad_capacity)
+            CapacityLimiter("test", capacity=bad_capacity)
 
 
 class TestRunNotifier:
@@ -300,7 +300,7 @@ class TestResourceManager:
         assert merged == {"cpu": 1.0, "mem": 4.0, "gpu": 1.0}
 
     def test_evaluate_three_states(self):
-        cap = CapacityResource("slots", capacity=2.0)
+        cap = CapacityLimiter("slots", capacity=2.0)
         mgr = ResourceManager({"slots": cap})
 
         # 1. 可用
@@ -326,8 +326,8 @@ class TestResourceManager:
         assert ev.is_unknown is True
 
     def test_acquire_all_and_release_all(self):
-        c1 = CapacityResource("c1", capacity=2.0)
-        c2 = CapacityResource("c2", capacity=4.0)
+        c1 = CapacityLimiter("c1", capacity=2.0)
+        c2 = CapacityLimiter("c2", capacity=4.0)
         mgr = ResourceManager({"c1": c1, "c2": c2})
 
         acquired = mgr.acquire_all("t", {"c1": 1.0, "c2": 2.0})
@@ -340,7 +340,7 @@ class TestResourceManager:
         assert c2.used == 0.0
 
     def test_acquire_all_exception_propagates(self):
-        c1 = CapacityResource("c1", capacity=1.0)
+        c1 = CapacityLimiter("c1", capacity=1.0)
         c1.acquire(1.0)
         mgr = ResourceManager({"c1": c1})
 
@@ -348,7 +348,7 @@ class TestResourceManager:
             mgr.acquire_all("t", {"c1": 1.0})
 
     def test_release_all_exception_propagates(self):
-        class FaultyResource(Resource):
+        class FaultyResource(ResourceRuntime):
             def can_acquire(self, amount: float) -> ResourceQueryResult:
                 return ResourceQueryResult(is_available=True)
 

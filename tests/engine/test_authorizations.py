@@ -533,7 +533,7 @@ def test_stop_during_authorization_wait_records_stopped_reason_without_exclusion
     stopped_marker = tmp_path / "stopped-marker"
     quick_gate = tmp_path / "quick-gate"
 
-    from tasklite.engine.resource import CapacityResource as InternalCapacityResource
+    from tasklite.engine.resource import CapacityLimiter as InternalCapacityResource
 
     p = TaskLite(MemoryBackend(), max_workers=2)
     release_observations: list[tuple[set[str], list[dict]]] = []

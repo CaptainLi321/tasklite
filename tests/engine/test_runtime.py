@@ -21,7 +21,7 @@ from tasklite.engine.channel import ExecutionChannel
 from tasklite.engine.config import RunConfig
 
 from tasklite.engine.governor import DeadlockGovernor
-from tasklite.engine.resource import CapacityResource, ResourceManager
+from tasklite.engine.resource import CapacityLimiter, ResourceManager
 from tasklite.engine.runtime import EngineRuntime
 from tasklite.engine.session import RunSession
 from tasklite.engine.store import StateStore
@@ -236,7 +236,7 @@ class RuntimeEnv:
             if persistent else InMemoryStateBackend()
         )
         self.resources = ResourceManager(
-            {WORKER_RESOURCE: CapacityResource(WORKER_RESOURCE, capacity=capacity)}
+            {WORKER_RESOURCE: CapacityLimiter(WORKER_RESOURCE, capacity=capacity)}
         )
         self.tasks = TaskRegistry()
         self.runtime = EngineRuntime(

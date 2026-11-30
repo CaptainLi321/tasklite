@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tasklite.engine.resource import CapacityResource, IntervalResource, ResourceManager
+from tasklite.engine.resource import CapacityLimiter, IntervalLimiter, ResourceManager
 from tasklite.engine.scheduler import (
     DeadlockAttribution,
     FifoOrderingPolicy,
@@ -189,7 +189,7 @@ class TestScanAttribution:
         assert result.min_wait == INF
 
     def test_impossible_resource_attribution(self):
-        cap = CapacityResource("r", capacity=1.0)
+        cap = CapacityLimiter("r", capacity=1.0)
         scheduler = JobScheduler({"r": cap})
         state = _state([Job("t", "x", resources={"r": 99.0}).to_dict()])
         result = scheduler.scan_next_runnable(state, frozenset())
@@ -206,7 +206,7 @@ class TestScanAttribution:
 
     def test_malformed_forces_inf_over_finite_resource_wait(self):
         """畸形归因不被其它 job 的有限资源等待遮蔽：min_wait 必须强制 inf。"""
-        gpu = IntervalResource("gpu", interval_seconds=30.0)
+        gpu = IntervalLimiter("gpu", interval_seconds=30.0)
         gpu.acquire(1.0)
         scheduler = JobScheduler({"gpu": gpu})
         state = _state(
@@ -220,7 +220,7 @@ class TestScanAttribution:
         assert result.min_wait == INF, "有限资源等待不得遮蔽畸形死锁归因"
 
     def test_finite_resource_wait_reported(self):
-        gpu = IntervalResource("gpu", interval_seconds=20.0)
+        gpu = IntervalLimiter("gpu", interval_seconds=20.0)
         gpu.acquire(1.0)
         scheduler = JobScheduler({"gpu": gpu})
         state = _state([Job("t", "w", resources={"gpu": 1.0}).to_dict()])
@@ -246,7 +246,7 @@ class TestScanAttribution:
         assert result.waiting_for_dependency is True
 
     def test_missing_dependency_does_not_wait_for_resource_blocker(self):
-        gpu = CapacityResource("gpu", capacity=1.0)
+        gpu = CapacityLimiter("gpu", capacity=1.0)
         gpu.used = 1.0
         scheduler = JobScheduler({"gpu": gpu})
         state = _state(
@@ -332,7 +332,7 @@ class TestOrderingPolicySeam:
         assert result.pending_dep_failure == "t::other_parent"
 
     def test_scheduler_accepts_resource_manager_directly(self):
-        gpu = CapacityResource("gpu", capacity=4.0)
+        gpu = CapacityLimiter("gpu", capacity=4.0)
         rm = ResourceManager({"gpu": gpu})
         scheduler = JobScheduler(rm)
         assert scheduler.resource_mgr is rm

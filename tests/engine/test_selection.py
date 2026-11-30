@@ -19,7 +19,7 @@ from tasklite.backend.memory import InMemoryStateBackend
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.selection import Exclude
 from tasklite.engine.governor import SelectionStandstill, partition_standstill
-from tasklite.engine.resource import Resource, ResourceQueryResult
+from tasklite.engine.resource import ResourceRuntime, ResourceQueryResult
 from tasklite.engine.session import RunSession
 from tasklite.engine.store import StateStore
 from tasklite.exceptions import TaskLiteError
@@ -34,7 +34,7 @@ def ok_handler(job, ctx):
     return TaskResult.success()
 
 
-class CountingResource(Resource):
+class CountingResource(ResourceRuntime):
     """记录 acquire 次数的容量资源（验证未选中作业零资源消耗）。"""
 
     def __init__(self, name: str = "gpu") -> None:

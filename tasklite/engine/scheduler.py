@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from ..exceptions import TaskLiteError
 from ..models.job import Job
 from ..models.state import DependencyStatus, PipelineState, job_uid_from_snapshot
-from .resource import Resource, ResourceManager
+from .resource import ResourceManager, ResourceRuntime
 from .session import RunSession
 
 logger = logging.getLogger("tasklite")
@@ -166,11 +166,11 @@ class FifoOrderingPolicy(OrderingPolicy):
 class JobScheduler:
     """只读扫描器：按 OrderingPolicy 访问序定位队列中下一个可运行 job。"""
 
-    resources: dict[str, Resource] | ResourceManager
+    resources: dict[str, ResourceRuntime] | ResourceManager
 
     def __init__(
         self,
-        resources: dict[str, Resource] | ResourceManager,
+        resources: dict[str, ResourceRuntime] | ResourceManager,
         tasks: Mapping[str, object] | None = None,
         *,
         ordering_policy: OrderingPolicy | None = None,

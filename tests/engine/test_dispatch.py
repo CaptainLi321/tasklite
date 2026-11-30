@@ -20,8 +20,8 @@ from tasklite.engine.dispatch import (
 )
 from tasklite.engine.in_flight import InFlightTracker
 from tasklite.engine.resource import (
-    CapacityResource,
-    IntervalResource,
+    CapacityLimiter,
+    IntervalLimiter,
     ResourceManager,
 )
 from tasklite.engine.scheduler import JobScheduler
@@ -46,7 +46,7 @@ class DispatchEnv:
     def __init__(self, tmp_path, *, capacity: float = 2.0, extra_resources=None):
 
         resources_map = {
-            "__workers__": CapacityResource("__workers__", capacity=capacity),
+            "__workers__": CapacityLimiter("__workers__", capacity=capacity),
         }
         if extra_resources:
             resources_map.update(extra_resources)
@@ -374,8 +374,8 @@ class TestPreSubmitCleanupAndActiveSignals:
     def test_interval_resource_defers_without_burning_budget(
         self, tmp_path
     ):
-        """IntervalResource 处于间隔窗内：作业留队，不消耗派发失败预算。"""
-        rate_limit = IntervalResource("api", interval_seconds=3600.0)
+        """IntervalLimiter 处于间隔窗内：作业留队，不消耗派发失败预算。"""
+        rate_limit = IntervalLimiter("api", interval_seconds=3600.0)
         env = DispatchEnv(tmp_path, extra_resources={"api": rate_limit})
         env.register("t")
         rate_limit.acquire(1.0)  # 消费时间片
