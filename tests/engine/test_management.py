@@ -120,10 +120,12 @@ class TestEditStatusAndAtomicity:
                 tx.add(Job("work", "same", payload={"version": 2}), status="succeeded")
 
     def test_invalid_arguments_are_rejected(self, app):
+        with pytest.raises(TypeError):
+            app.edit()  # type: ignore[call-arg]
         with pytest.raises(TaskLiteError, match="apply must be a bool"):
             app.edit(apply="yes")  # type: ignore[arg-type]
         with pytest.raises(TaskLiteError, match="note must be a str or None"):
-            app.edit(note=123)  # type: ignore[arg-type]
+            app.edit(apply=False, note=123)  # type: ignore[arg-type]
 
         app.enqueue(Job("work", "a"))
         with app.edit(apply=False) as tx:

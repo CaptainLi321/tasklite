@@ -332,7 +332,7 @@ class TestConstruction:
             lambda: p.run(),
             lambda: p.register_task(Task("fast2", ok_handler)),
             lambda: p.register_resource(CapacityResource("res", capacity=1.0)),
-            lambda: p.edit(),
+            lambda: p.edit(apply=False),
             lambda: p.set_cursor("key", "val"),
             lambda: p.get_cursor("key"),
             lambda: p.stop(),
@@ -934,7 +934,7 @@ class TestManageApisAndRunOptions:
                 assert snap.get_job("fetch::bad_done") is None
 
             guarded = [
-                ("edit", lambda pl: pl.edit()),
+                ("edit", lambda pl: pl.edit(apply=False)),
                 ("get_cursor", lambda pl: pl.get_cursor("k")),
                 ("set_cursor", lambda pl: pl.set_cursor("k", "v")),
             ]

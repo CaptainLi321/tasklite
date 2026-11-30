@@ -1135,9 +1135,9 @@ class TestAuthorizationParity:
         assert b.is_path_authorized(f1, "file") is True
         assert b.is_path_authorized(f1, "directory") is False
 
-        # 同路径重复授权（同类型或异类型）一律拒绝，且不刷新时间戳
-        with pytest.raises(TaskLiteError, match="already exists"):
-            b.grant_authorization(f1, "file", authorized_at="2026-11-21T00:00:00Z")
+        # 同路径同类型重复授权幂等返回原记录且不刷新时间戳；异类型仍拒绝
+        rec_repeat = b.grant_authorization(f1, "file", authorized_at="2026-11-21T00:00:00Z")
+        assert rec_repeat == rec
         with pytest.raises(TaskLiteError, match="already exists"):
             b.grant_authorization(f1, "directory", authorized_at="2026-11-21T00:00:00Z")
         assert b.list_authorizations() == [rec]

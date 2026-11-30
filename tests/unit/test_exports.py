@@ -335,7 +335,7 @@ class TestMainSurfaceExports:
         edit_params = inspect.signature(TaskLite.edit).parameters
         assert list(edit_params) == ["self", "apply", "note"]
         assert edit_params["apply"].kind is inspect.Parameter.KEYWORD_ONLY
-        assert edit_params["apply"].default is False
+        assert edit_params["apply"].default is inspect.Parameter.empty
         assert edit_params["note"].kind is inspect.Parameter.KEYWORD_ONLY
         assert edit_params["note"].default is None
 

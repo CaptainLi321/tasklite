@@ -224,11 +224,11 @@ def test_evaluate_authorization_matrix_posix_and_windows():
         ("C:\\Work\\Data", "directory"),
         ("C:\\Work\\Single.txt", "file"),
     ]
-    # 大小写等价重复拒绝 & exact_path 命中原主键
+    # 大小写等价同类型幂等（无冲突）& exact_path 命中原主键
     dup_file = evaluate_authorization(existing_win, "c:\\work\\single.txt", "file", is_windows=True)
     assert dup_file.covered is True
     assert dup_file.exact_path == "C:\\Work\\Single.txt"
-    assert dup_file.grant_conflict is not None
+    assert dup_file.grant_conflict is None
 
     dup_diff_type = evaluate_authorization(existing_win, "c:\\work\\single.txt", "directory", is_windows=True)
     assert dup_diff_type.covered is False

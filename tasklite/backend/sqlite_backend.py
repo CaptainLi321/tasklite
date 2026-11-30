@@ -961,6 +961,17 @@ class SQLiteStateBackend(AbstractStateBackend):
             )
             if match.grant_conflict is not None:
                 raise TaskLiteError(match.grant_conflict)
+            if match.exact_path is not None:
+                row = conn.execute(
+                    'SELECT path, target_type, authorized_at FROM authorizations WHERE path = ?',
+                    (match.exact_path,),
+                ).fetchone()
+                if row is not None:
+                    return {
+                        "path": row[0],
+                        "target_type": cast(Literal["file", "directory"], row[1]),
+                        "authorized_at": row[2],
+                    }
             conn.execute(
                 'INSERT INTO authorizations (path, target_type, authorized_at) VALUES (?, ?, ?)',
                 (norm_path, validated_type, ts),

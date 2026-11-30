@@ -836,8 +836,8 @@ class TestSnapshotsDiffLifecycleAndMutex:
             p.register_task(Task("t", _ok_handler))
             p.enqueue(Job("t", "a"))
 
-            # 默认 apply=False：不落盘，退出后 before/after 可对比
-            with p.edit() as tx:
+            # 显式 apply=False：不落盘，退出后 before/after 可对比
+            with p.edit(apply=False) as tx:
                 assert isinstance(tx, EditTransaction)
                 tx.add(Job("t", "b"), status="pending")
                 tx.set_status("t::a", "failed", recursive=False)
@@ -904,7 +904,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
             # Run 期拒绝
             with running(mem):
                 with pytest.raises(TaskLiteError, match="outside run"):
-                    mem.edit()
+                    mem.edit(apply=False)
 
             # 不可重复进入同一事务对象
             tx = mem.edit(apply=False)

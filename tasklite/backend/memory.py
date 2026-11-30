@@ -569,6 +569,14 @@ class InMemoryStateBackend(AbstractStateBackend):
             )
             if match.grant_conflict is not None:
                 raise TaskLiteError(match.grant_conflict)
+            if match.exact_path is not None:
+                existing = self._authorizations.get(match.exact_path)
+                if existing is not None:
+                    return {
+                        "path": existing["path"],
+                        "target_type": existing["target_type"],
+                        "authorized_at": existing["authorized_at"],
+                    }
             record: AuthorizationRecord = {
                 "path": norm_path,
                 "target_type": validated_type,

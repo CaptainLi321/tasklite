@@ -411,7 +411,7 @@ class StateStore:
         *,
         target_type: Literal["file", "directory"],
     ) -> AuthorizationRecord:
-        """Run 外显式预授权单个文件或目录（重复或父子类型冲突抛 TaskLiteError）。"""
+        """Run 外显式预授权单个文件或目录（同路径同类型幂等返回已有记录，类型或父子冲突抛 TaskLiteError）。"""
         if type(target_type) is not str or target_type not in ("file", "directory"):
             raise TaskLiteError(
                 f"target_type must be 'file' or 'directory', got {target_type!r}"

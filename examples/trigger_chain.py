@@ -53,17 +53,6 @@ def consume_data(job: Job, ctx: JobContext) -> TaskResult:
     return TaskResult.success(metadata={"uppercase": upper})
 
 
-def _ensure_dir_authorized(pipeline: TaskLite, target_dir: Path) -> None:
-    """若目标目录尚未持久预授权，则在 Run 外显式授予目录清理权限。"""
-    resolved = str(target_dir.resolve())
-    existing = {
-        str(Path(item["path"]).resolve())
-        for item in pipeline.list_authorizations()
-    }
-    if resolved not in existing:
-        pipeline.grant_authorization(target_dir, target_type="directory")
-
-
 def run_demo(root: Path) -> int:
     root.mkdir(parents=True, exist_ok=True)
     state_file = root / "state.db"
@@ -105,8 +94,8 @@ def run_demo(root: Path) -> int:
     )
 
     with TaskLite(SQLiteBackend(state_file), max_workers=2) as pipeline:
-        # 含 delete_existing=True 的作业需主进程授权；非交互流水线推荐 Run 外显式预授权
-        _ensure_dir_authorized(pipeline, out_dir)
+        # 含 delete_existing=True 的作业需主进程授权；同路径同类型重复预授权幂等
+        pipeline.grant_authorization(out_dir, target_type="directory")
         pipeline.register_task(Task("produce", produce_data))
         pipeline.register_task(Task("consume", consume_data))
         pipeline.enqueue(job_produce)

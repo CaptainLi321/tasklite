@@ -1443,12 +1443,13 @@ def test_grant_authorization_enables_non_interactive_run_and_persists(
         assert file_rec["path"] == str(single_file.resolve())
         assert file_rec["target_type"] == "file"
 
-        # 改变 cwd 后相对路径仍以实例构造期 base_dir 锚定
+        # 改变 cwd 后相对路径仍以实例构造期 base_dir 锚定，同路径同类型重复授权幂等返回原记录
         other_cwd = tmp_path / "other_cwd"
         other_cwd.mkdir()
         monkeypatch.chdir(other_cwd)
-        with pytest.raises(TaskLiteError, match="already exists"):
-            p.grant_authorization("future_outputs", target_type="directory")
+        dir_rec_repeat = p.grant_authorization("future_outputs", target_type="directory")
+        assert dir_rec_repeat == dir_rec
+        assert dir_rec_repeat["authorized_at"] == dir_rec["authorized_at"]
 
         # 创建目标文件并在无 authorizer 且无 AUTO_APPROVE 下直接执行前删
         work_dir.mkdir()
@@ -1532,11 +1533,11 @@ def test_grant_authorization_guards_protected_paths_and_conflicts(tmp_path, monk
                 if os.path.lexists(junc):
                     os.rmdir(junc)
 
-        # 重复授权与父子类型冲突矩阵
+        # 同路径同类型幂等返回原记录；不同类型与父子类型冲突仍抛 TaskLiteError
         parent_file = work_dir / "parent_file"
-        p.grant_authorization(parent_file, target_type="file")
-        with pytest.raises(TaskLiteError, match="already exists"):
-            p.grant_authorization(parent_file, target_type="file")
+        first_file_rec = p.grant_authorization(parent_file, target_type="file")
+        repeat_file_rec = p.grant_authorization(parent_file, target_type="file")
+        assert repeat_file_rec == first_file_rec
         with pytest.raises(TaskLiteError, match="already exists"):
             p.grant_authorization(parent_file, target_type="directory")
         with pytest.raises(TaskLiteError, match="existing file authorization"):
@@ -1554,12 +1555,11 @@ def test_grant_authorization_guards_protected_paths_and_conflicts(tmp_path, monk
         assert p.revoke_authorization(nested_dir) is True
         assert p.revoke_authorization(work_dir / "tree") is True
 
-        # Windows 大小写等价重复拒绝与跨大小写撤销
+        # Windows 大小写等价同类型幂等与跨大小写撤销
         if os.name == "nt":
             case_file = work_dir / "CaseTarget.txt"
-            p.grant_authorization(case_file, target_type="file")
-            with pytest.raises(TaskLiteError, match="already exists"):
-                p.grant_authorization(work_dir / "casetarget.txt", target_type="file")
+            case_rec = p.grant_authorization(case_file, target_type="file")
+            assert p.grant_authorization(work_dir / "casetarget.txt", target_type="file") == case_rec
             assert p.revoke_authorization(work_dir / "CASETARGET.TXT") is True
     finally:
         p.close()

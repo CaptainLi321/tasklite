@@ -296,10 +296,11 @@ def evaluate_authorization(
     """纯内存授权匹配与冲突求值（基于平台比较键的 PurePath.parts 元组）。
 
     规则：
-    - ``exact_path``：命中的既有存储主键 ``path``（用于精确撤销及 Windows 大小写原地覆盖）。
+    - ``exact_path``：命中的既有存储主键 ``path``（用于幂等返回、精确撤销及 Windows 大小写原地覆盖）。
     - ``covered``：同键且同类型，或存在任意 ``"directory"`` 祖先。
-    - ``grant_conflict``：同键重复（无论类型是否相同）、存在 ``"file"`` 祖先、
-      或候选为 ``"file"`` 且存在任意子路径授权；父子目录嵌套及目录下文件授权均允许。
+    - ``grant_conflict``：同键但类型不同、存在 ``"file"`` 祖先、
+      或候选为 ``"file"`` 且存在任意子路径授权；同键同类型视为幂等（无冲突），
+      父子目录嵌套及目录下文件授权均允许。
     """
     win = (os.name == "nt") if is_windows is None else is_windows
     if isinstance(target, InspectedPath):
@@ -326,7 +327,7 @@ def evaluate_authorization(
                 existing_type == effective_type or existing_type == "directory"
             ):
                 covered = True
-            if grant_conflict is None:
+            if existing_type != effective_type and grant_conflict is None:
                 grant_conflict = (
                     f"Authorization already exists for path {existing_path!r} "
                     f"(target_type={existing_type!r})"

@@ -284,10 +284,10 @@ class TaskLite:
     def edit(
         self,
         *,
-        apply: bool = False,
+        apply: bool,
         note: str | None = None,
     ) -> EditTransaction:
-        """进入 Run 外原子图修整事务上下文（默认 apply=False 预览，显式 apply=True 落盘）。"""
+        """进入 Run 外原子图修整事务上下文（必填 apply=False 预览或 apply=True 落盘）。"""
         self._ensure_active("edit")
         if type(apply) is not bool:
             raise TaskLiteError(f"apply must be a bool, got {type(apply).__name__}")
@@ -319,7 +319,7 @@ class TaskLite:
         *,
         target_type: Literal["file", "directory"],
     ) -> AuthorizationRecord:
-        """在 Run 外显式预授权单个文件或目录路径，重复或父子类型冲突抛 TaskLiteError。"""
+        """在 Run 外显式预授权单个文件或目录路径；同路径同类型幂等返回已有记录，类型或父子冲突抛 TaskLiteError。"""
         self._ensure_active("grant_authorization")
         with self._runtime.store.exclusive_access():
             return self._runtime.store.grant_authorization(path, target_type=target_type)
