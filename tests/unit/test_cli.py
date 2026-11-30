@@ -16,7 +16,7 @@ else:
     import tomli as tomllib  # type: ignore[no-redef]
 
 import tasklite
-from tasklite import Job, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
 from tasklite.__main__ import main
 from tasklite.testing import in_process_workers
 
@@ -34,7 +34,7 @@ def _fail_handler(job: Job, ctx: object) -> TaskResult:
 
 def _create_empty_db(db_path: Path) -> None:
     """初始化空 Schema 6 状态库。"""
-    with TaskLite(backend="sqlite", state_path=db_path):
+    with TaskLite(SQLiteBackend(db_path)):
         pass
 
 
@@ -46,7 +46,7 @@ def _create_dag_db(db_path: Path) -> tuple[str, str, str]:
     upstream = Job("step_a", "up")
     downstream = Job("step_b", "down", depends_on=[upstream.uid])
     failing = Job("step_fail", "bad", max_retries_per_run=0)
-    with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+    with TaskLite(SQLiteBackend(db_path)) as pipeline:
         pipeline.register_task("step_a", _succeed_handler)
         pipeline.register_task("step_b", _succeed_handler)
         pipeline.register_task("step_fail", _fail_handler)
@@ -81,7 +81,7 @@ class TestCliSurfaceContract:
     """CLI 仅保留 3 个子命令、无 --json、不污染根包导出面。"""
 
     def test_root_all_unchanged(self) -> None:
-        assert len(tasklite.__all__) == 10
+        assert len(tasklite.__all__) == 12
         assert "main" not in tasklite.__all__
 
     @pytest.mark.parametrize("bad_subcmd", ["add", "replace"])
@@ -143,7 +143,7 @@ class TestCliStatus:
         # 追加一条 pending 与一条遗留 running 记录以覆盖全部四态
         pending_job = Job("step_c", "queued")
         running_job = Job("step_d", "inflight")
-        with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+        with TaskLite(SQLiteBackend(db_path)) as pipeline:
             pipeline.register_task("step_c", _succeed_handler)
             pipeline.register_task("step_d", _succeed_handler)
             pipeline.enqueue(pending_job)
@@ -442,7 +442,7 @@ class TestCliRemove:
         db_path = tmp_path / "entries.db"
         _, _, failed_uid = _create_dag_db(db_path)
         queued_job = Job("step_q", "only_queue")
-        with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+        with TaskLite(SQLiteBackend(db_path)) as pipeline:
             pipeline.register_task("step_q", _succeed_handler)
             pipeline.enqueue(queued_job)
 

@@ -9,7 +9,7 @@ import traceback
 import pytest
 
 import tasklite
-from tasklite import FileSpec, Job, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
 from tasklite.backend import sqlite_backend as sqlite_backend_module
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 import tasklite.exceptions as exc_mod
@@ -97,7 +97,7 @@ def test_user_trigger_exception_keeps_identity_and_traceback(tmp_path, backend, 
     def trigger(ctx):
         raise original
 
-    with TaskLite(backend=backend, state_path=tmp_path / "state.db") as pipeline:
+    with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
         pipeline.register_trigger("custom", trigger)
         pipeline.register_task("t", _handle, trigger="custom")
         pipeline.enqueue(Job("t", "a"))
@@ -113,7 +113,7 @@ def test_user_trigger_exception_keeps_identity_and_traceback(tmp_path, backend, 
 @pytest.mark.parametrize("operation", ["connect", "schema"])
 def test_snapshot_natural_exception_keeps_identity_and_traceback(tmp_path, monkeypatch, error_type, operation):
     path = tmp_path / "state.db"
-    with TaskLite(backend="sqlite", state_path=path):
+    with TaskLite(SQLiteBackend(path)):
         pass
     original = error_type("读取故障")
 
@@ -135,7 +135,7 @@ def test_management_sqlite_exception_keeps_identity_and_traceback(tmp_path, monk
     def fail(self, key):
         raise original
 
-    with TaskLite(backend="sqlite", state_path=tmp_path / "state.db") as pipeline:
+    with TaskLite(SQLiteBackend(tmp_path / "state.db")) as pipeline:
         monkeypatch.setattr(SQLiteStateBackend, "get_cursor", fail)
         with pytest.raises(sqlite3.OperationalError) as caught:
             pipeline.get_cursor("watermark")
@@ -146,8 +146,8 @@ def test_python_binding_path_conversion_and_mapping_errors_remain_natural():
     with pytest.raises(TypeError):
         Job("t", "a", unknown=True)
     with pytest.raises(TypeError):
-        TaskLite(backend="sqlite", state_path=object())
-    with TaskLite(backend="memory") as pipeline:
+        TaskLite(MemoryBackend(), unknown=True)  # type: ignore[call-arg]
+    with TaskLite(MemoryBackend()) as pipeline:
         with pytest.raises(TypeError):
             pipeline.enqueue()  # type: ignore[call-arg]
         with pytest.raises(KeyError):

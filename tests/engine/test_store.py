@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tasklite import TaskLiteError
+from tasklite import MemoryBackend, TaskLiteError
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
@@ -520,7 +520,7 @@ class TestIntakePipeline:
     @pytest.mark.parametrize("backend_kind", ["memory", "sqlite"])
     def test_enqueue_handles_legacy_running_conflict_and_downstream_dependency(self, tmp_path, backend_kind):
         """遗留 running 作业参与入队幂等/冲突判定与下游依赖存在性校验（双后端回归）。"""
-        from tasklite.backend import SQLiteStateBackend
+        from tasklite.backend.sqlite_backend import SQLiteStateBackend
 
         backend = (
             InMemoryStateBackend()
@@ -764,7 +764,7 @@ def test_success_metadata_is_separate_from_framework_keys():
 
 @pytest.mark.parametrize("backend_kind", ["memory", "sqlite"])
 def test_artifact_manifest_replaces_as_part_of_success_transaction(tmp_path, backend_kind):
-    from tasklite.backend import SQLiteStateBackend
+    from tasklite.backend.sqlite_backend import SQLiteStateBackend
     from tasklite.models.artifact import FileSpec
 
     backend = InMemoryStateBackend() if backend_kind == "memory" else SQLiteStateBackend(tmp_path / "state.db")
@@ -820,7 +820,7 @@ def test_trusted_baseline_rejects_untrusted_or_mismatched_metadata(metadata):
 
 @pytest.mark.parametrize("backend_kind", ["memory", "sqlite"])
 def test_artifact_manifest_stays_committed_when_settlement_fails(tmp_path, monkeypatch, backend_kind):
-    from tasklite.backend import SQLiteStateBackend
+    from tasklite.backend.sqlite_backend import SQLiteStateBackend
     from tasklite.models.artifact import FileSpec
 
     backend = InMemoryStateBackend() if backend_kind == "memory" else SQLiteStateBackend(tmp_path / "state.db")
@@ -849,7 +849,7 @@ def test_artifact_manifest_stays_committed_when_settlement_fails(tmp_path, monke
 
 def test_sqlite_artifact_publication_rolls_back_with_cursor_transaction(tmp_path):
     import sqlite3
-    from tasklite.backend import SQLiteStateBackend
+    from tasklite.backend.sqlite_backend import SQLiteStateBackend
     from tasklite.models.artifact import FileSpec
 
     backend = SQLiteStateBackend(tmp_path / "state.db")
@@ -888,10 +888,10 @@ def _store_test_ok_handler(job, ctx):
 @pytest.mark.parametrize("backend_kind", ["memory", "sqlite"])
 def test_pipeline_enqueue_against_legacy_running_and_run_recovery(tmp_path, backend_kind):
     """端到端双后端回归：库内存在遗留 running 时，同 UID 冲突拦截、下游允许入队且后续 run() 按 DAG 收敛。"""
-    from tasklite import StateSnapshot, TaskLite
+    from tasklite import MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite
 
-    kwargs = {"state_path": tmp_path / "legacy_run.db"} if backend_kind == "sqlite" else {}
-    with TaskLite(backend=backend_kind, **kwargs) as pipeline:
+    spec = SQLiteBackend(tmp_path / "legacy_run.db") if backend_kind == "sqlite" else MemoryBackend()
+    with TaskLite(spec) as pipeline:
         pipeline.register_task("work", _store_test_ok_handler)
         assert pipeline.enqueue(Job("work", "a", payload={"v": 1})) is True
         pipeline._runtime.store.backend.mark_job_running(
@@ -927,7 +927,7 @@ def test_manual_failure_archive_omits_redundant_root_note_and_reads_legacy_root_
     def _ok(job, ctx):
         return TaskResult.success()
 
-    with TaskLite(backend="memory") as pipeline:
+    with TaskLite(MemoryBackend()) as pipeline:
         pipeline.register_task("work", _ok)
         with pipeline.edit(dry_run=False, note="人工标记失败") as tx:
             tx.add(Job("work", "f1"), status="failed")

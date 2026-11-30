@@ -5,7 +5,7 @@ import traceback
 
 import pytest
 
-from tasklite import FileSpec, Job, StateSnapshot, TaskLite, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
 from tasklite.resource import CapacityResource
 from tasklite.testing import (
     authorizer,
@@ -26,7 +26,7 @@ def _success(job, ctx):
 def test_pre_delete_failure_uses_one_completion(tmp_path, monkeypatch, fault):
     target = tmp_path / "target"
     target.write_text("business", encoding="utf-8")
-    pipeline = TaskLite(backend="memory")
+    pipeline = TaskLite(MemoryBackend())
     pipeline.register_resource(CapacityResource("disk", max_capacity=1))
     capacity = get_resource(pipeline, "disk")
     pipeline.register_task("work", _success, resources={"disk": 1})
@@ -115,7 +115,7 @@ def test_pre_delete_failure_uses_one_completion(tmp_path, monkeypatch, fault):
 def test_launch_framework_fault_preserves_running_without_completion(tmp_path, monkeypatch, stage):
     target = tmp_path / "target"
     target.write_text("business", encoding="utf-8")
-    pipeline = TaskLite(backend="memory")
+    pipeline = TaskLite(MemoryBackend())
     pipeline.register_resource(CapacityResource("disk", max_capacity=1))
     capacity = get_resource(pipeline, "disk")
     pipeline.register_task("work", _success, resources={"disk": 1})
@@ -247,7 +247,7 @@ def test_launch_framework_fault_preserves_running_without_completion(tmp_path, m
 def test_pre_delete_failure_defers_completion_until_cleanup_authorization(tmp_path, monkeypatch, decision):
     target = tmp_path / "target"
     target.write_text("business", encoding="utf-8")
-    pipeline = TaskLite(backend="memory")
+    pipeline = TaskLite(MemoryBackend())
     decisions = []
     completed = []
     directory_decision = [None]
@@ -329,7 +329,7 @@ def test_pre_delete_failure_defers_completion_until_cleanup_authorization(tmp_pa
 def test_stop_before_worker_start_rolls_back_without_result(tmp_path, monkeypatch, stage):
     target = tmp_path / "target"
     target.write_text("business", encoding="utf-8")
-    pipeline = TaskLite(backend="memory")
+    pipeline = TaskLite(MemoryBackend())
     pipeline.register_resource(CapacityResource("disk", max_capacity=1))
     capacity = get_resource(pipeline, "disk")
     pipeline.register_task("work", _success, resources={"disk": 1})
@@ -449,7 +449,7 @@ def test_completion_framework_fault_stops_batch_and_cached_results(
 ):
     fault_name = cached[0] if cached else "fault"
     later_name = "later" if fault_name == "fault" else "fault"
-    pipeline = TaskLite(backend="memory", max_workers=3)
+    pipeline = TaskLite(MemoryBackend(), max_workers=3)
     pipeline.register_resource(CapacityResource("disk", max_capacity=3))
     capacity = get_resource(pipeline, "disk")
     pipeline.register_task("work", _replace_cache_with_directory, resources={"disk": 1})
@@ -587,7 +587,7 @@ def test_running_snapshot_projects_queue_started_at_until_settlement(tmp_path, m
     db_path = tmp_path / "state.db"
     # resource/pre_delete 在 sqlite 上校验双数据源一致；其余阶段在 memory 复用同契约
     backend = "sqlite" if stage in ("resource", "pre_delete") else "memory"
-    with TaskLite(backend=backend, state_path=db_path if backend == "sqlite" else None) as pipeline, ExitStack() as snapshots:
+    with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as pipeline, ExitStack() as snapshots:
         pipeline.register_resource(CapacityResource("disk", max_capacity=1))
         capacity = get_resource(pipeline, "disk")
         pipeline.register_task("work", _replace_cache_with_directory, resources={"disk": 1})

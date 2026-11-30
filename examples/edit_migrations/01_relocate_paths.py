@@ -30,6 +30,7 @@ from pathlib import Path
 from tasklite import (
     FileSpec,
     Job,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -99,7 +100,7 @@ def migrate_relocate_paths(
     datasets: list[str],
     apply: bool,
 ) -> int:
-    pipeline = TaskLite(backend="sqlite", state_path=state_path)
+    pipeline = TaskLite(SQLiteBackend(state_path))
     register_all_tasks(pipeline)
     try:
         with pipeline.edit(dry_run=not apply, note=f"relocate data_root -> {new_root}") as tx:
@@ -133,7 +134,7 @@ def _run_self_demo() -> int:
         new_disk = root / "new_disk"
 
         # 步骤 A：在旧盘上跑完 ds_alpha，ds_beta 留在 pending（模拟中途搬迁）
-        p = TaskLite(backend="sqlite", state_path=state_path, max_workers=1)
+        p = TaskLite(SQLiteBackend(state_path), max_workers=1)
         register_all_tasks(p)
         try:
             for j in build_jobs(old_disk, ["ds_alpha"]):

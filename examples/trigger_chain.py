@@ -25,6 +25,7 @@ from tasklite import (
     FileSpec,
     Job,
     JobContext,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -103,7 +104,7 @@ def run_demo(root: Path) -> int:
         },
     )
 
-    with TaskLite(backend="sqlite", state_path=state_file, max_workers=2) as pipeline:
+    with TaskLite(SQLiteBackend(state_file), max_workers=2) as pipeline:
         # 含 delete_existing=True 的作业需主进程授权；非交互流水线推荐 Run 外显式预授权
         _ensure_dir_authorized(pipeline, out_dir)
         pipeline.register_task(Task("produce", produce_data))

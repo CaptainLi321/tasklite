@@ -472,7 +472,7 @@ class TestAdmissionEvaluationTiming:
 @pytest.mark.parametrize("outcome", ["success", "failure", "retry"])
 def test_dispatch_and_settlement_use_current_protocol_only(tmp_path, monkeypatch, backend_kind, outcome):
     """真实 running 编号与追加结算不读取格式，也不调用旧写协议。"""
-    from tasklite.backend import SQLiteStateBackend
+    from tasklite.backend.sqlite_backend import SQLiteStateBackend
     from tasklite.engine.channel import ExecutionResult
 
     env = DispatchEnv(tmp_path)

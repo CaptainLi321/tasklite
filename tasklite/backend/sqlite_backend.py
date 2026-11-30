@@ -156,8 +156,8 @@ def verify_existing_sqlite_database(db_path: str | Path) -> Path:
 class SQLiteStateBackend(AbstractStateBackend):
     """原子 SQLite 状态后端：逐 job 单事务碎片化的 delta 提交。"""
 
-    def __init__(self, filepath: str | Path):
-        self.path = Path(filepath)
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 

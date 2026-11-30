@@ -20,6 +20,7 @@ from typing import Any
 from tasklite import (
     Job,
     JobContext,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -125,7 +126,7 @@ def run_demo() -> int:
         ]
         _write_feed(feed_path, round1_feed)
 
-        with TaskLite(backend="sqlite", state_path=state_file, max_workers=2) as pipeline:
+        with TaskLite(SQLiteBackend(state_file), max_workers=2) as pipeline:
             pipeline.register_task(Task("sync_batch", sync_batch, trigger="always"))
             pipeline.register_task(Task("process_order", process_order))
             pipeline.register_task(Task("process_post", process_post))

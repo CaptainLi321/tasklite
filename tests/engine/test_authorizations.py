@@ -19,6 +19,8 @@ import pytest
 from tasklite import (
     FileSpec,
     Job,
+    MemoryBackend,
+    SQLiteBackend,
     StateSnapshot,
     TaskLite,
     TaskLiteError,
@@ -184,7 +186,7 @@ def test_worker_declaration_wakes_main_loop_wait(tmp_path, monkeypatch, caplog):
     entered = tmp_path / "worker-entered"
     trigger = tmp_path / "worker-trigger"
 
-    p = TaskLite(backend="memory", max_workers=1)
+    p = TaskLite(MemoryBackend(), max_workers=1)
     auth = _ControlledAuthorizer(decision=True)
     p.register_task("declared", _barrier_then_declare_handler)
     p.register_task("follow", _quick_handler)
@@ -247,7 +249,7 @@ def test_worker_wait_authorization_pauses_dispatch_while_other_worker_settles(
     third_marker = tmp_path / "third-started"
     quick_gate = tmp_path / "quick-gate"
 
-    p = TaskLite(backend="memory", max_workers=2)
+    p = TaskLite(MemoryBackend(), max_workers=2)
     auth = _ControlledAuthorizer(decision=None)
     p.register_task("slow_decl", _declare_then_write_handler)
     p.register_task("quick", _wait_for_gate_then_quick_handler)
@@ -328,7 +330,7 @@ def test_authorization_wait_does_not_consume_execution_timeout(tmp_path, monkeyp
     target = tmp_path / "paused-timeout.txt"
     target.write_text("old", encoding="utf-8")
 
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     auth = _BlockingAuthorizer()
     deadline_passed = False
     reap_after_deadline = threading.Event()
@@ -388,7 +390,7 @@ def test_authorization_wait_does_not_consume_execution_timeout(tmp_path, monkeyp
 def test_directory_authorization_reusable_and_subpath_revocation(tmp_path, monkeypatch):
     """目录授权在 SQLite 重开后可复用，撤销子路径不产生父目录例外。"""
     monkeypatch.chdir(tmp_path)
-    p = TaskLite(backend="sqlite", state_path=tmp_path / "t_dir_auth.db")
+    p = TaskLite(SQLiteBackend(tmp_path / "t_dir_auth.db"))
 
     dir_path = (tmp_path / "managed_dir").resolve()
     sub_file = (dir_path / "sub" / "item.txt").resolve()
@@ -405,7 +407,7 @@ def test_directory_authorization_reusable_and_subpath_revocation(tmp_path, monke
     assert any(a["path"] == str(dir_path) and a["target_type"] == "directory" for a in p.list_authorizations())
     p.close()
 
-    reopened = TaskLite(backend="sqlite", state_path=tmp_path / "t_dir_auth.db")
+    reopened = TaskLite(SQLiteBackend(tmp_path / "t_dir_auth.db"))
     reopened.register_task("dir_task", _dir_handler)
     assert reopened.revoke_authorization(sub_file) is False
     with in_process_workers(reopened), inject_authorizer(reopened, None):
@@ -422,7 +424,7 @@ def test_cleanup_failure_vs_authorization_denial_destinations(tmp_path, monkeypa
     """实际清理错误记为 failed 档案，而不回退 pending。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
 
     p.register_task("clean_task", _cleanup_fail_handler)
     p.enqueue(Job("clean_task", "c1"))
@@ -448,7 +450,7 @@ def test_authorization_denial_settles_attempt_and_keeps_job_pending(
     target = tmp_path / "target.txt"
     target.write_text("old data", encoding="utf-8")
 
-    p = TaskLite(backend="sqlite", state_path=state_path, max_workers=2)
+    p = TaskLite(SQLiteBackend(state_path), max_workers=2)
     auth = _ControlledAuthorizer(decision=False if not deferred else None)
     p.register_task("target_task", _declare_then_write_handler)
     p.register_task("middle", _quick_handler)
@@ -506,7 +508,7 @@ def test_authorization_denial_settles_attempt_and_keeps_job_pending(
     assert p._runtime.session.retry_counts.get("target_task::t1", 0) == 0
     p.close()
 
-    reopened = TaskLite(backend="sqlite", state_path=state_path, max_workers=2)
+    reopened = TaskLite(SQLiteBackend(state_path), max_workers=2)
     reopened.register_task("target_task", _declare_then_write_handler)
     reopened.register_task("middle", _quick_handler)
     reopened.register_task("leaf", _quick_handler)
@@ -532,7 +534,7 @@ def test_stop_during_authorization_wait_records_stopped_reason_without_exclusion
 
     from tasklite.engine.resource import CapacityResource as InternalCapacityResource
 
-    p = TaskLite(backend="memory", max_workers=2)
+    p = TaskLite(MemoryBackend(), max_workers=2)
     release_observations: list[tuple[set[str], list[dict]]] = []
 
     class ObservingCapacity(InternalCapacityResource):
@@ -618,7 +620,7 @@ def test_changed_dynamic_target_cannot_use_prior_wait_to_bypass_protection(
     target.write_text("old", encoding="utf-8")
     state_path = tmp_path / "changed-target.db"
 
-    p = TaskLite(backend="sqlite", state_path=state_path)
+    p = TaskLite(SQLiteBackend(state_path))
     auth = _ControlledAuthorizer(decision=None)
     p.register_task("work", _declare_then_write_handler)
     p.enqueue(Job("work", "one", payload={"path": str(target), "content": "overwrite"}))
@@ -663,7 +665,7 @@ def test_auto_approve_persists_actual_path_and_forbids_protected_roots(tmp_path,
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     state_path = tmp_path / "t_auto_approve.db"
-    p = TaskLite(backend="sqlite", state_path=state_path)
+    p = TaskLite(SQLiteBackend(state_path))
 
     p.register_task("good_task", _good_handler)
     p.register_task("bad_task", _protected_path_handler)
@@ -682,7 +684,7 @@ def test_auto_approve_persists_actual_path_and_forbids_protected_roots(tmp_path,
     p.close()
 
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
-    reopened = TaskLite(backend="sqlite", state_path=state_path)
+    reopened = TaskLite(SQLiteBackend(state_path))
     reopened.register_task("good_task", _good_handler)
     reopened.register_task("bad_task", _protected_path_handler)
     assert any(
@@ -706,7 +708,7 @@ def test_auto_approve_persists_actual_path_and_forbids_protected_roots(tmp_path,
 def test_list_and_revoke_authorizations_surface_and_run_guard(tmp_path, monkeypatch):
     """list_authorizations 与 revoke_authorization 规范格式、精确匹配与 Run 守卫。"""
     monkeypatch.chdir(tmp_path)
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
 
     f1 = tmp_path / "doc.txt"
     f1.write_text("data", encoding="utf-8")
@@ -781,11 +783,10 @@ def test_forbidden_file_operations_never_request_or_persist_authorization(
     calls = []
     removals = []
     # protected 用例显式用 sqlite 以校验受保护 state_path，其余用 memory
-    backend = "sqlite" if forbidden == "protected" else "memory"
-    with TaskLite(backend=backend, state_path=state_path if backend == "sqlite" else None) as p:
+    spec = SQLiteBackend(state_path) if forbidden == "protected" else MemoryBackend()
+    with TaskLite(spec) as p:
         if forbidden == "protected":
-            # 确保 memory/sqlite 均覆盖到
-            assert p._state_path == state_path
+            assert state_path.resolve() in p._path_policy.protected_paths
         spec = FileSpec(target, role="output", **{operation: True})
         p.register_task("work", _declare_spec_handler if declaration == "dynamic" else _quick_handler)
         p.enqueue(Job(
@@ -820,7 +821,7 @@ def test_static_forbidden_declaration_prevents_authorizing_other_targets(tmp_pat
     good.write_text("good", encoding="utf-8")
     valuable.write_text("valuable", encoding="utf-8")
     bad.symlink_to(valuable)
-    with TaskLite(backend="memory") as p:
+    with TaskLite(MemoryBackend()) as p:
         calls = []
         p.register_task("work", _quick_handler)
         p.enqueue(Job("work", "one", files={
@@ -857,7 +858,7 @@ def test_static_authorization_wait_revalidates_target_before_asking_again(tmp_pa
             return None
         return True
 
-    with TaskLite(backend="memory") as p:
+    with TaskLite(MemoryBackend()) as p:
         p.register_task("work", _quick_handler)
         p.enqueue(Job("work", "one", files={
             "target": FileSpec(target, role="output", delete_existing=True),
@@ -884,7 +885,7 @@ def test_broken_symlink_preparation_authorizes_and_removes_only_the_link(
     link = tmp_path / "link"
     link.symlink_to(missing)
     spec = FileSpec(link, role="cache", delete_existing=True)
-    with TaskLite(backend="memory") as p:
+    with TaskLite(MemoryBackend()) as p:
         calls = []
         p.register_task("work", _declare_spec_handler if declaration == "dynamic" else _quick_handler)
         p.enqueue(Job(
@@ -933,7 +934,7 @@ def test_allowed_file_operations_keep_instance_path_base(
     target = allowed / "result"
     target.write_text("old", encoding="utf-8")
     monkeypatch.chdir(base)
-    with TaskLite(backend="sqlite", state_path=base / "state.db") as p:
+    with TaskLite(SQLiteBackend(base / "state.db")) as p:
         calls = []
         p.register_task("work", _fixed_base_file_handler)
         monkeypatch.chdir(other)
@@ -996,7 +997,7 @@ def test_worker_target_type_change_requires_cleanup_scope_confirmation(
         target.write_text("initial", encoding="utf-8")
     elif initial == "directory":
         target.mkdir()
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     calls = []
     waiting = threading.Event()
     final_decision = [None if decision.startswith("wait") or decision == "stop" else decision == "approve"]
@@ -1096,7 +1097,7 @@ def test_cleanup_wait_preserves_result_and_settles_other_worker_before_single_co
     target = tmp_path / "target"
     target.write_text("initial", encoding="utf-8")
     independent_gate, exit_gate = tmp_path / "independent", tmp_path / "exit"
-    p = TaskLite(backend="memory", max_workers=2)
+    p = TaskLite(MemoryBackend(), max_workers=2)
     requested = threading.Event()
     decided = [None]
     calls = []
@@ -1192,7 +1193,7 @@ def test_worker_leaf_link_replacement_never_expands_file_authorization(tmp_path,
     destination.mkdir()
     child = destination / "child"
     child.write_text("preserve", encoding="utf-8")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     calls = []
     p.register_task("replace", _replace_file_with_link_handler)
     p.enqueue(Job("replace", "one", payload={"destination": str(destination)},
@@ -1226,7 +1227,7 @@ def test_later_authorization_callback_cannot_expand_previously_checked_target(
     first, second = tmp_path / "first", tmp_path / "second"
     for path in (first, second):
         path.write_text("initial", encoding="utf-8")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     calls = []
 
     def authorize(path, kind):
@@ -1271,7 +1272,7 @@ def test_type_change_at_deletion_snapshot_fails_without_directory_permission(
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     target = tmp_path / "target"
     target.write_text("initial", encoding="utf-8")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     calls = []
     p.register_task("work", _failure_handler if timing == "delete_on_failure" else _quick_handler)
     p.enqueue(Job("work", "one", files={
@@ -1307,7 +1308,7 @@ def test_run_fault_leaves_uncommitted_cleanup_result_running_for_recovery(
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     target = tmp_path / "target"
     target.write_text("initial", encoding="utf-8")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     final_decision = [None if cached else decision]
     calls = []
 
@@ -1388,7 +1389,7 @@ def test_success_cleanup_error_does_not_run_unapproved_failure_cleanup(tmp_path,
     first, second = tmp_path / "first", tmp_path / "second"
     for path in (first, second):
         path.write_text("initial", encoding="utf-8")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     calls = []
     p.register_task("replace", _replace_second_target_handler)
     p.enqueue(Job("replace", "one", files={
@@ -1425,13 +1426,13 @@ def test_grant_authorization_enables_non_interactive_run_and_persists(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     state_path = tmp_path / "preauth.db"
-    kwargs = {"state_path": state_path} if backend == "sqlite" else {}
+    spec = SQLiteBackend(state_path) if backend == "sqlite" else MemoryBackend()
 
     work_dir = tmp_path / "future_outputs"
     single_file = tmp_path / "future_single.txt"
     assert not work_dir.exists() and not single_file.exists()
 
-    with TaskLite(backend=backend, **kwargs) as p:
+    with TaskLite(spec) as p:
         dir_rec = p.grant_authorization("future_outputs", target_type="directory")
         file_rec = p.grant_authorization(single_file, target_type="file")
         assert not work_dir.exists() and not single_file.exists()
@@ -1466,7 +1467,7 @@ def test_grant_authorization_enables_non_interactive_run_and_persists(
 
     if backend == "sqlite":
         monkeypatch.chdir(tmp_path)
-        with TaskLite(backend="sqlite", state_path=state_path) as reopened:
+        with TaskLite(SQLiteBackend(state_path)) as reopened:
             assert {(r["path"], r["target_type"]) for r in reopened.list_authorizations()} == {
                 (str(work_dir.resolve()), "directory"),
                 (str(single_file.resolve()), "file"),
@@ -1485,7 +1486,7 @@ def test_grant_authorization_guards_protected_paths_and_conflicts(tmp_path, monk
     work_dir = tmp_path / "work"
     work_dir.mkdir()
 
-    p = TaskLite(backend="sqlite", state_path=state_path)
+    p = TaskLite(SQLiteBackend(state_path))
     try:
         # 关键字参数与非法 target_type
         with pytest.raises(TypeError):
@@ -1574,7 +1575,7 @@ def test_runtime_forbids_deleting_sqlite_sidecar_and_lock_files(tmp_path, monkey
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     state_path = tmp_path / "engine.db"
     sidecar = Path(f"{state_path}{suffix}")
-    with TaskLite(backend="sqlite", state_path=state_path) as p:
+    with TaskLite(SQLiteBackend(state_path)) as p:
         p.register_task("work", _quick_handler)
         p.enqueue(Job(
             "work",
@@ -1596,7 +1597,7 @@ def test_cross_thread_stop_during_dispatch_authorization_leaves_no_ghost_pending
     target = tmp_path / "ghost_dispatch.txt"
     target.write_text("stale", encoding="utf-8")
 
-    with TaskLite(backend="memory", max_workers=1) as p:
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
         p.register_task("work", _quick_handler)
         p.enqueue(Job(
             "work",
@@ -1649,7 +1650,7 @@ def test_cross_thread_stop_during_declaration_pre_delete_does_not_overwrite_stop
     target = tmp_path / "race_declare.txt"
     target.write_text("old", encoding="utf-8")
 
-    with TaskLite(backend="memory", max_workers=1) as p:
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
         p.register_task("work", _declare_then_write_handler)
         p.enqueue(Job(
             "work",

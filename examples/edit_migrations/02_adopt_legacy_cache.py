@@ -28,6 +28,7 @@ from pathlib import Path
 from tasklite import (
     FileSpec,
     Job,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -90,7 +91,7 @@ def migrate_adopt_legacy_cache(
     sample_ids: list[str],
     apply: bool,
 ) -> int:
-    pipeline = TaskLite(backend="sqlite", state_path=state_path)
+    pipeline = TaskLite(SQLiteBackend(state_path))
     register_all_tasks(pipeline)
     try:
         with pipeline.edit(dry_run=not apply, note="adopt precomputed legacy cache") as tx:
@@ -125,7 +126,7 @@ def _run_self_demo() -> int:
         cache_dir.mkdir(parents=True, exist_ok=True)
 
         # 初始化空状态库，并在磁盘放好历史手工算出的产物文件
-        p = TaskLite(backend="sqlite", state_path=state_path)
+        p = TaskLite(SQLiteBackend(state_path))
         p.close()
         for sid in sample_ids:
             (cache_dir / f"{sid}.parquet").write_text(f"legacy_cached_{sid}\n", encoding="utf-8")
@@ -140,7 +141,7 @@ def _run_self_demo() -> int:
 
         # 步骤 3：下游直接通过 FileSpec.from_output 消费刚纳管的历史缓存并执行 run()
         print("\n--- [步骤 3] 下游作业直接通过 from_output 消费纳管产物 ---")
-        p = TaskLite(backend="sqlite", state_path=state_path, max_workers=1)
+        p = TaskLite(SQLiteBackend(state_path), max_workers=1)
         register_all_tasks(p)
         try:
             for sid in sample_ids:

@@ -28,6 +28,7 @@ from pathlib import Path
 from tasklite import (
     FileSpec,
     Job,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -92,7 +93,7 @@ def migrate_rename_branch(
     include_downstream: bool,
     apply: bool,
 ) -> int:
-    pipeline = TaskLite(backend="sqlite", state_path=state_path)
+    pipeline = TaskLite(SQLiteBackend(state_path))
     register_all_tasks(pipeline)
     try:
         mapping = build_rename_mapping(data_root, include_downstream=include_downstream)
@@ -122,7 +123,7 @@ def _run_self_demo() -> int:
         data_root = root / "data"
 
         # 步骤 A：在旧命名体系下跑完 train::ds1，eval::ds1 仍在 pending
-        p = TaskLite(backend="sqlite", state_path=state_path, max_workers=1)
+        p = TaskLite(SQLiteBackend(state_path), max_workers=1)
         register_all_tasks(p)
         try:
             old_train = Job(
@@ -167,7 +168,7 @@ def _run_self_demo() -> int:
             return rc
 
         # 验证：老键彻底消失，新键继承状态，直接 run() 即可无缝跑通 eval::ds1_l2_0
-        p = TaskLite(backend="sqlite", state_path=state_path, max_workers=1)
+        p = TaskLite(SQLiteBackend(state_path), max_workers=1)
         register_all_tasks(p)
         try:
             p.run(install_signals=False)

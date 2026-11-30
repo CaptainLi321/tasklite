@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tasklite import FileSpec, Job, JobContext, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, JobContext, MemoryBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
 from tasklite.backend.memory import InMemoryStateBackend
 from tasklite.engine.admission import ImmediateRequeuePolicy, TriggerRegistry
 from tasklite.engine.channel import ExecutionChannel
@@ -269,7 +269,7 @@ class TestAuthorizerAndInProcessWorkersHandles:
     """authorizer 与 in_process_workers 官方测试句柄。"""
 
     def test_authorizer_restores_original_on_exit_and_exception(self):
-        with TaskLite(backend="memory") as pipeline:
+        with TaskLite(MemoryBackend()) as pipeline:
             initial = lambda p, k: False  # noqa: E731
             with authorizer(pipeline, initial) as store:
                 assert store.authorizer is initial
@@ -282,7 +282,7 @@ class TestAuthorizerAndInProcessWorkersHandles:
                 assert restored_store.authorizer is None
 
     def test_in_process_workers_runs_and_restores_context(self):
-        with TaskLite(backend="memory", max_workers=1) as pipeline:
+        with TaskLite(MemoryBackend(), max_workers=1) as pipeline:
             assert not hasattr(pipeline, "_process_context")
             assert not hasattr(pipeline._channel, "_process_context")
             orig_launcher = pipeline._channel.launcher
@@ -298,7 +298,7 @@ class TestAuthorizerAndInProcessWorkersHandles:
                 assert record["status"] == "succeeded"
 
     def test_in_process_workers_accepts_custom_launcher_and_rejects_non_launcher(self):
-        with TaskLite(backend="memory", max_workers=1) as pipeline:
+        with TaskLite(MemoryBackend(), max_workers=1) as pipeline:
             orig_launcher = pipeline._channel.launcher
             custom = InProcessWorkerLauncher()
             with in_process_workers(pipeline, custom):
@@ -338,7 +338,7 @@ class TestAuthorizerAndInProcessWorkersHandles:
     def test_cleanup_hook_observes_and_restores_adapter(self, tmp_path):
         target = tmp_path / "temp.txt"
         target.write_text("data", encoding="utf-8")
-        with TaskLite(backend="memory") as pipeline:
+        with TaskLite(MemoryBackend()) as pipeline:
             seen: list[str] = []
 
             def intercept(original, path, **kwargs):
@@ -385,7 +385,7 @@ class TestAuthorizerAndInProcessWorkersHandles:
     def test_resource_and_seed_running_job_helpers(self):
         from tasklite.resource import CapacityResource as PublicCapacity
 
-        with TaskLite(backend="memory") as pipeline:
+        with TaskLite(MemoryBackend()) as pipeline:
             pipeline.register_resource(PublicCapacity("disk", max_capacity=2.0))
             disk = get_resource(pipeline, "disk")
             assert disk.max_capacity == 2.0

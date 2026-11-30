@@ -172,7 +172,7 @@ TaskLite 遵循确定性的六步调用顺序：
 ### 最小可运行示例
 
 ```python
-from tasklite import FileSpec, Job, Task, TaskLite, TaskResult
+from tasklite import FileSpec, Job, SQLiteBackend, Task, TaskLite, TaskResult
 from tasklite.resource import IntervalResource
 
 
@@ -188,7 +188,7 @@ def fetch_handler(job: Job, ctx) -> TaskResult:
 
 
 if __name__ == "__main__":
-    with TaskLite(backend="sqlite", state_path="./state.db") as pipeline:
+    with TaskLite(SQLiteBackend("./state.db")) as pipeline:
         pipeline.register_resource(IntervalResource("net", interval_seconds=0.1))
         pipeline.register_task(Task("fetch", fetch_handler, resources={"net": 1.0}))
         pipeline.enqueue(Job("fetch", "item_1", payload={"content": "示例一"}))

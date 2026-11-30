@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tasklite import Job, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import Job, MemoryBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
 from tasklite.testing import cursor_updates, fake_ctx, in_process_workers, spawned_jobs
 from tasklite.wrappers.discovery import (
     DiscoveryHandler,
@@ -731,7 +731,7 @@ def _pipeline_child(job, ctx):
 
 
 def test_pipeline_rediscovery_end_to_end():
-    with TaskLite(backend="memory", max_workers=2) as pipeline:
+    with TaskLite(MemoryBackend(), max_workers=2) as pipeline:
         register_discovery(
             pipeline,
             "rt_disc",
@@ -774,7 +774,7 @@ def test_pipeline_rediscovery_end_to_end():
 
 
 def test_bad_child_fails_parent_without_partial_publish():
-    with TaskLite(backend="memory", max_workers=2) as pipeline:
+    with TaskLite(MemoryBackend(), max_workers=2) as pipeline:
         register_discovery(
             pipeline,
             "rt_disc_bad",

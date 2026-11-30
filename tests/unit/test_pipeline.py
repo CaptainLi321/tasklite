@@ -7,7 +7,18 @@ from typing import Any
 
 import pytest
 
-from tasklite import FileSpec, Job, JobContext, StateSnapshot, Task, TaskLite, TaskLiteError, TaskResult
+from tasklite import (
+    FileSpec,
+    Job,
+    JobContext,
+    MemoryBackend,
+    SQLiteBackend,
+    StateSnapshot,
+    Task,
+    TaskLite,
+    TaskLiteError,
+    TaskResult,
+)
 from tasklite.backend.memory import InMemoryStateBackend
 from tasklite.engine.admission import RequeuePlan, RequeuePolicy
 from tasklite.engine.scheduler import OrderingPolicy
@@ -147,62 +158,91 @@ def make_pipeline(tmp_path=None, **overrides) -> TaskLite:
     """标准测试管线（默认 memory 后端）。"""
     backend = overrides.pop("backend", "memory")
     state_path = overrides.pop("state_path", None)
-    if backend == "sqlite" and state_path is None:
-        state_path = (tmp_path / "state.db") if tmp_path else Path("./state.db")
-    return TaskLite(
-        backend=backend,
-        state_path=state_path,
-        **overrides,
-    )
+    if backend == "sqlite":
+        if state_path is None:
+            state_path = (tmp_path / "state.db") if tmp_path else Path("./state.db")
+        spec: Any = SQLiteBackend(state_path)
+    elif backend == "memory":
+        spec = MemoryBackend()
+    else:
+        spec = backend
+    return TaskLite(spec, **overrides)
 
 
 class TestConstruction:
     """构造参数、目录、后端、生命周期与互斥契约。"""
 
-    def test_sqlite_requires_state_path(self):
-        with pytest.raises(TaskLiteError, match="state_path"):
-            TaskLite(backend="sqlite")
-        with pytest.raises(TaskLiteError, match="state_path"):
-            TaskLite(backend="sqlite", state_path="")
+    def test_sqlite_backend_path_validation_and_relative_resolution(self, tmp_path, monkeypatch):
+        with pytest.raises(TaskLiteError, match="SQLiteBackend path"):
+            SQLiteBackend("")
+        with pytest.raises(TaskLiteError, match="SQLiteBackend path"):
+            SQLiteBackend("   ")
+        with pytest.raises(TaskLiteError, match="SQLiteBackend path"):
+            SQLiteBackend("bad\x00.db")
+        with pytest.raises(TaskLiteError, match="SQLiteBackend path"):
+            SQLiteBackend(None)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            SQLiteBackend(path="./a.db")  # type: ignore[call-arg]
+
+        monkeypatch.chdir(tmp_path)
+        spec = SQLiteBackend("nested/state.db")
+        assert spec.path == Path("nested/state.db")
+        with TaskLite(spec) as p:
+            assert p.closed is False
+            p.register_task("t", ok_handler)
+            p.enqueue(Job("t", "a"))
+        assert p.closed is True
+        assert (tmp_path / "nested" / "state.db").exists()
 
     def test_memory_requires_no_state_path_and_no_disk_side_effects(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        with TaskLite(backend="memory") as p:
-            p.register_task("t", ok_handler)
-            p.enqueue(Job("t", "a"))
-            with StateSnapshot.open(p) as snap:
-                row = snap.get_job("t::a")
+        shared_spec = MemoryBackend()
+        with TaskLite(shared_spec) as p1, TaskLite(shared_spec) as p2:
+            p1.register_task("t", ok_handler)
+            p1.enqueue(Job("t", "a"))
+            with StateSnapshot.open(p1) as snap1, StateSnapshot.open(p2) as snap2:
+                row = snap1.get_job("t::a")
                 assert row is not None and row["status"] == "pending"
+                assert snap2.get_job("t::a") is None
+        assert p1.closed is True and p2.closed is True
         assert list(tmp_path.iterdir()) == []
 
     def test_backend_validation_and_not_public(self, tmp_path):
-        with pytest.raises(TaskLiteError, match="Unknown backend"):
-            make_pipeline(tmp_path, backend="redis")
         with pytest.raises(TaskLiteError, match="backend must be"):
-            make_pipeline(tmp_path, backend=object())
+            TaskLite("sqlite")  # type: ignore[arg-type]
         with pytest.raises(TaskLiteError, match="backend must be"):
-            TaskLite(backend=InMemoryStateBackend())  # type: ignore[arg-type]
+            TaskLite("memory")  # type: ignore[arg-type]
+        with pytest.raises(TaskLiteError, match="backend must be"):
+            TaskLite(object())  # type: ignore[arg-type]
+        with pytest.raises(TaskLiteError, match="backend must be"):
+            TaskLite(InMemoryStateBackend())  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            TaskLite(backend=MemoryBackend())  # type: ignore[call-arg]
 
         with make_pipeline(tmp_path) as p:
+            assert p.closed is False
             assert not hasattr(TaskLite, "backend")
             with pytest.raises(AttributeError):
                 getattr(p, "backend")
+        assert p.closed is True
 
     def test_sqlite_init_failure_and_owned_backend_cleanup(self, tmp_path, monkeypatch):
+        import tasklite.backend.memory as memory_mod
+        import tasklite.backend.sqlite_backend as sqlite_mod
         import tasklite.pipeline as pipeline_mod
 
         def boom(_path, **kw):
             raise OSError("disk full")
 
-        monkeypatch.setattr(pipeline_mod, "SQLiteStateBackend", boom)
+        monkeypatch.setattr(sqlite_mod, "SQLiteStateBackend", boom)
         with pytest.raises(OSError, match="disk full"):
-            TaskLite(backend="sqlite", state_path=tmp_path / "test.db")
+            TaskLite(SQLiteBackend(tmp_path / "test.db"))
 
         monkeypatch.undo()
         backend = InMemoryStateBackend()
         closed: list[bool] = []
         monkeypatch.setattr(backend, "close", lambda: closed.append(True))
-        monkeypatch.setattr(pipeline_mod, "InMemoryStateBackend", lambda **_kwargs: backend)
+        monkeypatch.setattr(memory_mod, "InMemoryStateBackend", lambda **_kwargs: backend)
         failure = OSError("runtime wiring failed")
 
         def fail_runtime(**_kwargs):
@@ -210,7 +250,7 @@ class TestConstruction:
 
         monkeypatch.setattr(pipeline_mod, "EngineRuntime", fail_runtime)
         with pytest.raises(OSError) as caught:
-            TaskLite(backend="memory")
+            TaskLite(MemoryBackend())
         assert caught.value is failure
         assert closed == [True]
 
@@ -224,7 +264,9 @@ class TestConstruction:
 
         monkeypatch.setattr(InMemoryStateBackend, "close", tracked_close)
         p = make_pipeline(tmp_path)
+        assert p.closed is False
         p.close()
+        assert p.closed is True
         p.close()
         assert closed == [True]
 
@@ -232,7 +274,7 @@ class TestConstruction:
         import tasklite.pipeline as pipeline_mod
 
         db = tmp_path / "existing.db"
-        with TaskLite(backend="sqlite", state_path=db) as first:
+        with TaskLite(SQLiteBackend(db)) as first:
             first.register_task("work", ok_handler)
             first.enqueue(Job("work", "kept"))
 
@@ -241,7 +283,7 @@ class TestConstruction:
 
         monkeypatch.setattr(pipeline_mod, "EngineRuntime", fail_runtime)
         with pytest.raises(OSError, match="runtime wiring failed"):
-            TaskLite(backend="sqlite", state_path=db)
+            TaskLite(SQLiteBackend(db))
 
         with StateSnapshot.open(db) as snapshot:
             record = snapshot.get_job("work::kept")
@@ -276,10 +318,10 @@ class TestConstruction:
             "deadlock_gap_max_rounds",
         ):
             with pytest.raises(TypeError):
-                TaskLite(backend="memory", **{bad_kwarg: "val"})  # type: ignore[arg-type]
+                TaskLite(MemoryBackend(), **{bad_kwarg: "val"})  # type: ignore[arg-type]
 
     def test_close_and_context_manager_lifecycle(self):
-        with TaskLite(backend="memory") as p:
+        with TaskLite(MemoryBackend()) as p:
             p.register_task("fast", ok_handler)
             p.enqueue(Job("fast", "j1"))
             with StateSnapshot.open(p) as snap:
@@ -311,7 +353,7 @@ class TestConstruction:
 
     def test_state_snapshot_independent_lifecycle_and_parity(self, tmp_path):
         db = tmp_path / "snap_test.db"
-        p = TaskLite(backend="sqlite", state_path=db)
+        p = TaskLite(SQLiteBackend(db))
         p.register_task("t", ok_handler)
         p.enqueue(Job("t", "j1"))
         with StateSnapshot.open(p) as s1, StateSnapshot.open(db) as s2:
@@ -329,13 +371,13 @@ class TestConstruction:
         db = tmp_path / "precious.db"
         db.write_text("precious data")
         with pytest.raises(Exception):
-            TaskLite(backend="sqlite", state_path=db)
+            TaskLite(SQLiteBackend(db))
         assert db.read_text() == "precious data"
 
     def test_mutual_exclusion_between_instances_and_management(self, tmp_path):
         db = tmp_path / "mutex.db"
-        p1 = TaskLite(backend="sqlite", state_path=db)
-        p2 = TaskLite(backend="sqlite", state_path=db)
+        p1 = TaskLite(SQLiteBackend(db))
+        p2 = TaskLite(SQLiteBackend(db))
         p1.register_task("t", ok_handler)
         p2.register_task("t", ok_handler)
         p1.enqueue(Job("t", "j1"))
@@ -679,7 +721,7 @@ class TestEnqueue:
     def test_pending_recovery_across_runs_preserves_accepted_snapshot(self, tmp_path):
         """跨次恢复 pending 不套用新 Task 默认。"""
         db_path = tmp_path / "recover.db"
-        with TaskLite(backend="sqlite", state_path=db_path, max_workers=1) as p1:
+        with TaskLite(SQLiteBackend(db_path), max_workers=1) as p1:
             p1.register_resource(CapacityResource("gpu", max_capacity=2.0))
             p1.register_task(
                 "fetch",
@@ -694,7 +736,7 @@ class TestEnqueue:
 
         observed: list[dict[str, Any]] = []
 
-        with TaskLite(backend="sqlite", state_path=db_path, max_workers=1) as p2:
+        with TaskLite(SQLiteBackend(db_path), max_workers=1) as p2:
             p2.register_resource(CapacityResource("gpu", max_capacity=2.0))
             p2.register_task(
                 "fetch",
@@ -776,9 +818,9 @@ class TestSixStepAndSchedulingContract:
 
     def test_scheduling_constructor_args_rejected_and_default_fifo_front_requeue(self, tmp_path):
         with pytest.raises(TypeError):
-            TaskLite(backend="memory", ordering_policy=NewestFirstPolicy())  # type: ignore[call-arg]
+            TaskLite(MemoryBackend(), ordering_policy=NewestFirstPolicy())  # type: ignore[call-arg]
         with pytest.raises(TypeError):
-            TaskLite(backend="memory", requeue_policy=TailRequeuePolicy())  # type: ignore[call-arg]
+            TaskLite(MemoryBackend(), requeue_policy=TailRequeuePolicy())  # type: ignore[call-arg]
 
         order: list[str] = []
         with make_pipeline(tmp_path) as p:

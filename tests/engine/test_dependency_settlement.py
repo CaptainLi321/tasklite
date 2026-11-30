@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from tasklite import Job, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
 from tasklite.testing import in_process_workers
 
 
@@ -16,11 +16,7 @@ def _pipeline(tmp_path):
     prev = os.getcwd()
     os.chdir(tmp_path)
     try:
-        return TaskLite(
-            backend="sqlite",
-            state_path=tmp_path / "dependency.db",
-            max_workers=2,
-        )
+        return TaskLite(SQLiteBackend(tmp_path / "dependency.db"), max_workers=2)
     finally:
         os.chdir(prev)
 

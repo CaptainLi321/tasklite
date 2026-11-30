@@ -17,7 +17,7 @@ import threading
 import time
 import pytest
 
-from tasklite import FileSpec, Job, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
 from tasklite.backend.base import QUEUE_EXECUTION_ID_KEY
 from tasklite.resource import CapacityResource
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
@@ -66,7 +66,7 @@ def test_startup_invariant_conflict_raises_tasklite_error(tmp_path: Path, outcom
 def assert_startup_conflict_preserves_database(db_path):
     with closing(sqlite3.connect(db_path)) as observer:
         before = list(observer.iterdump())
-        with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+        with TaskLite(SQLiteBackend(db_path)) as pipeline:
             with pytest.raises(TaskLiteError, match="Invariant conflict"):
                 pipeline.run()
         assert list(observer.iterdump()) == before
@@ -175,7 +175,7 @@ def test_recovery_replaces_previous_terminal_without_replaying(tmp_path, old_out
             "CREATE TRIGGER reject_cursor BEFORE INSERT ON cursors "
             "BEGIN SELECT RAISE(ABORT, 'synthetic settlement failure'); END"
         )
-        with TaskLite(backend="sqlite", state_path=db_path, max_workers=1) as pipeline:
+        with TaskLite(SQLiteBackend(db_path), max_workers=1) as pipeline:
             register(pipeline)
             pipeline.enqueue(Job("work", "one", payload={"effect": str(effect)}))
             pipeline.enqueue(Job("child", "dependent", depends_on=[uid]))
@@ -206,7 +206,7 @@ def test_recovery_replaces_previous_terminal_without_replaying(tmp_path, old_out
             "BEGIN SELECT RAISE(ABORT, 'synthetic recovery failure'); END"
         )
         before = list(observer.iterdump())
-        with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+        with TaskLite(SQLiteBackend(db_path)) as pipeline:
             register(pipeline)
             with pytest.raises(sqlite3.IntegrityError, match="synthetic recovery failure") as error:
                 pipeline.run()
@@ -215,7 +215,7 @@ def test_recovery_replaces_previous_terminal_without_replaying(tmp_path, old_out
         observer.execute("DROP TRIGGER reject_failure")
 
     for _ in range(2):
-        with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+        with TaskLite(SQLiteBackend(db_path)) as pipeline:
             register(pipeline)
             pipeline.run()
 
@@ -250,7 +250,7 @@ def test_leftover_running_recovery_and_idempotence(tmp_path: Path):
     )
     assert att_no == 1
 
-    pipeline = TaskLite(backend="sqlite", state_path=db_path)
+    pipeline = TaskLite(SQLiteBackend(db_path))
     # 启动时恢复
     pipeline.run()
 
@@ -268,7 +268,7 @@ def test_leftover_running_recovery_and_idempotence(tmp_path: Path):
         assert list(snap.iter_jobs(status="pending")) == []
 
     # 再次启动，幂等不产生重复 attempts
-    pipeline2 = TaskLite(backend="sqlite", state_path=db_path)
+    pipeline2 = TaskLite(SQLiteBackend(db_path))
     pipeline2.run()
     with StateSnapshot.open(pipeline2) as snap2:
         attempts2 = list(snap2.iter_attempts(job_uid="work::orphan"))
@@ -287,7 +287,7 @@ def child_consumer_handler(job, ctx):
 
 def test_parent_success_atomic_with_spawned_and_cursor(tmp_path: Path):
     """父作业成功与动态派生及游标同事务提交；子作业入队为 pending，游标已落盘。"""
-    pipeline = TaskLite(backend="sqlite", state_path=tmp_path / "spawn_cursor.db")
+    pipeline = TaskLite(SQLiteBackend(tmp_path / "spawn_cursor.db"))
     pipeline.register_task("parent", parent_spawn_and_cursor_handler)
     pipeline.register_task("child", child_consumer_handler)
     pipeline.enqueue(Job("parent", "p1"))
@@ -316,7 +316,7 @@ def bad_parent_handler(job, ctx):
 @pytest.mark.parametrize("bad_kind", ["keys", "tuple"])
 def test_invalid_spawned_job_rejects_parent_and_discards_effects(tmp_path: Path, backend, bad_kind):
     """非法派生子作业导致父作业失败，所有暂存派生任务和游标更新整体丢弃。"""
-    pipeline = TaskLite(backend=backend, state_path=tmp_path / "bad_spawn.db")
+    pipeline = TaskLite(SQLiteBackend(tmp_path / "bad_spawn.db") if backend == "sqlite" else MemoryBackend())
     pipeline.register_task("parent", bad_parent_handler)
     pipeline.register_task("child", child_consumer_handler)
     pipeline.enqueue(Job("parent", "p1", payload={"bad_kind": bad_kind}))
@@ -348,7 +348,7 @@ def test_attempt_no_monotonic_advance_including_zero_budget_retry(tmp_path: Path
     counter_file = tmp_path / "runs.txt"
     counter_file.write_text("0")
 
-    pipeline = TaskLite(backend="sqlite", state_path=tmp_path / "monotonic.db")
+    pipeline = TaskLite(SQLiteBackend(tmp_path / "monotonic.db"))
     pipeline.register_task("worker", file_counter_retry_handler)
     pipeline.enqueue(Job("worker", "m1", payload={"counter_file": str(counter_file)}))
     pipeline.run()
@@ -374,7 +374,7 @@ def test_recovery_settlement_fault_preserves_running(tmp_path, monkeypatch, erro
         started_at="2026-01-01T00:00:00+00:00",
     )
 
-    pipeline = TaskLite(backend="sqlite", state_path=db_path)
+    pipeline = TaskLite(SQLiteBackend(db_path))
     original = error_type("无法写入结算")
 
     def fail_settlement(self, **kwargs):
@@ -415,7 +415,7 @@ def test_uncommitted_execution_is_not_automatically_replayed(tmp_path, monkeypat
     """结算写入故障保留 running，重开只恢复失败，不重复业务副作用。"""
     db_path = tmp_path / "state.db"
     effect = tmp_path / "effect.txt"
-    pipeline = TaskLite(backend="sqlite", state_path=db_path)
+    pipeline = TaskLite(SQLiteBackend(db_path))
     pipeline.register_task("work", unsettled_effect_handler)
     pipeline.register_task("pending", pending_after_effect_handler)
     pipeline.enqueue(Job("work", "one", payload={"effect": str(effect)}))
@@ -442,7 +442,7 @@ def test_uncommitted_execution_is_not_automatically_replayed(tmp_path, monkeypat
     assert effect.read_text() == "effect\n"
     pipeline.close()
 
-    with TaskLite(backend="sqlite", state_path=db_path) as reopened:
+    with TaskLite(SQLiteBackend(db_path)) as reopened:
         reopened.register_task("work", unsettled_effect_handler)
         reopened.register_task("pending", pending_after_effect_handler)
         reopened.run()
@@ -477,7 +477,7 @@ def duplicate_spawn_handler(job, ctx):
 @pytest.mark.parametrize("conflict", [False, True])
 def test_spawn_duplicate_configuration_checked_before_atomic_publication(tmp_path, mode, conflict):
     """同批或忙时重复必须比较有效配置，冲突拒绝父成功及全部暂存效果。"""
-    with TaskLite(backend="sqlite", state_path=tmp_path / "state.db", max_workers=1) as p:
+    with TaskLite(SQLiteBackend(tmp_path / "state.db"), max_workers=1) as p:
         p.register_task("parent", duplicate_spawn_handler)
         p.register_task("child", child_consumer_handler)
         p.enqueue(Job("parent", "one", payload={"mode": mode, "conflict": conflict}))
@@ -509,7 +509,7 @@ def test_spawn_uses_persisted_effective_configuration(tmp_path, template_changed
         name: spec.to_dict()
         for name, spec in original_files.items()
     }
-    with TaskLite(backend="sqlite", state_path=db_path, max_workers=1) as pipeline:
+    with TaskLite(SQLiteBackend(db_path), max_workers=1) as pipeline:
         pipeline.register_task("parent", duplicate_spawn_handler)
         pipeline.register_task("child", child_consumer_handler)
         pipeline.enqueue(Job(
@@ -529,7 +529,7 @@ def test_spawn_uses_persisted_effective_configuration(tmp_path, template_changed
         ))
         pipeline.set_cursor("offset", "original")
 
-    with TaskLite(backend="sqlite", state_path=db_path, max_workers=1) as pipeline:
+    with TaskLite(SQLiteBackend(db_path), max_workers=1) as pipeline:
         pipeline.register_resource(CapacityResource("disk", max_capacity=1))
         pipeline.register_task(
             "child", child_consumer_handler, resources={"disk": 1} if template_changed else {},
@@ -566,7 +566,7 @@ def unknown_spawn_handler(job, ctx):
 
 def test_spawn_unregistered_task_fails_parent_atomically_and_survives_reopen(tmp_path):
     db_path = tmp_path / "state.db"
-    with TaskLite(backend="sqlite", state_path=db_path, max_workers=1) as pipeline:
+    with TaskLite(SQLiteBackend(db_path), max_workers=1) as pipeline:
         pipeline.register_task("parent", unknown_spawn_handler)
         pipeline.register_task("child", child_consumer_handler)
         pipeline.set_cursor("offset", "original")
@@ -583,7 +583,7 @@ def test_spawn_unregistered_task_fails_parent_atomically_and_survives_reopen(tmp
                 assert list(state.iter_attempts(job_uid=uid)) == []
             assert pipeline.get_cursor("offset") == "original"
 
-    with TaskLite(backend="sqlite", state_path=db_path, max_workers=1) as reopened:
+    with TaskLite(SQLiteBackend(db_path), max_workers=1) as reopened:
         reopened.register_task("parent", unknown_spawn_handler)
         reopened.register_task("child", child_consumer_handler)
         reopened.run()
@@ -648,7 +648,7 @@ def test_inflight_duplicate_spawn_uses_real_process_barrier(tmp_path, conflict):
             time.sleep(0.02)
         errors.append("parent did not settle before barrier timeout")
 
-    with TaskLite(backend="sqlite", state_path=db_path, max_workers=2) as pipeline:
+    with TaskLite(SQLiteBackend(db_path), max_workers=2) as pipeline:
         pipeline.register_task("parent", blocked_duplicate_parent_handler)
         pipeline.register_task("child", blocked_duplicate_child_handler)
         child_payload = {
@@ -724,7 +724,7 @@ def late_parent_handler(job, ctx):
 def test_dependency_on_job_published_after_parent_dispatch_is_rejected(tmp_path):
     db_path = tmp_path / "state.db"
     parent_started = tmp_path / "parent-started"
-    with TaskLite(backend="sqlite", state_path=db_path, max_workers=2) as pipeline:
+    with TaskLite(SQLiteBackend(db_path), max_workers=2) as pipeline:
         pipeline.register_task("producer", late_producer_handler)
         pipeline.register_task("parent", late_parent_handler)
         pipeline.register_task("late_child", late_child_handler)

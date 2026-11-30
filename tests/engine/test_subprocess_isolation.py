@@ -23,7 +23,7 @@ import time
 
 import pytest
 
-from tasklite import FileSpec, Job, StateSnapshot, TaskLite, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
 from tasklite.resource import CapacityResource, IntervalResource
 from tasklite.testing import authorizer, cleanup_hook
 from tasklite.utils.jsonutil import dumps, loads
@@ -132,8 +132,8 @@ def pipelines(tmp_path, monkeypatch):
     stack = ExitStack()
 
     def create(backend="sqlite") -> TaskLite:
-        options = {"state_path": tmp_path / "state.db"} if backend == "sqlite" else {}
-        pipeline = TaskLite(backend=backend, **options, max_workers=1)
+        spec = SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()
+        pipeline = TaskLite(spec, max_workers=1)
         (tmp_path / "output").mkdir(exist_ok=True)
         stack.enter_context(authorizer(pipeline, lambda *args: True))
         pipeline.register_resource(CapacityResource("api", max_capacity=1.0))
@@ -158,7 +158,7 @@ class TestRealSubprocessFaultScenarios:
     """真实子进程故障场景：看门狗超时击杀、限速推进与 SystemExit 归因。"""
 
     def test_real_subprocess_timeout_killed_by_watchdog(self, tmp_path):
-        p = TaskLite(backend="sqlite", state_path=tmp_path / "wd.db")
+        p = TaskLite(SQLiteBackend(tmp_path / "wd.db"))
         p.register_task("hung", _hung_handler)
         p.enqueue(Job("hung", "item_watchdog", timeout_seconds=0.2, max_retries_per_run=0))
         p.run(install_signals=False)
@@ -173,7 +173,7 @@ class TestRealSubprocessFaultScenarios:
         p.close()
 
     def test_real_subprocess_interval_resource_paces(self, tmp_path):
-        p = TaskLite(backend="sqlite", state_path=tmp_path / "pace.db")
+        p = TaskLite(SQLiteBackend(tmp_path / "pace.db"))
         p.register_resource(IntervalResource("api", interval_seconds=0.25))
         p.register_task("gated", _plain_gated_handler, resources={"api": 1.0})
         p.register_task("gated_plain", _plain_gated_handler, resources={"api": 1.0})
@@ -189,7 +189,7 @@ class TestRealSubprocessFaultScenarios:
         p.close()
 
     def test_real_subprocess_system_exit_attributed(self, tmp_path):
-        p = TaskLite(backend="sqlite", state_path=tmp_path / "sysexit.db")
+        p = TaskLite(SQLiteBackend(tmp_path / "sysexit.db"))
         p.register_task("sysexit", _system_exit_handler)
         p.enqueue(Job("sysexit", "item_sysexit", max_retries_per_run=0))
         p.run(install_signals=False)
@@ -212,7 +212,7 @@ def test_spawn_and_declarations_ignore_directory_environment(tmp_path, monkeypat
     monkeypatch.chdir(workspace)
     output = workspace / "output"
     output.mkdir()
-    with TaskLite(backend="sqlite", state_path=workspace / "state.db", max_workers=1) as pipeline:
+    with TaskLite(SQLiteBackend(workspace / "state.db"), max_workers=1) as pipeline:
         pipeline.register_task("parent", success_handler)
         pipeline.register_task("child", child_handler)
         channel = pipeline._runtime.channel
@@ -733,14 +733,14 @@ def test_worker_bootstrap_fork_bomb_guard_reports_structured_failure(tmp_path):
     script.write_text(
         f"""
 from pathlib import Path
-from tasklite import Job, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, TaskLite, TaskResult
 
 
 def top_handler(job, ctx):
     return TaskResult.success()
 
 
-pipeline = TaskLite(backend="sqlite", state_path={str(state_path)!r}, max_workers=1)
+pipeline = TaskLite(SQLiteBackend({str(state_path)!r}), max_workers=1)
 pipeline.register_task("work", top_handler)
 enqueued_marker = Path({str(enqueued_marker)!r})
 if not enqueued_marker.exists():

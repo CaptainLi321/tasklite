@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from tasklite import Job, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, MemoryBackend, StateSnapshot, TaskLite, TaskResult
 from tasklite.testing import in_process_workers
 from tasklite.wrappers.http import (
     HttpExecutor,
@@ -689,7 +689,7 @@ class TestHttpTaskLiteIntegration:
 
     def test_http_fetch_success_in_pipeline(self, local_http_server: str) -> None:
         """成功场景：handler 发送 HTTP 请求获取 200，构造 TaskResult.success 返回。"""
-        with TaskLite(backend="memory") as app:
+        with TaskLite(MemoryBackend()) as app:
             app.register_task("http_job", _fetch_success_handler)
             app.enqueue(Job("http_job", "j1", payload={"url": f"{local_http_server}/json"}))
             with in_process_workers(app):
@@ -812,7 +812,7 @@ def _fetch_status_handler(job, ctx):
 
 @pytest.mark.parametrize("code,count", [(404, 1), (429, 2), (500, 2)])
 def test_handler_explicitly_returns_http_result(local_http_server, code, count):
-    with TaskLite(backend="memory") as app:
+    with TaskLite(MemoryBackend()) as app:
         app.register_task("http", _fetch_status_handler, max_retries_per_run=1)
         app.enqueue(Job("http", "a", payload={"url": f"{local_http_server}/{code}"}))
         with in_process_workers(app):

@@ -4,9 +4,9 @@
 （uid = task_type::job_id）；TaskResult 为 handler 唯一合法返回类型；
 Attempt 为 append-only 的执行轨迹。
 
-公开面：根包仅导出 ADR-0011 契约已定的核心 10 个名称：
-TaskLite, Task, Job, JobContext, TaskResult, FileSpec,
-StateSnapshot, TaskLiteError, make_job_uid, parse_job_uid。
+公开面：根包导出核心 12 个名称：
+TaskLite, SQLiteBackend, MemoryBackend, Task, Job, JobContext, TaskResult,
+FileSpec, StateSnapshot, TaskLiteError, make_job_uid, parse_job_uid。
 内置资源从 tasklite.resource 导入（CapacityResource, IntervalResource）；
 运行排除规则从 tasklite.selection 导入（Exclude）。
 不在根包重复导出。``__version__`` 为版本单一事实源（pyproject 动态读取点）。
@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 __version__ = "3.0.0.dev3"
 
 if TYPE_CHECKING:
+    from .backend import MemoryBackend, SQLiteBackend
     from .exceptions import TaskLiteError
     from .models.artifact import FileSpec
     from .models.context import JobContext
@@ -38,6 +39,8 @@ if TYPE_CHECKING:
 # 时连带拉起父进程门面、快照与持久化树。
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "TaskLite": (".pipeline", "TaskLite"),
+    "SQLiteBackend": (".backend", "SQLiteBackend"),
+    "MemoryBackend": (".backend", "MemoryBackend"),
     "Task": (".models.task", "Task"),
     "Job": (".models.job", "Job"),
     "JobContext": (".models.context", "JobContext"),
@@ -51,6 +54,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
 
 __all__ = [
     "TaskLite",
+    "SQLiteBackend",
+    "MemoryBackend",
     "Task",
     "Job",
     "JobContext",

@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from tasklite import Job, StateSnapshot, TaskLite
+from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite
 from tasklite.backend.memory import InMemoryStateBackend
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.selection import Exclude
@@ -147,7 +147,7 @@ def fake_process():
 
 
 def _pipeline(root=None, name: str = "selection", **overrides) -> TaskLite:
-    return TaskLite(backend="memory", **overrides)
+    return TaskLite(MemoryBackend(), **overrides)
 
 
 def _uids(rows) -> list[str]:
@@ -322,7 +322,7 @@ def test_exclude_downstream_purged_dependency_is_failed(fake_process, tmp_path):
     from tasklite.backend.base import GraphEditCommit
 
     db_path = tmp_path / "purged_dep.db"
-    with TaskLite(backend="sqlite", state_path=db_path) as setup:
+    with TaskLite(SQLiteBackend(db_path)) as setup:
         setup.register_task("excluded_t", ok_handler)
         setup.register_task("rank", ok_handler)
         setup.register_task("ghost_task", ok_handler)
@@ -335,7 +335,7 @@ def test_exclude_downstream_purged_dependency_is_failed(fake_process, tmp_path):
         GraphEditCommit(queue_writes={"ghost_task::x": None})
     )
 
-    with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+    with TaskLite(SQLiteBackend(db_path)) as pipeline:
         pipeline.register_task("excluded_t", ok_handler)
         pipeline.register_task("rank", ok_handler)
         pipeline.register_task("ghost_task", ok_handler)
@@ -379,7 +379,7 @@ def test_malformed_excluded_row_finishes_via_existing_failure_semantics(
     SQLiteStateBackend(db_path).enqueue_jobs(
         [{"task_type": "excluded_t"}, Job("rank", "ok").to_dict()]
     )
-    with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+    with TaskLite(SQLiteBackend(db_path)) as pipeline:
         pipeline.register_task("rank", ok_handler)
         outcome: dict = {}
 

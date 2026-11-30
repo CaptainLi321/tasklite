@@ -16,6 +16,7 @@ import pytest
 from tasklite import (
     FileSpec,
     Job,
+    MemoryBackend,
     StateSnapshot,
     TaskLite,
     TaskLiteError,
@@ -60,7 +61,7 @@ def test_from_output_reference_and_resolution(tmp_path, monkeypatch):
     """from_output 保留配置引用且 Attempt 记录解析出规范绝对路径。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("producer", _producer_handler)
     p.register_task("consumer", _consumer_handler)
 
@@ -95,7 +96,7 @@ def test_from_output_unpublished_name_fails_immediately(tmp_path, monkeypatch):
     """from_output 引用生产者未发布产物名称直接失败。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("producer", _producer_handler)
     p.register_task("consumer", _consumer_handler)
 
@@ -122,7 +123,7 @@ def test_from_output_missing_disk_input_fails_immediately(tmp_path, monkeypatch)
     """上游虽已发布但磁盘 input 产物缺失直接失败。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("producer", _producer_handler)
     p.register_task("consumer", _consumer_handler)
 
@@ -172,7 +173,7 @@ def test_duplicate_declaration_idempotent_and_conflict(tmp_path, monkeypatch):
     """同声明重复不重复删除，缺失删除目标视为完成；同名异声明报冲突。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("idem", _idempotent_handler)
     p.enqueue(Job("idem", "j1"))
     with in_process_workers(p):
@@ -200,7 +201,7 @@ def test_input_role_cleanup_policies(tmp_path, monkeypatch):
     in_file = tmp_path / "to_clean.txt"
     in_file.write_text("temporary input", encoding="utf-8")
 
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("clean_task", _clean_input_handler)
     p.enqueue(Job("clean_task", "c1"))
     with in_process_workers(p):
@@ -226,7 +227,7 @@ def test_success_cleanup_failure_blocks_success_spawn_and_cursor(tmp_path, monke
     """成功清理失败不发布成功/派生/游标，配置与实际文件记录分开。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("fail_clean", _fail_cleanup_handler)
     p.register_task("spawned", _noop_handler)
     p.enqueue(Job("fail_clean", "fc1"))
@@ -263,7 +264,7 @@ def test_failure_cleanup_failure_preserves_original_cause(tmp_path, monkeypatch,
     """handler 已失败且失败清理再次失败：保留原始失败原因，附加清理错误。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("failing", _failing_handler)
     p.enqueue(Job("failing", "f1"))
 
@@ -299,7 +300,7 @@ def _deny_sensitive_authorizer(path, target_type):
 def test_authorization_denied_reverts_to_pending_and_excludes_downstream(tmp_path, monkeypatch):
     """拒绝期间其他在途可结算；受阻 worker 结束后才回 pending，同 Run 不重复派发。"""
     monkeypatch.chdir(tmp_path)
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("protected", _auth_denied_handler)
     p.register_task("downstream", _noop_handler)
     p.register_task("independent", _noop_handler)
@@ -334,7 +335,7 @@ def _overlapping_outputs_handler(job, ctx):
 def test_different_output_names_may_share_or_overlap_paths(tmp_path, dynamic):
     """不同文件名允许共用路径或父子路径，结算必须完整发布全部名称。"""
     root = tmp_path / "bundle"
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("work", _overlapping_outputs_handler)
     files = {"report": FileSpec(root / "report", role="output")}
     if not dynamic:
@@ -373,7 +374,7 @@ def test_approved_waiting_declaration_cleanup_error_fails_job(
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     target = tmp_path / "target"
     target.write_text("valuable")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     decisions = iter([None, True] if wait else [True])
     p.register_task("work", _dynamic_delete_handler)
     p.enqueue(Job("work", "one", payload={"path": str(target)}))
@@ -401,7 +402,7 @@ def test_pre_dispatch_cleanup_failure_settles_without_starting_worker(
     target = tmp_path / "target"
     target.write_text("valuable", encoding="utf-8")
     marker = tmp_path / "started"
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("work", _marker_handler)
     p.enqueue(Job(
         "work",
@@ -433,7 +434,7 @@ def test_pre_dispatch_removes_broken_symlink(tmp_path, monkeypatch):
     link = tmp_path / "broken-link"
     link.symlink_to(tmp_path / "missing-target")
     marker = tmp_path / "started"
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("work", _marker_handler)
     p.enqueue(Job(
         "work",
@@ -457,7 +458,7 @@ def test_mark_running_failure_keeps_file_and_worker_unstarted(tmp_path, monkeypa
     target = tmp_path / "target"
     target.write_text("valuable", encoding="utf-8")
     marker = tmp_path / "started"
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("work", _marker_handler)
     p.enqueue(Job(
         "work",
@@ -502,7 +503,7 @@ def test_mark_running_failure_keeps_file_and_worker_unstarted(tmp_path, monkeypa
 def test_worker_start_failure_releases_resources_after_running_commit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     marker = tmp_path / "started"
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     capacity = CapacityResource("slot", max_capacity=1.0)
     p.register_resource(capacity)
     p.register_task("work", _marker_handler, resources={"slot": 1.0})
@@ -536,7 +537,7 @@ def test_retry_cleanup_failure_settles_once_without_retry(tmp_path, monkeypatch,
     """重试清理失败直接终结，单条 Attempt 同时保留重试原因与清理诊断。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("retry", _retry_cleanup_handler)
     p.enqueue(Job("retry", "one", max_retries_per_run=3))
 
@@ -560,7 +561,7 @@ def test_pre_dispatch_authorization_waits_without_holding_resources(tmp_path, mo
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     target = tmp_path / "target"
     target.write_text("valuable")
-    p = TaskLite(backend="memory", max_workers=2)
+    p = TaskLite(MemoryBackend(), max_workers=2)
     p.register_resource(CapacityResource("disk", max_capacity=1))
     resource = get_resource(p, "disk")
     p.register_task("independent", _noop_handler)
@@ -610,7 +611,7 @@ def test_removed_file_declaration_cannot_delete_without_authorization(tmp_path, 
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     target = tmp_path / "valuable"
     target.write_text("valuable")
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     calls = []
     p.register_task("work", _legacy_delete_handler)
     p.enqueue(Job("work", "one", payload={"path": str(target), "method": method}))
@@ -642,7 +643,7 @@ def test_removed_output_message_cannot_authorize_cleanup(tmp_path, monkeypatch):
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     target = tmp_path / "valuable"
     target.write_text("valuable")
-    with TaskLite(backend="memory") as p:
+    with TaskLite(MemoryBackend()) as p:
         p.register_task("work", _legacy_output_message_handler)
         p.enqueue(Job("work", "one", payload={"path": str(target)}))
         with in_process_workers(p), authorizer(p, lambda *args: False):
@@ -687,7 +688,7 @@ def test_output_delete_on_success_allows_worker_rename(tmp_path, monkeypatch, mo
             "result_file": FileSpec(temp_file, role="output", delete_on_success=True),
         }
 
-    with TaskLite(backend="memory") as pipeline:
+    with TaskLite(MemoryBackend()) as pipeline:
         pipeline.register_task("worker_task", _rename_output_handler)
         pipeline.enqueue(Job(
             "worker_task",
@@ -730,7 +731,7 @@ def test_output_without_delete_on_success_missing_fails(tmp_path, monkeypatch, m
             "result_file": FileSpec(temp_file, role="output", delete_on_success=False),
         }
 
-    with TaskLite(backend="memory") as pipeline:
+    with TaskLite(MemoryBackend()) as pipeline:
         pipeline.register_task("worker_task", _rename_output_handler)
         pipeline.enqueue(Job(
             "worker_task",

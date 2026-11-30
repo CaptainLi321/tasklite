@@ -7,6 +7,8 @@ from pathlib import Path
 from tasklite import (
     FileSpec,
     Job,
+    MemoryBackend,
+    SQLiteBackend,
     StateSnapshot,
     TaskLite,
     TaskResult,
@@ -19,11 +21,11 @@ def _make_pipeline(tmp_path, **overrides) -> TaskLite:
     out = tmp_path / "output"
     out.mkdir(parents=True, exist_ok=True)
     backend = overrides.pop("backend", "memory")
-    kwargs = {"state_path": tmp_path / "e2e_state.db"} if backend == "sqlite" else {}
+    spec = SQLiteBackend(tmp_path / "e2e_state.db") if backend == "sqlite" else MemoryBackend()
     prev = os.getcwd()
     os.chdir(tmp_path)
     try:
-        return TaskLite(backend=backend, **kwargs, **overrides)
+        return TaskLite(spec, **overrides)
     finally:
         os.chdir(prev)
 

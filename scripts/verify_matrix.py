@@ -10,7 +10,7 @@ if str(REPO_ROOT) not in sys.path:
 # 1. 基础模块与类型求值验证
 import tasklite
 from tasklite import (
-    TaskLite, Task, Job, JobContext, FileSpec, TaskResult, StateSnapshot, TaskLiteError,
+    TaskLite, SQLiteBackend, MemoryBackend, Task, Job, JobContext, FileSpec, TaskResult, StateSnapshot, TaskLiteError,
 )
 from tasklite.resource import CapacityResource, IntervalResource
 from tasklite.utils.encoding import (
@@ -45,7 +45,7 @@ def main():
 
     # 2. 端到端管线运行验证（多进程、依赖拓扑、瞬态重试、资源管理、持久化）
     with tempfile.TemporaryDirectory() as tmpdir:
-        pipeline = TaskLite(backend="sqlite", state_path=Path(tmpdir) / "matrix.db", max_workers=2)
+        pipeline = TaskLite(SQLiteBackend(Path(tmpdir) / "matrix.db"), max_workers=2)
         pipeline.register_resource(CapacityResource("gpu", max_capacity=2.0))
         pipeline.register_resource(IntervalResource("api", interval_seconds=0.05))
 

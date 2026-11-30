@@ -18,6 +18,7 @@ from pathlib import Path
 from tasklite import (
     Job,
     JobContext,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -68,7 +69,7 @@ def run_demo() -> int:
             max_retries_per_run=1,
         )
 
-        with TaskLite(backend="sqlite", state_path=state_file, max_workers=3) as pipeline:
+        with TaskLite(SQLiteBackend(state_file), max_workers=3) as pipeline:
             # 周期节流（0.05s/次）与最大并发槽位（2 个）同时生效
             pipeline.register_resource(IntervalResource("api_rate", interval_seconds=0.05))
             pipeline.register_resource(CapacityResource("api_slots", max_capacity=2))

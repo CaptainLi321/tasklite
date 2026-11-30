@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from tasklite import TaskLite, TaskLiteError
+from tasklite import SQLiteBackend, TaskLite, TaskLiteError
 from tasklite.backend.memory import InMemoryStateBackend
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.engine.authorization import AuthorizationCoordinator
@@ -51,7 +51,7 @@ def test_startup_recovers_under_exclusive_lock_and_preserves_pending_order(tmp_p
         seen.append(ctx.job.job_id)
         return False
 
-    with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+    with TaskLite(SQLiteBackend(db_path)) as pipeline:
         pipeline.register_trigger("inspect", inspect_pending)
         pipeline.register_task("work", unexpected_worker, trigger="inspect")
         lock = try_acquire_lock(db_path)

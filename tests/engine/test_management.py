@@ -9,7 +9,7 @@ import sqlite3
 import pytest
 
 import tasklite.backend.sqlite_backend as sqlite_backend_module
-from tasklite import Job, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
 from tasklite.testing import running
 from tasklite.utils.lockfile import release_lock, try_acquire_lock
 
@@ -19,8 +19,7 @@ def _dummy_handler(job, ctx):
 
 
 def _make_app(backend: str, tmp_path: Path) -> TaskLite:
-    state_path = tmp_path / "state.db" if backend == "sqlite" else None
-    app = TaskLite(backend=backend, state_path=state_path)
+    app = TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend())
     app.register_task("work", _dummy_handler)
     return app
 
@@ -46,7 +45,7 @@ def _blocked_management_worker(
     ready: object,
     result_path: str,
 ) -> None:
-    app = TaskLite(backend="sqlite", state_path=state_path)
+    app = TaskLite(SQLiteBackend(state_path))
     try:
         app.register_task("work", _dummy_handler)
         ready.set()
@@ -220,8 +219,8 @@ class TestEditRemoveAndSequence:
             app.enqueue(Job("work", "item"))
             app.run()
             app.enqueue(Job("work", "other"))
-            assert app._state_path is not None
-            with sqlite3.connect(app._state_path) as conn:
+            state_path = tmp_path / "state.db"
+            with sqlite3.connect(state_path) as conn:
                 conn.execute(
                     "CREATE TRIGGER reject_success_delete "
                     "BEFORE DELETE ON successes "
@@ -320,15 +319,15 @@ class TestCrossProcessManagementMutex:
         process = None
         try:
             app.enqueue(Job("work", "a"))
-            assert app._state_path is not None
-            fd = try_acquire_lock(app._state_path, timeout=0)
+            state_path = tmp_path / "state.db"
+            fd = try_acquire_lock(state_path, timeout=0)
             assert fd is not None
 
             context = mp.get_context("spawn")
             ready = context.Event()
             process = context.Process(
                 target=_blocked_management_worker,
-                args=(str(app._state_path), ready, str(result_path)),
+                args=(str(state_path), ready, str(result_path)),
             )
             process.start()
             assert ready.wait(timeout=10)

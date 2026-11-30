@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from tasklite import FileSpec, Job, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
 from tasklite.backend.base import GraphEditCommit
 from tasklite.edit import EditTransaction
 from tasklite.testing import in_process_workers, running, seed_running_job
@@ -46,10 +46,7 @@ def _consumer_handler(job: Job, ctx: Any) -> TaskResult:
 
 
 def _make_pipeline(backend: str, tmp_path: Path, name: str = "state.db") -> TaskLite:
-    return TaskLite(
-        backend=backend,  # type: ignore[arg-type]
-        state_path=(tmp_path / name) if backend == "sqlite" else None,
-    )
+    return TaskLite(SQLiteBackend(tmp_path / name) if backend == "sqlite" else MemoryBackend())
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -405,7 +402,7 @@ class TestZeroRegistryDependency:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "ops.db"
-        with TaskLite(backend="sqlite", state_path=db_path) as p:
+        with TaskLite(SQLiteBackend(db_path)) as p:
             p.register_task("custom_a", _ok_handler)
             p.register_task("custom_b", _ok_handler)
             p.enqueue(Job("custom_a", "1", payload={"k": "v"}))
@@ -414,7 +411,7 @@ class TestZeroRegistryDependency:
                 p.run(install_signals=False)
 
         # 全新空 TaskLite（不注册任何 task）直接运维
-        with TaskLite(backend="sqlite", state_path=db_path) as ops:
+        with TaskLite(SQLiteBackend(db_path)) as ops:
             with ops.edit(dry_run=False, note="cli requeue") as tx:
                 assert "custom_a::1" in tx
                 assert "custom_b::2" in tx
@@ -579,7 +576,7 @@ class TestValidationFourHardErrors:
         link_file = tmp_path / "link.txt"
         link_file.symlink_to(real_file)
 
-        with TaskLite(backend="sqlite", state_path=state_path) as p:
+        with TaskLite(SQLiteBackend(state_path)) as p:
             p.register_task("t", _ok_handler)
 
             # 受保护 state_path、根路径、符号链接均被 PathPolicy(mode="strict") 拦截
@@ -609,7 +606,7 @@ class TestValidationFourHardErrors:
     def test_deep_chain_cycle_detection_is_iterative_no_recursion_error(
         self, tmp_path: Path
     ) -> None:
-        with TaskLite(backend="memory") as p:
+        with TaskLite(MemoryBackend()) as p:
             p.register_task("t", _ok_handler)
             depth = 1200
             with p.edit(dry_run=False) as tx:
@@ -768,7 +765,7 @@ class TestLegacyRunningRecoveryInEdit:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "corrupt.db"
-        with TaskLite(backend="sqlite", state_path=db_path) as p:
+        with TaskLite(SQLiteBackend(db_path)) as p:
             p.register_task("t", _ok_handler)
             p.enqueue(Job("t", "bad"))
             seed_running_job(p, "t::bad", execution_id="r1.1", run_id="r1", started_at="2026-01-01T00:00:00Z")
@@ -793,7 +790,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "iso.db"
-        p = TaskLite(backend="sqlite", state_path=db_path)
+        p = TaskLite(SQLiteBackend(db_path))
         p.register_task("t", _ok_handler)
         p.enqueue(Job("t", "a", payload={"unchanged": "X" * 500, "ver": 1}))
         p.enqueue(Job("t", "b"))
@@ -896,7 +893,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
 
     def test_exclusive_lock_mutex_and_guards(self, tmp_path: Path) -> None:
         # Memory 单写者互斥（嵌套 edit 立即拒绝）
-        with TaskLite(backend="memory") as mem:
+        with TaskLite(MemoryBackend()) as mem:
             mem.register_task("t", _ok_handler)
             with mem.edit(dry_run=True):
                 with pytest.raises(TaskLiteError, match="concurrent"):
@@ -918,7 +915,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
 
         # SQLite 跨实例文件锁互斥
         db_path = tmp_path / "lock.db"
-        with TaskLite(backend="sqlite", state_path=db_path) as p1:
+        with TaskLite(SQLiteBackend(db_path)) as p1:
             fd = try_acquire_lock(db_path, timeout=0)
             assert fd is not None
             try:
@@ -932,7 +929,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
 
         # 基准库存在 successes ∩ failed 重叠时立即释放锁并抛 TaskLiteError
         overlap_db = tmp_path / "overlap.db"
-        with TaskLite(backend="sqlite", state_path=overlap_db) as p2:
+        with TaskLite(SQLiteBackend(overlap_db)) as p2:
             p2.register_task("t", _ok_handler)
             with p2.edit(dry_run=False) as tx:
                 tx.add(Job("t", "dup"), status="succeeded")

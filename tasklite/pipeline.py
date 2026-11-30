@@ -11,9 +11,8 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+from .backend import MemoryBackend, SQLiteBackend
 from .backend.base import AbstractStateBackend
-from .backend.memory import InMemoryStateBackend
-from .backend.sqlite_backend import SQLiteStateBackend
 from .edit import EditTransaction
 from .engine.admission import TriggerRegistry
 from .models.trigger import BUILTIN_TRIGGER_FUNCTIONS, TriggerContext
@@ -35,9 +34,6 @@ from .utils.artifact import PathPolicy
 
 logger = logging.getLogger("tasklite")
 
-_BACKEND_SQLITE = "sqlite"
-_BACKEND_MEMORY = "memory"
-
 # 内部 worker 资源：每个 job 默认占用 1 个 worker 槽位。经
 # CapacityResource 实现，复用资源调度逻辑控制并发度；常量本体在
 # models/job.py（全仓库唯一定义点）。
@@ -50,33 +46,22 @@ class TaskLite:
     """管线编排门面（Task/Job/Attempt 三层模型，标准调用契约）。
 
     Args:
-        backend: "sqlite"（ACID 保证）或 "memory"（内存状态）。
-        state_path: SQLite 数据库文件路径（backend="sqlite" 时必填，memory 默认 None）。
+        backend: 后端配置值对象（``SQLiteBackend(path)`` 或 ``MemoryBackend()``）。
         max_workers: 最大并发子进程数（默认 4）。
     """
 
     def __init__(
         self,
+        backend: SQLiteBackend | MemoryBackend,
+        /,
         *,
-        backend: Literal["sqlite", "memory"],
-        state_path: str | Path | None = None,
         max_workers: int = _DEFAULT_MAX_WORKERS,
     ) -> None:
-        if backend not in (_BACKEND_SQLITE, _BACKEND_MEMORY):
-            if isinstance(backend, str):
-                raise TaskLiteError(
-                    f"Unknown backend: {backend!r}. Supported backends are 'sqlite' and 'memory'."
-                )
+        if type(backend) not in (SQLiteBackend, MemoryBackend):
             raise TaskLiteError(
-                f"backend must be 'sqlite' or 'memory', got {type(backend).__name__}"
+                "backend must be a SQLiteBackend or MemoryBackend instance, "
+                f"got {type(backend).__name__} ({backend!r})"
             )
-
-        if backend == _BACKEND_SQLITE:
-            if state_path is None or (isinstance(state_path, str) and not state_path.strip()):
-                raise TaskLiteError("state_path is required when backend is 'sqlite'")
-            self._state_path: Path | None = Path(state_path).resolve()
-        else:
-            self._state_path = None
 
         if (
             not isinstance(max_workers, int)
@@ -90,15 +75,16 @@ class TaskLite:
         self._closed: bool = False
         self._editing: bool = False
         self._base_dir: Path = Path(os.path.abspath(os.getcwd()))
-        self._backend_type: str = backend
+        self._backend_spec: SQLiteBackend | MemoryBackend = backend
+        self._backend_type: str = type(backend).__name__
         self._backend_handle: AbstractStateBackend | None = None
         self._path_policy: PathPolicy = PathPolicy(
             base_dir=self._base_dir,
-            state_path=self._state_path,
+            protected_roots=backend._protected_paths(self._base_dir),
         )
 
         try:
-            self._backend_handle = self._build_backend(backend)
+            self._backend_handle = backend._open(self._base_dir)
             self._tasks = TaskRegistry()
             self._triggers = TriggerRegistry(functions=BUILTIN_TRIGGER_FUNCTIONS)
             self._resources = self._build_resources(self._tasks, max_workers)
@@ -166,13 +152,6 @@ class TaskLite:
 
     # ── 构造期装配分区 ────────────────────────────────────────────
 
-    def _build_backend(self, backend: str) -> AbstractStateBackend:
-        """持久化后端装配。"""
-        if backend == _BACKEND_SQLITE:
-            assert self._state_path is not None
-            return SQLiteStateBackend(self._state_path)
-        return InMemoryStateBackend()
-
     @staticmethod
     def _build_resources(tasks: TaskRegistry, max_workers: int) -> ResourceManager:
         """资源管理器装配：注入 Task 默认资源读口与 worker 容量资源。"""
@@ -200,12 +179,17 @@ class TaskLite:
     # ── 运行期只读接缝 ─────────────────────────────────────────────
 
     @property
+    def closed(self) -> bool:
+        """当前管线实例是否已关闭。"""
+        return self._closed
+
+    @property
     def is_running(self) -> bool:
         """当前管线是否正在执行中。"""
         return self._runtime.is_running
 
     def _open_snapshot_source(self) -> tuple[Literal["sqlite", "memory"], Path | dict[str, Any]]:
-        """受控包内快照源接缝：在门面内完成关闭校验与 SQLite 路径 / 内存一致快照分发。"""
+        """受控包内快照源接缝：在门面内完成关闭校验与后端快照源分发。"""
         if self._closed:
             raise TaskLiteError(
                 "Cannot open StateSnapshot from a closed TaskLite instance."
@@ -213,9 +197,7 @@ class TaskLite:
         backend = self._backend_handle
         if backend is None:
             raise TaskLiteError("TaskLite backend is unavailable")
-        if self._state_path is not None:
-            return ("sqlite", self._state_path)
-        return ("memory", backend.load_consistent_snapshot())
+        return self._backend_spec._snapshot_source(backend, self._base_dir)
 
     def _set_editing(self, active: bool) -> None:
         """受控事务态切换回调，仅由 EditTransaction.__enter__ / __exit__ 成对维护。"""

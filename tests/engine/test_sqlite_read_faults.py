@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from tasklite import Job, StateSnapshot, TaskLite, TaskResult
-from tasklite.backend import SQLiteStateBackend
+from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite.backend.sqlite_backend import SQLiteStateBackend
 
 
 def _observe_sqlite(monkeypatch, denied=None):
@@ -73,7 +73,7 @@ def test_constructor_sqlite_fault_is_original_and_preserves_database(tmp_path, m
     }[stage]
     errors, calls = _observe_sqlite(monkeypatch, denied)
     with pytest.raises(sqlite3.DatabaseError) as caught:
-        TaskLite(backend='sqlite', state_path=path)
+        TaskLite(SQLiteBackend(path))
     _assert_original(caught, errors)
     if before is not None:
         assert path.read_bytes() == before
@@ -100,7 +100,7 @@ def test_constructor_parent_file_preserves_original_filesystem_error(tmp_path, m
 
     monkeypatch.setattr(Path, 'mkdir', observed_mkdir)
     with pytest.raises(FileExistsError) as caught:
-        TaskLite(backend='sqlite', state_path=blocker / 'state.db')
+        TaskLite(SQLiteBackend(blocker / 'state.db'))
     _assert_original(caught, errors)
     assert blocker.read_bytes() == b'precious'
 
@@ -111,7 +111,7 @@ def test_constructor_parent_file_preserves_original_filesystem_error(tmp_path, m
     ('trusted_baseline', 'attempts'),
 ])
 def test_public_read_fault_is_original_without_task_failure(tmp_path, monkeypatch, entry, table):
-    with TaskLite(backend='sqlite', state_path=tmp_path / 'state.db') as pipeline:
+    with TaskLite(SQLiteBackend(tmp_path / 'state.db')) as pipeline:
         pipeline.register_task('work', _success)
         job = Job('work', 'one', trigger='always')
         if entry == 'trusted_baseline':
@@ -191,7 +191,7 @@ def test_filesystem_fault_preserves_existing_exception_chain(tmp_path, monkeypat
         elif stage == 'stat':
             backend._preflight_schema()
         else:
-            TaskLite(backend='sqlite', state_path=path)
+            TaskLite(SQLiteBackend(path))
     _assert_original(caught, errors)
     assert caught.value.__cause__ is cause
 

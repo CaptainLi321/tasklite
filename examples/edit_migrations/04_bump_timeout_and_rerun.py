@@ -28,6 +28,7 @@ from pathlib import Path
 from tasklite import (
     FileSpec,
     Job,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -91,7 +92,7 @@ def migrate_bump_timeout_and_rerun(
     new_timeout_seconds: float,
     apply: bool,
 ) -> int:
-    pipeline = TaskLite(backend="sqlite", state_path=state_path)
+    pipeline = TaskLite(SQLiteBackend(state_path))
     register_all_tasks(pipeline)
     try:
         with pipeline.edit(
@@ -143,7 +144,7 @@ def _run_self_demo() -> int:
         state_path = Path(tmp) / "state.db"
 
         # 步骤 A：首次运行——上游失败，5 个下游自动级联失败
-        p = TaskLite(backend="sqlite", state_path=state_path, max_workers=1)
+        p = TaskLite(SQLiteBackend(state_path), max_workers=1)
         register_all_tasks(p)
         try:
             up = Job(
@@ -178,7 +179,7 @@ def _run_self_demo() -> int:
 
         # 步骤 C：直接 run()，整棵 6 节点子树全部跑通，且保留前一次失败 Attempt 审计记录
         print("\n--- [步骤 3] 重新 run() 验证整棵子树跑通 ---")
-        p = TaskLite(backend="sqlite", state_path=state_path, max_workers=1)
+        p = TaskLite(SQLiteBackend(state_path), max_workers=1)
         register_all_tasks(p)
         try:
             p.run(install_signals=False)

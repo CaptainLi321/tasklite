@@ -7,8 +7,9 @@ import sqlite3
 
 import pytest
 
-from tasklite import Job, TaskLite
-from tasklite.backend import InMemoryStateBackend, SQLiteStateBackend
+from tasklite import Job, SQLiteBackend, TaskLite
+from tasklite.backend.memory import InMemoryStateBackend
+from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.engine.store import StateStore
 from tasklite.models.state import PipelineState
 
@@ -182,7 +183,7 @@ def test_predispatch_database_fault_propagates_without_attempt(tmp_path, monkeyp
     from tasklite.backend.base import GraphEditCommit
 
     path = tmp_path / "state.db"
-    with TaskLite(backend="sqlite", state_path=path) as pipeline:
+    with TaskLite(SQLiteBackend(path)) as pipeline:
         pipeline.register_task("work", _unexpected_handler)
         upstream = Job("work", "upstream")
         with pipeline.edit(dry_run=False) as tx:
@@ -226,7 +227,7 @@ def _transaction_result_handler(job, ctx):
 @pytest.mark.parametrize("outcome", ["success", "failure", "retry"])
 def test_run_settlement_fault_preserves_original_identity_and_recovers(tmp_path, monkeypatch, outcome):
     db_path = tmp_path / "state.db"
-    with TaskLite(backend="sqlite", state_path=db_path, max_workers=1) as pipeline:
+    with TaskLite(SQLiteBackend(db_path), max_workers=1) as pipeline:
         pipeline.register_task("work", _transaction_result_handler)
         pipeline.register_task("child", _unexpected_handler)
         job = Job("work", "one", payload={"outcome": outcome})
@@ -337,7 +338,7 @@ def test_memory_bulk_second_copy_fault_preserves_all_state():
 @pytest.mark.parametrize("operation", ["deadlock", "skip"])
 def test_run_candidate_fault_preserves_pending_without_attempt(tmp_path, monkeypatch, operation):
     db_path = tmp_path / "state.db"
-    with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+    with TaskLite(SQLiteBackend(db_path)) as pipeline:
         pipeline.register_task("work", _unexpected_handler)
         if operation == "deadlock":
             # 已持久化依赖环从加载入口交由死锁仲裁处理。

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from tasklite import FileSpec, Job, StateSnapshot, TaskLite, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
 from tasklite.testing import authorizer, in_process_workers
 
 
@@ -28,8 +28,8 @@ def illegal_state_output(job, ctx):
 def _pipeline(tmp_path, *, backend="sqlite"):
     out = tmp_path / "output"
     out.mkdir(parents=True, exist_ok=True)
-    kwargs = {"state_path": tmp_path / "artifacts.db"} if backend == "sqlite" else {}
-    pipeline = TaskLite(backend=backend, **kwargs)
+    spec = SQLiteBackend(tmp_path / "artifacts.db") if backend == "sqlite" else MemoryBackend()
+    pipeline = TaskLite(spec)
     try:
         with authorizer(pipeline, lambda *args: True):
             yield pipeline
@@ -127,9 +127,10 @@ def test_history_can_be_read_and_missing_disk_does_not_rerun_producer(tmp_path):
 
 
 def test_dispatch_protects_complete_state_directory(tmp_path):
+    state_path = tmp_path / "artifacts.db"
     with _pipeline(tmp_path) as pipeline:
         pipeline.register_task("unsafe", illegal_state_output)
-        pipeline.enqueue(Job("unsafe", "one", payload={"path": str(pipeline._state_path)}))
+        pipeline.enqueue(Job("unsafe", "one", payload={"path": str(state_path)}))
         # 动态声明受保护路径会被强制终止，使用真实子进程
         pipeline.run(install_signals=False)
         with StateSnapshot.open(pipeline) as snap:
@@ -140,4 +141,4 @@ def test_dispatch_protects_complete_state_directory(tmp_path):
             assert list(snap.iter_jobs(status="pending")) == []
             attempt, = snap.iter_attempts(job_uid="unsafe::one")
             assert attempt["outcome"] == "failure"
-        assert pipeline._state_path.exists()
+        assert state_path.exists()

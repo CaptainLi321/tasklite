@@ -16,6 +16,8 @@ import time
 from tasklite import (
     FileSpec,
     Job,
+    MemoryBackend,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -77,7 +79,7 @@ def test_stop_and_retry_lifecycle(tmp_path):
     db_path = tmp_path / "stop_retry.db"
     ready = tmp_path / "slow.ready"
     release = tmp_path / "slow.release"
-    app = TaskLite(backend="sqlite", state_path=db_path)
+    app = TaskLite(SQLiteBackend(db_path))
     app.register_task(Task("slow", _barrier_slow_handler))
     app.register_task(Task("flaky", _retry_then_succeed_handler, max_retries_per_run=3))
 
@@ -121,7 +123,7 @@ def test_authorization_waiting_and_failure_cascade(tmp_path, monkeypatch):
     """授权等待安全可中断，失败父任务级联阻断所有下游依赖。"""
     monkeypatch.chdir(tmp_path)
     db_path = tmp_path / "auth_cascade.db"
-    app = TaskLite(backend="sqlite", state_path=db_path, max_workers=2)
+    app = TaskLite(SQLiteBackend(db_path), max_workers=2)
 
     def _authorizer(path, target_type):
         if "auth_needed.txt" in str(path):
@@ -169,7 +171,7 @@ def test_authorization_waiting_and_failure_cascade(tmp_path, monkeypatch):
 def test_remove_archive_preserves_attempts_and_monotonic_sequence(tmp_path):
     """移除终态档案不删除 append-only attempts、不重置计数器，二次执行延续单调递增编号。"""
     db_path = tmp_path / "seq.db"
-    app = TaskLite(backend="sqlite", state_path=db_path)
+    app = TaskLite(SQLiteBackend(db_path))
     app.register_task(Task("work", _succeed_handler))
 
     app.enqueue(Job("work", "item1", payload={"n": 1}))
@@ -203,7 +205,7 @@ def test_remove_archive_preserves_attempts_and_monotonic_sequence(tmp_path):
 
 def test_spawn_atomicity_and_bad_child_isolation():
     """成功派生原子入队，失败或异常派生零部分发布。"""
-    app = TaskLite(backend="memory")
+    app = TaskLite(MemoryBackend())
     app.register_task(Task("parent_ok", _atomic_spawn_handler))
     app.register_task(Task("parent_bad", _bad_spawn_handler))
     app.register_task(Task("leaf", _succeed_handler))
@@ -230,7 +232,7 @@ def test_spawn_atomicity_and_bad_child_isolation():
 def test_concurrent_snapshot_observation(tmp_path):
     """写事务提交不干扰已打开只读快照的一致性视图。"""
     db_path = tmp_path / "snap_iso.db"
-    app = TaskLite(backend="sqlite", state_path=db_path)
+    app = TaskLite(SQLiteBackend(db_path))
     app.register_task(Task("work", _succeed_handler))
     app.enqueue(Job("work", "j1", payload={"step": 1}))
 

@@ -143,6 +143,8 @@ class TestMainSurfaceExports:
     _CORE_SYMBOLS = frozenset(
         {
             "TaskLite",
+            "SQLiteBackend",
+            "MemoryBackend",
             "Task",
             "Job",
             "JobContext",
@@ -172,6 +174,8 @@ class TestMainSurfaceExports:
             FileSpec,
             Job,
             JobContext,
+            MemoryBackend,
+            SQLiteBackend,
             StateSnapshot,
             Task,
             TaskLite,
@@ -182,6 +186,8 @@ class TestMainSurfaceExports:
         )
 
         assert isinstance(TaskLite, type)
+        assert isinstance(SQLiteBackend, type)
+        assert isinstance(MemoryBackend, type)
         assert isinstance(Task, type)
         assert isinstance(Job, type)
         assert isinstance(JobContext, type)
@@ -193,8 +199,15 @@ class TestMainSurfaceExports:
         assert callable(parse_job_uid)
 
     def test_submodules_exports(self):
-        from tasklite import resource, selection
+        from tasklite import backend, resource, selection
 
+        assert backend.__all__ == ["MemoryBackend", "SQLiteBackend"]
+        assert not hasattr(backend, "Backend")
+        assert not hasattr(backend, "StateBackend")
+        assert not hasattr(backend, "AbstractStateBackend")
+        assert not hasattr(backend, "SQLiteStateBackend")
+        assert not hasattr(backend, "InMemoryStateBackend")
+        assert "sqlite3" not in _imported_module_names(PACKAGE_ROOT / "backend" / "__init__.py")
         assert resource.__all__ == ["CapacityResource", "IntervalResource"]
         assert selection.__all__ == ["Exclude"]
         assert hasattr(resource, "CapacityResource")
@@ -277,9 +290,9 @@ class TestMainSurfaceExports:
         assert not hasattr(tasklite_pkg, "EditTransaction")
 
     def test_tasklite_internal_attributes_not_exposed(self):
-        from tasklite import TaskLite
+        from tasklite import MemoryBackend, TaskLite
 
-        tl = TaskLite(backend="memory")
+        tl = TaskLite(MemoryBackend())
         try:
             for attr in (
                 "backend_type",
@@ -313,14 +326,11 @@ class TestMainSurfaceExports:
         init_params = inspect.signature(TaskLite).parameters
         assert list(init_params) == [
             "backend",
-            "state_path",
             "max_workers",
         ]
-        assert all(
-            param.kind is inspect.Parameter.KEYWORD_ONLY
-            for param in init_params.values()
-        )
+        assert init_params["backend"].kind is inspect.Parameter.POSITIONAL_ONLY
         assert init_params["backend"].default is inspect.Parameter.empty
+        assert init_params["max_workers"].kind is inspect.Parameter.KEYWORD_ONLY
 
         edit_params = inspect.signature(TaskLite.edit).parameters
         assert list(edit_params) == ["self", "dry_run", "note"]

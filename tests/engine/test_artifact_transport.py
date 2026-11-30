@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tasklite import Job, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, MemoryBackend, StateSnapshot, TaskLite, TaskResult
 from tasklite.testing import in_process_workers
 
 
@@ -21,7 +21,7 @@ def _artifact_error_result_handler(job, ctx):
 
 def test_handler_io_fault_settles_as_normal_task_failure():
     """handler 自身抛出 OSError 按任务失败结算，不触发环境故障中止。"""
-    with TaskLite(backend="memory") as pipeline:
+    with TaskLite(MemoryBackend()) as pipeline:
         pipeline.register_task("transport", _handler_io_fault)
         job = Job("transport", "one", max_retries_per_run=3)
         pipeline.enqueue(job)
@@ -41,7 +41,7 @@ def test_handler_io_fault_settles_as_normal_task_failure():
 
 def test_artifact_error_preserves_running_queue_and_raises_base_exception():
     """worker 回传 artifact_error 时框架以 BaseException 中止并保留 running 队列快照。"""
-    with TaskLite(backend="memory") as pipeline:
+    with TaskLite(MemoryBackend()) as pipeline:
         pipeline.register_task("transport", _artifact_error_result_handler)
         job = Job("transport", "one", payload={"k": "v"}, max_retries_per_run=3)
         pipeline.enqueue(job)

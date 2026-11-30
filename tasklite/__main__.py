@@ -16,6 +16,7 @@ import sqlite3
 import sys
 from typing import Literal, TextIO, cast
 
+from .backend import SQLiteBackend
 from .backend.sqlite_backend import verify_existing_sqlite_database
 from .exceptions import TaskLiteError
 from .pipeline import TaskLite
@@ -157,7 +158,7 @@ def _cmd_set_status(args: argparse.Namespace) -> int:
     target_status: Literal["pending", "failed"] = (
         "pending" if args.status == "pending" else "failed"
     )
-    with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+    with TaskLite(SQLiteBackend(db_path)) as pipeline:
         with pipeline.edit(dry_run=not args.apply, note=args.note) as tx:
             tx.set_status(args.uid, target_status, recursive=bool(args.recursive))
             _safe_print(tx.diff(), file=sys.stdout)
@@ -172,7 +173,7 @@ def _cmd_set_status(args: argparse.Namespace) -> int:
 def _cmd_remove(args: argparse.Namespace) -> int:
     db_path = _validate_existing_state_path(args.state_path)
     entries = _parse_entries(args.entries)
-    with TaskLite(backend="sqlite", state_path=db_path) as pipeline:
+    with TaskLite(SQLiteBackend(db_path)) as pipeline:
         with pipeline.edit(dry_run=not args.apply, note=args.note) as tx:
             tx.remove(args.uid, entries=entries, recursive=bool(args.recursive))
             _safe_print(tx.diff(), file=sys.stdout)

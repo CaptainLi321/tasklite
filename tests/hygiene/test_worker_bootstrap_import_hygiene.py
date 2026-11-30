@@ -67,4 +67,4 @@ def test_root_package_lazy_exports_defer_heavy_facades_until_accessed() -> None:
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["before"] == [], f"仅 import tasklite 不应迫切加载重型模块: {payload['before']}"
-    assert payload["all_len"] == 10
+    assert payload["all_len"] == 12

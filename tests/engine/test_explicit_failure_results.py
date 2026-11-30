@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from tasklite import Job, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, MemoryBackend, StateSnapshot, TaskLite, TaskResult
 from tasklite.testing import in_process_workers
 from tasklite.wrappers.http import HttpResponse
 
@@ -43,7 +43,7 @@ def outcome_handler(job, ctx):
     ["ValueError", "ConnectionError", "TimeoutError", "SystemExit", "exit", "timeout", "failure", "retry", "http"],
 )
 def test_only_explicit_result_requests_another_attempt(mode):
-    with TaskLite(backend="memory") as app:
+    with TaskLite(MemoryBackend()) as app:
         app.register_task("t", outcome_handler, max_retries_per_run=1)
         job = Job("t", "a", payload={"mode": mode}, timeout_seconds=0.1 if mode == "timeout" else None)
         app.enqueue(job)

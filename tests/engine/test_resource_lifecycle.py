@@ -16,6 +16,7 @@ from pathlib import Path
 
 from tasklite import (
     Job,
+    MemoryBackend,
     StateSnapshot,
     TaskLite,
     TaskResult,
@@ -53,10 +54,7 @@ def test_capacity_two_concurrency_and_third_starts_on_release(tmp_path):
     sync_dir = tmp_path / "sync"
     sync_dir.mkdir()
 
-    p = TaskLite(
-        backend="memory",
-        max_workers=4,
-    )
+    p = TaskLite(MemoryBackend(), max_workers=4)
     p.register_resource(CapacityResource("slots", max_capacity=2.0))
     cap = get_resource(p, "slots")
 
@@ -122,10 +120,7 @@ def test_check_to_wait_race_does_not_lose_notification():
 
 def test_extra_notification_wakes_earlier_than_timer(tmp_path):
     """额外通知可早于原计时唤醒。"""
-    p = TaskLite(
-        backend="memory",
-        max_workers=2,
-    )
+    p = TaskLite(MemoryBackend(), max_workers=2)
     p.register_resource(IntervalResource("gate", interval_seconds=100.0))
     res = get_resource(p, "gate")
     p.register_task("fast", _fast_handler, resources={"gate": 1.0})
@@ -175,10 +170,7 @@ def test_long_wait_uses_single_deadline_without_resource_polling(tmp_path):
             self.queried.set()
             return super().can_acquire(amount)
 
-    p = TaskLite(
-        backend="memory",
-        max_workers=2,
-    )
+    p = TaskLite(MemoryBackend(), max_workers=2)
     res = CountingIntervalResource()
     res.acquire(1.0)  # 消费时间片使其需等待 3600s
     p.register_task("fast", _fast_handler, resources={"long_wait": 1.0})
@@ -228,10 +220,7 @@ def test_unknown_wait_time_not_treated_as_impossible(tmp_path):
         def release(self, amount: float) -> None:
             pass
 
-    p = TaskLite(
-        backend="memory",
-        max_workers=2,
-    )
+    p = TaskLite(MemoryBackend(), max_workers=2)
     ext_res = ExternalNotifierResource("ext")
     p.register_task("fast", _fast_handler, resources={"ext": 1.0})
     p.enqueue(Job("fast", "j1"))
@@ -268,10 +257,7 @@ def test_unknown_wait_time_not_treated_as_impossible(tmp_path):
 
 def test_impossible_resource_fails_job_without_unexecuted_attempt(tmp_path):
     """资源明确不可能则 Job 失败无未执行 Attempt，且级联下游。"""
-    p = TaskLite(
-        backend="memory",
-        max_workers=2,
-    )
+    p = TaskLite(MemoryBackend(), max_workers=2)
     p.register_resource(CapacityResource("slots", max_capacity=2.0))
     p.register_task("fast", _fast_handler)
 
@@ -303,7 +289,7 @@ def test_resource_exception_fails_run(tmp_path):
         def release(self, amount: float) -> None:
             pass
 
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_task("fast", _fast_handler, resources={"bad_q": 1.0})
     p.enqueue(Job("fast", "j1"))
 
@@ -321,7 +307,7 @@ def test_resource_exception_fails_run(tmp_path):
         def release(self, amount: float) -> None:
             pass
 
-    p2 = TaskLite(backend="memory")
+    p2 = TaskLite(MemoryBackend())
     p2.register_task("fast", _fast_handler, resources={"bad_acq": 1.0})
     p2.enqueue(Job("fast", "j2"))
 
@@ -339,7 +325,7 @@ def test_resource_exception_fails_run(tmp_path):
         def release(self, amount: float) -> None:
             raise RuntimeError("release exploded")
 
-    p3 = TaskLite(backend="memory")
+    p3 = TaskLite(MemoryBackend())
     p3.register_task("fast", _fast_handler, resources={"bad_rel": 1.0})
     p3.enqueue(Job("fast", "j3"))
 
@@ -350,7 +336,7 @@ def test_resource_exception_fails_run(tmp_path):
 
 def test_release_prior_to_final_commit_and_no_dispatch_between(tmp_path):
     """释放先于最终提交且不在两者间派发。"""
-    p = TaskLite(backend="memory")
+    p = TaskLite(MemoryBackend())
     p.register_resource(CapacityResource("slots", max_capacity=1.0))
     cap = get_resource(p, "slots")
 

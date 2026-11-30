@@ -21,6 +21,7 @@ from tasklite import (
     FileSpec,
     Job,
     JobContext,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -85,7 +86,7 @@ def run_demo() -> int:
             files={"source": FileSpec(input_file, role="input")},
         )
 
-        with TaskLite(backend="sqlite", state_path=state_file, max_workers=2) as pipeline:
+        with TaskLite(SQLiteBackend(state_file), max_workers=2) as pipeline:
             pipeline.register_task(Task("prepare", prepare_data))
             pipeline.register_task(Task("heavy_report", build_heavy_report))
             pipeline.register_task(

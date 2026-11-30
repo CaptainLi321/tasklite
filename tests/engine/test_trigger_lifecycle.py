@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tasklite import FileSpec, Job, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
 from tasklite.testing import authorizer, in_process_workers
 from tasklite.models.trigger import on_input_change
 from tasklite.utils.clock import parse_utc_iso_to_us
@@ -21,8 +21,8 @@ def _pipeline(tmp_path, *, backend="sqlite", **overrides):
     prev = os.getcwd()
     os.chdir(tmp_path)
     try:
-        kwargs = {"state_path": tmp_path / "trigger_lifecycle.db"} if backend == "sqlite" else {}
-        pipeline = TaskLite(backend=backend, **kwargs, **overrides)
+        spec = SQLiteBackend(tmp_path / "trigger_lifecycle.db") if backend == "sqlite" else MemoryBackend()
+        pipeline = TaskLite(spec, **overrides)
     finally:
         os.chdir(prev)
     try:

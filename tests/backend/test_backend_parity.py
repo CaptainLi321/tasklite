@@ -18,14 +18,15 @@ from typing import Any
 import pytest
 
 from tasklite import TaskLiteError, parse_job_uid
-from tasklite.backend import (
+from tasklite.backend.base import (
     AbstractStateBackend,
     GraphEditCommit,
-    InMemoryStateBackend,
+    QUEUE_EXECUTION_ID_KEY,
     RunningAttemptRecovery,
-    SQLiteStateBackend,
+    validate_queue_replacement,
 )
-from tasklite.backend.base import QUEUE_EXECUTION_ID_KEY, validate_queue_replacement
+from tasklite.backend.memory import InMemoryStateBackend
+from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.engine.store import StateStore
 from tasklite.models.job import Job
 from tasklite.models.state import job_uid_from_snapshot

@@ -30,6 +30,7 @@ from pathlib import Path
 from tasklite import (
     FileSpec,
     Job,
+    SQLiteBackend,
     StateSnapshot,
     Task,
     TaskLite,
@@ -99,7 +100,7 @@ def migrate_insert_middle_layer(
     rerun_downstream: bool,
     apply: bool,
 ) -> int:
-    pipeline = TaskLite(backend="sqlite", state_path=state_path)
+    pipeline = TaskLite(SQLiteBackend(state_path))
     register_all_tasks(pipeline)
     try:
         l1_uid = Job("l1_ingest", item_id).uid
@@ -161,7 +162,7 @@ def _run_self_demo() -> int:
         data_root = root / "data"
 
         # 步骤 A：构建并运行原 4 层拓扑中的前 2 层（L1、L2 succeeded；L3、L4 pending）
-        p = TaskLite(backend="sqlite", state_path=state_path, max_workers=1)
+        p = TaskLite(SQLiteBackend(state_path), max_workers=1)
         register_all_tasks(p)
         try:
             j1 = Job(
@@ -221,7 +222,7 @@ def _run_self_demo() -> int:
 
         # 步骤 C：继续运行未完成的 L3、L4，验证整条 5 层链路闭合
         print("\n--- [步骤 3] 运行剩余 L3 -> L4 ---")
-        p = TaskLite(backend="sqlite", state_path=state_path, max_workers=1)
+        p = TaskLite(SQLiteBackend(state_path), max_workers=1)
         register_all_tasks(p)
         try:
             p.run(install_signals=False)

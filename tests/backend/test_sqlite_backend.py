@@ -19,7 +19,7 @@ from unittest import mock
 import pytest
 
 from tasklite import TaskLiteError, parse_job_uid
-from tasklite.backend import SQLiteStateBackend
+from tasklite.backend.sqlite_backend import SQLiteStateBackend
 import tasklite.backend.sqlite_backend as sb
 from tasklite.models.job import Job
 from tasklite.models.state import job_uid_from_snapshot
