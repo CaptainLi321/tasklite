@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, final
 
 from ..exceptions import TaskLiteError
 from ..utils.encoding import make_job_uid
@@ -99,6 +99,7 @@ def _normalize_depends_on(depends_on: Any) -> list[str]:
     return normalized
 
 
+@final
 class Job:
     """具有稳定身份的逻辑实例（uid = make_job_uid(task_type, job_id) 身份不变）。
 
@@ -129,11 +130,11 @@ class Job:
         timeout_seconds: float | None = None,
         trigger: str | None = None,
     ) -> None:
-        # 身份校验链：类型 → 非空 → 构造规范 uid
+        # 身份校验链：类型 → 非空 → 构造规范 uid（身份字段只读，防止构造后与 uid/to_dict 分裂）
         validate_task_type(task_type)
-        self.task_type = task_type
+        self._task_type = task_type
         _validate_job_id(job_id)
-        self.job_id = job_id
+        self._job_id = job_id
         self._uid = make_job_uid(task_type, job_id)
 
         self.payload = _normalize_payload(payload)
@@ -143,9 +144,9 @@ class Job:
         if max_retries_per_run is not None:
             validate_retry_budget(max_retries_per_run)
         self.max_retries_per_run = max_retries_per_run
-        if timeout_seconds is not None:
-            validate_timeout_seconds(timeout_seconds)
-        self.timeout_seconds = timeout_seconds
+        self.timeout_seconds: float | None = (
+            None if timeout_seconds is None else validate_timeout_seconds(timeout_seconds)
+        )
         if trigger is not None:
             validate_trigger(trigger)
         self.trigger = trigger
@@ -196,7 +197,7 @@ class Job:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Job:
+    def from_dict(cls, data: Mapping[str, Any]) -> Job:
         """反序列化 job（缺键回默认值；trigger 缺键/None = 未指定哨兵）。"""
         if "rerun" in data:
             raise TaskLiteError("Job 快照不接受旧字段 rerun；请使用 trigger")
@@ -217,6 +218,16 @@ class Job:
             timeout_seconds=data.get("timeout_seconds"),
             trigger=data.get("trigger"),
         )
+
+    @property
+    def task_type(self) -> str:
+        """任务类型名（构造后只读）。"""
+        return self._task_type
+
+    @property
+    def job_id(self) -> str:
+        """任务类型内业务标识（构造后只读）。"""
+        return self._job_id
 
     @property
     def uid(self) -> str:

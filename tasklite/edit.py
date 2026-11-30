@@ -17,7 +17,7 @@ import copy
 from dataclasses import dataclass, field
 import logging
 import sys
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, TypeAlias, final
 
 from .backend.base import GraphEditCommit, RunningAttemptRecovery
 from .engine.recovery import build_unsettled_running_recovery
@@ -37,6 +37,7 @@ logger = logging.getLogger("tasklite")
 
 SettableStatus: TypeAlias = Literal["pending", "failed"]
 
+_EDIT_CONSTRUCT_TOKEN = object()
 _VALID_ADD_STATUSES = frozenset({"pending", "succeeded", "failed"})
 _VALID_SET_STATUSES = frozenset({"pending", "failed"})
 _VALID_REMOVE_SCOPE = frozenset({"queue", "successes", "failures"})
@@ -178,19 +179,29 @@ def _summarize_file_entry(spec: Any) -> str:
     return f"{spec.get('path')!r} (role={role!r})"
 
 
+@final
 class EditTransaction:
-    """Run 外原子图修整事务上下文管理器（由 ``TaskLite.edit()`` 创建）。"""
+    """Run 外原子图修整事务上下文管理器（由 ``TaskLite.edit()`` 创建）。
+
+    禁止直接调用 ``EditTransaction(...)`` 构造；请通过 ``TaskLite.edit(...)`` 创建。
+    """
 
     def __init__(
         self,
-        store: StateStore,
+        _token: object = None,
         *,
+        store: StateStore | None = None,
         apply: bool = False,
         note: str | None = None,
         ensure_active: Callable[[str], None] | None = None,
         set_editing: Callable[[bool], None] | None = None,
     ) -> None:
-        self._store = store
+        if _token is not _EDIT_CONSTRUCT_TOKEN or store is None:
+            raise TaskLiteError(
+                "EditTransaction cannot be instantiated directly; "
+                "use TaskLite.edit(...)"
+            )
+        self._store: StateStore = store
         self._apply = apply
         self._note = note
         self._ensure_active = ensure_active
@@ -223,6 +234,26 @@ class EditTransaction:
         self._logged_warnings_version = -1
         self._before_snapshot: StateSnapshot | None = None
         self._after_cache: tuple[int, StateSnapshot] | None = None
+
+    @classmethod
+    def _create(
+        cls,
+        store: StateStore,
+        *,
+        apply: bool = False,
+        note: str | None = None,
+        ensure_active: Callable[[str], None] | None = None,
+        set_editing: Callable[[bool], None] | None = None,
+    ) -> EditTransaction:
+        """框架内部受控构造入口。"""
+        return cls(
+            _EDIT_CONSTRUCT_TOKEN,
+            store=store,
+            apply=apply,
+            note=note,
+            ensure_active=ensure_active,
+            set_editing=set_editing,
+        )
 
     # ── 上下文管理器生命周期 ───────────────────────────────────────────
 

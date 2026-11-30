@@ -28,6 +28,9 @@ from .task import Task
 logger = logging.getLogger("tasklite")
 
 
+JobStatus = Literal["pending", "running", "succeeded", "failed"]
+
+
 class AuthorizationRecord(TypedDict):
     """持久化路径授权记录结构。"""
 
@@ -130,7 +133,7 @@ def normalize_job_intake_snapshot(
     if job_snapshot.get("max_retries_per_run") is None:
         job_snapshot["max_retries_per_run"] = task.max_retries_per_run if task is not None else 3
     if job_snapshot.get("timeout_seconds") is None:
-        job_snapshot["timeout_seconds"] = task.timeout_seconds if task is not None else 3600
+        job_snapshot["timeout_seconds"] = task.timeout_seconds if task is not None else 3600.0
     if job_snapshot.get("trigger") is None:
         job_snapshot["trigger"] = task.trigger if task is not None else "once"
 
@@ -473,7 +476,9 @@ def extract_archive_result(
 
 
 __all__ = [
+    "AuthorizationRecord",
     "EFFECTIVE_JOB_CONFIG_KEYS",
+    "JobStatus",
     "build_artifacts_manifest",
     "build_execution_failure_record",
     "build_execution_success_record",

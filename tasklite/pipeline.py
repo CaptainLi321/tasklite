@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, final
 
 from .backend import MemoryBackend, SQLiteBackend
 from .backend.base import AbstractStateBackend
@@ -41,6 +41,7 @@ logger = logging.getLogger("tasklite")
 _DEFAULT_MAX_WORKERS = 4
 
 
+@final
 class TaskLite:
     """管线编排门面（Task/Job/Attempt 三层模型，标准调用契约）。
 
@@ -252,7 +253,7 @@ class TaskLite:
         self._ensure_active("register_task")
         self._tasks.register(task)
 
-    def register_trigger(self, name: str, fn: Callable[["TriggerContext"], bool]) -> None:
+    def register_trigger(self, name: str, fn: Callable[["TriggerContext"], bool], /) -> None:
         """注册主进程触发条件；内置名称与重复名称不允许覆盖。"""
         self._ensure_active("register_trigger")
         self._triggers.register(name, fn)
@@ -292,7 +293,7 @@ class TaskLite:
             raise TaskLiteError(f"apply must be a bool, got {type(apply).__name__}")
         if note is not None and not isinstance(note, str):
             raise TaskLiteError(f"note must be a str or None, got {type(note).__name__}")
-        return EditTransaction(
+        return EditTransaction._create(
             self._runtime.store,
             apply=apply,
             note=note,
@@ -314,6 +315,7 @@ class TaskLite:
     def grant_authorization(
         self,
         path: str | Path,
+        /,
         *,
         target_type: Literal["file", "directory"],
     ) -> AuthorizationRecord:

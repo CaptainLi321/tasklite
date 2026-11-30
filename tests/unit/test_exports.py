@@ -387,7 +387,10 @@ class TestMainSurfaceExports:
             (EditTransaction.add, ["job"]),
             (TaskLite.enqueue, ["job"]),
             (JobContext.spawn, ["job"]),
+            (JobContext.file_path, ["name"]),
+            (JobContext.declare_file, ["name", "spec"]),
             (parse_job_uid, ["job_uid"]),
+            (TaskLite.grant_authorization, ["path"]),
             (TaskLite.revoke_authorization, ["path"]),
             (TaskLite.get_cursor, ["key"]),
             (TaskLite.set_cursor, ["key", "value"]),
@@ -395,6 +398,7 @@ class TestMainSurfaceExports:
             (JobContext.set_cursor, ["key", "value"]),
             (TaskLite.register_resource, ["resource"]),
             (TaskLite.register_task, ["task"]),
+            (TaskLite.register_trigger, ["name", "fn"]),
             (CapacityResource.__init__, ["name"]),
             (IntervalResource.__init__, ["name"]),
         ]
@@ -424,6 +428,270 @@ class TestMainSurfaceExports:
         assert not hasattr(cap, "max_capacity")
         assert not hasattr(Exclude, "matches_task_type")
         assert Exclude(task_type="work")._matches("work") is True
+
+    def test_models_stable_type_exports(self):
+        import tasklite.models as models_pkg
+
+        expected = {
+            "AuthorizationRecord",
+            "FileRole",
+            "FileSpec",
+            "Job",
+            "JobContext",
+            "JobStatus",
+            "Outcome",
+            "Task",
+            "TaskResult",
+        }
+        assert set(models_pkg.__all__) == expected
+        for name in expected:
+            assert hasattr(models_pkg, name), f"tasklite.models 缺少导出 {name}"
+
+    def test_readonly_identity_and_construct_guards(self):
+        from types import MappingProxyType
+        from tasklite import Job, Task, TaskLiteError, TaskResult
+        from tasklite.edit import EditTransaction
+        from tasklite.testing import fake_ctx
+
+        job = Job("work", "1", timeout_seconds=15)
+        assert type(job.timeout_seconds) is float
+        assert job.timeout_seconds == 15.0
+        with pytest.raises(AttributeError):
+            job.task_type = "other"  # type: ignore[misc]
+        with pytest.raises(AttributeError):
+            job.job_id = "2"  # type: ignore[misc]
+
+        restored = Job.from_dict(MappingProxyType(job.to_dict()))
+        assert restored.uid == job.uid
+        assert type(restored.timeout_seconds) is float
+
+        task_default = Task("work", lambda j, c: TaskResult.success())
+        assert type(task_default.timeout_seconds) is float
+        assert task_default.timeout_seconds == 3600.0
+        task_int = Task("work", lambda j, c: TaskResult.success(), timeout_seconds=30)
+        assert type(task_int.timeout_seconds) is float
+        assert task_int.timeout_seconds == 30.0
+
+        ctx = fake_ctx(job)
+        with pytest.raises(AttributeError):
+            ctx.job = Job("work", "2")  # type: ignore[misc]
+
+        with pytest.raises(TaskLiteError, match="cannot be instantiated directly"):
+            EditTransaction()
+
+    def test_stable_public_signature_types_are_importable(self):
+        """稳定公开签名中的所有非内置具名类型均可从某个稳定模块的 __all__ 导入。"""
+        import builtins
+        import collections.abc
+        import pathlib
+        import types
+        import typing
+
+        import tasklite
+        import tasklite.backend
+        import tasklite.edit
+        import tasklite.exceptions
+        import tasklite.models
+        import tasklite.resource
+        import tasklite.selection
+        import tasklite.snapshot
+        from tasklite.models.trigger import TriggerContext
+
+        stable_modules = (
+            tasklite,
+            tasklite.backend,
+            tasklite.models,
+            tasklite.resource,
+            tasklite.selection,
+            tasklite.edit,
+            tasklite.snapshot,
+            tasklite.exceptions,
+        )
+        stable_exports: dict[str, Any] = {}
+        stable_export_objs: set[int] = set()
+        for mod in stable_modules:
+            for name in mod.__all__:
+                obj = getattr(mod, name)
+                stable_exports[name] = obj
+                stable_export_objs.add(id(obj))
+
+        localns: dict[str, Any] = {
+            **stable_exports,
+            "TriggerContext": TriggerContext,
+            "Path": pathlib.Path,
+        }
+
+        guarded_inits = {
+            tasklite.TaskResult,
+            tasklite.JobContext,
+            tasklite.StateSnapshot,
+            tasklite.edit.EditTransaction,
+        }
+        allowed_non_stable_types = {TriggerContext}
+
+        def _extract_named_types(annotation: Any) -> list[Any]:
+            origin = typing.get_origin(annotation)
+            if origin is typing.Literal:
+                return []
+            if origin is not None:
+                found: list[Any] = []
+                for arg in typing.get_args(annotation):
+                    found.extend(_extract_named_types(arg))
+                return found
+            if annotation in (
+                typing.Any,
+                type(None),
+                None,
+                ...,
+                Ellipsis,
+            ):
+                return []
+            if isinstance(annotation, type):
+                if annotation.__module__ in (
+                    builtins.__name__,
+                    pathlib.__name__,
+                    collections.abc.__name__,
+                    types.__name__,
+                    typing.__name__,
+                ):
+                    return []
+                return [annotation]
+            return []
+
+        checked: list[str] = []
+        missing: list[str] = []
+
+        def _check_callable(label: str, fn: Any, *, allow_trigger_ctx: bool = False) -> None:
+            hints = typing.get_type_hints(fn, localns=localns)
+            checked.append(label)
+            for param_name, ann in hints.items():
+                for typ in _extract_named_types(ann):
+                    if allow_trigger_ctx and typ in allowed_non_stable_types:
+                        continue
+                    if id(typ) not in stable_export_objs:
+                        missing.append(
+                            f"{label}({param_name}) -> {typ.__module__}.{typ.__qualname__}"
+                        )
+
+        seen_objs: set[int] = set()
+        for mod in stable_modules:
+            for name in mod.__all__:
+                obj = getattr(mod, name)
+                if id(obj) in seen_objs:
+                    continue
+                seen_objs.add(id(obj))
+                if isinstance(obj, type):
+                    if obj not in guarded_inits and "__init__" in obj.__dict__:
+                        _check_callable(f"{obj.__name__}.__init__", obj.__init__)
+                    for attr_name, raw_attr in obj.__dict__.items():
+                        if attr_name.startswith("_"):
+                            continue
+                        if isinstance(raw_attr, property) and raw_attr.fget is not None:
+                            _check_callable(f"{obj.__name__}.{attr_name}", raw_attr.fget)
+                        elif isinstance(raw_attr, (classmethod, staticmethod)):
+                            _check_callable(
+                                f"{obj.__name__}.{attr_name}",
+                                raw_attr.__func__,
+                            )
+                        elif callable(raw_attr):
+                            _check_callable(
+                                f"{obj.__name__}.{attr_name}",
+                                raw_attr,
+                                allow_trigger_ctx=(
+                                    obj is tasklite.TaskLite
+                                    and attr_name == "register_trigger"
+                                ),
+                            )
+                elif callable(obj):
+                    _check_callable(f"{mod.__name__}.{name}", obj)
+
+        assert checked, "未扫描到任何公开签名"
+        assert not missing, f"稳定公开签名引用了未从稳定模块 __all__ 导出的类型: {missing}"
+
+    def test_stable_public_signature_snapshot(self):
+        """锁定核心稳定公开类的关键方法参数名与参数种类（防止破坏性漂移）。"""
+        from tasklite import (
+            JobContext,
+            MemoryBackend,
+            SQLiteBackend,
+            StateSnapshot,
+            TaskLite,
+        )
+        from tasklite.edit import EditTransaction
+        from tasklite.resource import CapacityResource, IntervalResource
+
+        P_POS = inspect.Parameter.POSITIONAL_ONLY
+        P_KW = inspect.Parameter.KEYWORD_ONLY
+
+        expected_signatures: dict[Any, list[tuple[str, inspect._ParameterKind]]] = {
+            TaskLite.__init__: [("backend", P_POS), ("max_workers", P_KW)],
+            TaskLite.register_resource: [("resource", P_POS)],
+            TaskLite.register_task: [("task", P_POS)],
+            TaskLite.register_trigger: [("name", P_POS), ("fn", P_POS)],
+            TaskLite.enqueue: [("job", P_POS)],
+            TaskLite.edit: [("apply", P_KW), ("note", P_KW)],
+            TaskLite.get_cursor: [("key", P_POS)],
+            TaskLite.set_cursor: [("key", P_POS), ("value", P_POS)],
+            TaskLite.grant_authorization: [("path", P_POS), ("target_type", P_KW)],
+            TaskLite.list_authorizations: [],
+            TaskLite.revoke_authorization: [("path", P_POS)],
+            TaskLite.run: [("exclude", P_KW), ("install_signals", P_KW)],
+            TaskLite.stop: [],
+            TaskLite.close: [],
+            SQLiteBackend.__init__: [("path", P_POS)],
+            MemoryBackend.__init__: [],
+            JobContext.file_path: [("name", P_POS)],
+            JobContext.declare_file: [("name", P_POS), ("spec", P_POS)],
+            JobContext.spawn: [("job", P_POS)],
+            JobContext.get_cursor: [("key", P_POS)],
+            JobContext.set_cursor: [("key", P_POS), ("value", P_POS)],
+            StateSnapshot.open: [("source", P_POS), ("mode", P_KW)],
+            StateSnapshot.get_job: [("job_uid", P_POS)],
+            StateSnapshot.iter_jobs: [("status", P_KW), ("task_type", P_KW)],
+            StateSnapshot.iter_attempts: [
+                ("job_uid", P_KW),
+                ("task_type", P_KW),
+                ("outcome", P_KW),
+                ("run_id", P_KW),
+            ],
+            StateSnapshot.get_cursor: [("key", P_POS)],
+            StateSnapshot.report: [("baseline", P_KW)],
+            StateSnapshot.close: [],
+            EditTransaction.set_status: [
+                ("job_uid", P_POS),
+                ("status", P_POS),
+                ("recursive", P_KW),
+            ],
+            EditTransaction.remove: [
+                ("job_uid", P_POS),
+                ("scope", P_KW),
+                ("recursive", P_KW),
+            ],
+            EditTransaction.add: [
+                ("job", P_POS),
+                ("status", P_KW),
+            ],
+            EditTransaction.replace: [
+                ("job_uid", P_POS),
+                ("new_job", P_POS),
+                ("status", P_KW),
+            ],
+            EditTransaction.replace_many: [
+                ("mapping", P_POS),
+                ("status", P_KW),
+            ],
+            EditTransaction.diff: [],
+            CapacityResource.__init__: [("name", P_POS), ("capacity", P_KW)],
+            IntervalResource.__init__: [("name", P_POS), ("interval_seconds", P_KW)],
+        }
+
+        for fn, expected in expected_signatures.items():
+            actual = [
+                (p.name, p.kind)
+                for p in inspect.signature(fn).parameters.values()
+                if p.name != "self"
+            ]
+            assert actual == expected, f"{fn} 签名漂移: actual={actual!r}, expected={expected!r}"
 
 
 class TestGuideImportContract:

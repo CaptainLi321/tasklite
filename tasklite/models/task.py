@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, final
 
 from ..exceptions import TaskLiteError
 
@@ -122,8 +122,8 @@ def validate_retry_budget(max_retries_per_run: Any) -> None:
         raise TaskLiteError(f"max_retries_per_run must be >= 0, got {max_retries_per_run}")
 
 
-def validate_timeout_seconds(timeout_seconds: Any) -> None:
-    """timeout_seconds 入口校验：有限正数（Task/Job 共用）。
+def validate_timeout_seconds(timeout_seconds: Any) -> float:
+    """timeout_seconds 入口校验并归一化为 float：有限正数（Task/Job 共用）。
 
     NaN 使 ``timeout_seconds <= 0`` 校验恒 False 而漏过（NaN <= 0 为 False），
     deadline = monotonic + NaN = NaN，``now > NaN`` 恒 False → 看门狗
@@ -136,8 +136,10 @@ def validate_timeout_seconds(timeout_seconds: Any) -> None:
         )
     if not _is_finite(timeout_seconds) or timeout_seconds <= 0:
         raise TaskLiteError(f"timeout_seconds must be finite and > 0, got {timeout_seconds}")
+    return float(timeout_seconds)
 
 
+@final
 @dataclass(frozen=True)
 class Task:
     """产生同构 Job 序列的静态规格模板（不落盘，代码即规格）。
@@ -157,14 +159,15 @@ class Task:
     handler: Callable[[Job, JobContext], TaskResult]
     resources: dict[str, float] | None = field(kw_only=True, default=None)
     max_retries_per_run: int = field(kw_only=True, default=3)
-    timeout_seconds: float = field(kw_only=True, default=3600)
+    timeout_seconds: float = field(kw_only=True, default=3600.0)
     trigger: str = field(kw_only=True, default="once")
 
     def __post_init__(self) -> None:
         validate_task_type(self.task_type)
         _validate_handler(self.handler)
         validate_retry_budget(self.max_retries_per_run)
-        validate_timeout_seconds(self.timeout_seconds)
+        normalized_timeout = validate_timeout_seconds(self.timeout_seconds)
+        object.__setattr__(self, "timeout_seconds", normalized_timeout)
         validate_trigger(self.trigger)
         resources_raw = self.resources if self.resources is not None else {}
         # 容器类型与 amount 校验须先于拷贝——str/序列等可迭代类型会在

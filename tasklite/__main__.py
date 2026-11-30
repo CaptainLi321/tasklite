@@ -92,7 +92,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="SQLite 状态库文件路径（必填）",
     )
     set_status_parser.add_argument(
-        "uid",
+        "job_uid",
         help="目标作业规范 UID（task_type::job_id）",
     )
     set_status_parser.add_argument(
@@ -123,7 +123,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="SQLite 状态库文件路径（必填）",
     )
     remove_parser.add_argument(
-        "uid",
+        "job_uid",
         help="目标作业规范 UID（task_type::job_id）",
     )
     remove_parser.add_argument(
@@ -160,7 +160,7 @@ def _cmd_set_status(args: argparse.Namespace) -> int:
     )
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
         with pipeline.edit(apply=bool(args.apply), note=args.note) as tx:
-            tx.set_status(args.uid, target_status, recursive=bool(args.recursive))
+            tx.set_status(args.job_uid, target_status, recursive=bool(args.recursive))
             _safe_print(tx.diff(), file=sys.stdout)
     if not args.apply:
         _safe_print(
@@ -175,7 +175,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     scope = _parse_scope(args.scope)
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
         with pipeline.edit(apply=bool(args.apply), note=args.note) as tx:
-            tx.remove(args.uid, scope=scope, recursive=bool(args.recursive))
+            tx.remove(args.job_uid, scope=scope, recursive=bool(args.recursive))
             _safe_print(tx.diff(), file=sys.stdout)
     if not args.apply:
         _safe_print(

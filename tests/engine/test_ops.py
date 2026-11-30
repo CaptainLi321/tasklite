@@ -48,7 +48,7 @@ class TestEditTransactionThroughStore:
         )
         store.set_cursor("cursor", "value")
 
-        with EditTransaction(store, apply=True) as tx:
+        with EditTransaction._create(store, apply=True) as tx:
             assert tx.remove("t::success", scope=("successes",), recursive=False) == 1
             assert tx.remove("t::failure", scope=("failures",), recursive=False) == 1
             with pytest.raises(TaskLiteError, match="unknown or forbidden"):
@@ -64,7 +64,7 @@ class TestEditTransactionThroughStore:
     def test_empty_and_unknown_targets_are_rejected_before_backend_write(self):
         backend, store = _make_store()
         before = backend.load_successes()
-        with EditTransaction(store, apply=True) as tx:
+        with EditTransaction._create(store, apply=True) as tx:
             with pytest.raises(TaskLiteError, match="scope must be a collection"):
                 tx.remove("t::a", scope="successes", recursive=False)  # type: ignore[arg-type]
             with pytest.raises(TaskLiteError, match="must not be empty"):
@@ -86,7 +86,7 @@ class TestEditTransactionThroughStore:
 
         monkeypatch.setattr(backend, "commit_graph_edit", fail_commit)
         with pytest.raises(OSError, match="history store unavailable"):
-            with EditTransaction(store, apply=True) as tx:
+            with EditTransaction._create(store, apply=True) as tx:
                 tx.remove("t::a", scope=("successes",), recursive=False)
 
         assert "t::a" in backend.load_successes()

@@ -12,7 +12,7 @@ import os
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, final
 
 from ..exceptions import TaskLiteError, _ArtifactIOError
 from ..utils.artifact import PathPolicy
@@ -56,6 +56,7 @@ def _validate_attempt_no(attempt_no: Any) -> int:
     return attempt_no
 
 
+@final
 class JobContext:
     """传给 handler 的单次物理执行上下文：执行编号 / spawn / 产物声明 / 游标。
 
@@ -93,7 +94,7 @@ class JobContext:
         )
         self._pipe_sender: WorkerPipeSender | None = None
         self._reply_receiver: WorkerReplyReceiver | None = None
-        self.job = job
+        self._job = job
         self._spawned_jobs: list[Job] = []
         self._file_sources: dict[str, FileSpec] = {}
         self._files: dict[str, FileSpec] = {}
@@ -155,6 +156,11 @@ class JobContext:
         )
 
     @property
+    def job(self) -> Job:
+        """当前正在执行的 Job 逻辑实例（只读）。"""
+        return self._job
+
+    @property
     def attempt_no(self) -> int:
         """本次物理执行的全局单调序号（1 起始，跨 Run 单调递增）。"""
         return self._attempt_no
@@ -205,7 +211,7 @@ class JobContext:
         except ValueError as exc:
             raise TaskLiteError(str(exc)) from exc
 
-    def file_path(self, name: str) -> Path:
+    def file_path(self, name: str, /) -> Path:
         """返回当前 Job 已声明文件（预声明或已完成动态声明）的规范绝对 Path。"""
         validated_name = validate_file_name(name)
         if validated_name not in self._files:
@@ -215,7 +221,7 @@ class JobContext:
             raise TaskLiteError(f"FileSpec {validated_name!r} has no resolved path")
         return Path(spec.path)
 
-    def declare_file(self, name: str, spec: FileSpec) -> Path:
+    def declare_file(self, name: str, spec: FileSpec, /) -> Path:
         """动态登记文件声明，等待主进程完成必要授权与准备操作后返回规范绝对 Path。"""
         validated_name = validate_file_name(name)
         if not isinstance(spec, FileSpec):

@@ -9,16 +9,20 @@ state（PipelineState 六集合状态）、context（JobContext 执行上下文�
 ``tasklite/utils/ipc.py``）。
 """
 
-from .artifact import FileSpec
+from .artifact import FileRole, FileSpec
 from .context import JobContext
 from .job import Job
+from .records import AuthorizationRecord, JobStatus
 from .result import Outcome, TaskResult
 from .task import Task
 
 __all__ = [
+    "AuthorizationRecord",
+    "FileRole",
     "FileSpec",
     "Job",
     "JobContext",
+    "JobStatus",
     "Outcome",
     "Task",
     "TaskResult",

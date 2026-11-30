@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+from typing import final
 
 from .exceptions import TaskLiteError
 
@@ -39,6 +40,7 @@ def _validate_capacity(capacity: float) -> float:
     return float(capacity)
 
 
+@final
 class IntervalResource:
     """间隔限流资源规格：每次获准后，下次获取至少等待 ``interval_seconds * amount``。"""
 
@@ -61,6 +63,7 @@ class IntervalResource:
         )
 
 
+@final
 class CapacityResource:
     """容量并发资源规格：控制最大同时占用上限（如并发数或显存配额）。"""
 

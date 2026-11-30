@@ -13,13 +13,14 @@ from __future__ import annotations
 import copy
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, final
 
 from ._report import render_snapshot_report
 from .backend.sqlite_backend import open_existing_sqlite_readonly
 from .exceptions import TaskLiteError
 from .models.context import validate_cursor_key
 from .models.records import (
+    JobStatus,
     extract_archive_result,
     extract_effective_job_config,
     extract_job_snapshot_from_archive,
@@ -634,6 +635,7 @@ class _MemoryTableAdapter:
 # ── 单一深投影核心 StateSnapshot ───────────────────────────────────────────
 
 
+@final
 class StateSnapshot:
     """一致只读状态快照（JSON 兼容字典查询与可读报告）。
 
@@ -644,7 +646,7 @@ class StateSnapshot:
         self,
         _token: object = None,
         *,
-        source: Any = None,
+        source: str | Path | TaskLite = "<memory>",
         adapter: _SnapshotAdapter | None = None,
     ) -> None:
         if _token is not _SNAPSHOT_CONSTRUCT_TOKEN or adapter is None:
@@ -652,7 +654,7 @@ class StateSnapshot:
                 "StateSnapshot cannot be instantiated directly; "
                 "use StateSnapshot.open(source, mode=...)"
             )
-        self._source = source
+        self._source: str | Path | TaskLite = source
         self._closed = False
         self._adapter: _SnapshotAdapter = adapter
 
@@ -707,7 +709,7 @@ class StateSnapshot:
         failed: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any] | None]],
         attempts: Sequence[Mapping[str, Any]],
         cursors: Mapping[str, str] | None = None,
-        source: Any = None,
+        source: str | Path | TaskLite = "<memory>",
     ) -> StateSnapshot:
         """包内受控表投影入口：将三表工作图、游标与尝试轨迹副本封装为只读 StateSnapshot。"""
         adapter = _MemoryTableAdapter.from_edit_tables(
@@ -777,7 +779,7 @@ class StateSnapshot:
     def iter_jobs(
         self,
         *,
-        status: Literal["pending", "running", "succeeded", "failed"] | None = None,
+        status: JobStatus | None = None,
         task_type: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         """按当前状态与 task_type 遍历 Job 记录（status=None 包含四态；不承诺顺序）。"""
@@ -878,7 +880,7 @@ class StateSnapshot:
         return self._closed
 
     @property
-    def source(self) -> Any:
+    def source(self) -> str | Path | TaskLite:
         """打开快照的源对象或路径。"""
         return self._source
 

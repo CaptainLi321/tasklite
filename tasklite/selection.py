@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import final
 
 from .models.task import validate_task_type
 
 
+@final
 @dataclass(frozen=True)
 class Exclude:
     """按 ``task_type`` 完整名称精确匹配排除（关键字参数构造、不可变值对象）。"""

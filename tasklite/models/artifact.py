@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, final
 
 from ..exceptions import TaskLiteError
 from ..utils.artifact import (
@@ -91,6 +91,7 @@ def _validate_role_and_cleanup(
     return cast(FileRole, role)
 
 
+@final
 @dataclass(frozen=True, init=False)
 class FileSpec:
     """统一文件声明值对象（普通路径声明或上游具名产物引用）。"""

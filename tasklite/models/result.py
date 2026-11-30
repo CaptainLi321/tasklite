@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Any, Literal
+from typing import Any, Literal, final
 
 from ..exceptions import TaskLiteError
 
@@ -103,6 +103,7 @@ def _validate_message(message: Any) -> str | None:
     return message
 
 
+@final
 class TaskResult:
     """任务 handler 的唯一合法返回类型。"""
 
