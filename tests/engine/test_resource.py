@@ -57,10 +57,10 @@ class TestPublicImport:
     """公开导入面契约：公开配置规格不暴露内部调度协议或可变账目。"""
 
     def test_public_resources_hide_internal_protocol_and_state(self):
-        cap = PublicCapacityResource("slots", max_capacity=2.0)
+        cap = PublicCapacityResource("slots", capacity=2.0)
         interval = PublicIntervalResource("rate", interval_seconds=1.5)
         assert cap.name == "slots"
-        assert cap.max_capacity == 2.0
+        assert cap.capacity == 2.0
         assert interval.name == "rate"
         assert interval.interval_seconds == 1.5
         for attr in (
@@ -188,12 +188,12 @@ class TestCapacityResource:
     def test_keyword_only_constructor(self):
         with pytest.raises(TypeError):
             CapacityResource("test", 5.0)  # type: ignore[misc]
-        res = CapacityResource("test", max_capacity=5.0)
+        res = CapacityResource("test", capacity=5.0)
         assert res.name == "test"
-        assert res.max_capacity == 5.0
+        assert res.capacity == 5.0
 
     def test_basic_enforcement(self):
-        res = CapacityResource("test", max_capacity=5.0)
+        res = CapacityResource("test", capacity=5.0)
         res.acquire(3.0)
 
         # 再次申请 3.0：3+3=6 > 5，容量不足（暂不可用，无恢复时间，不周期轮询）
@@ -209,26 +209,26 @@ class TestCapacityResource:
         assert query.wait_seconds == 0.0
 
     def test_impossible_request(self):
-        res = CapacityResource("test", max_capacity=5.0)
+        res = CapacityResource("test", capacity=5.0)
         query = res.can_acquire(6.0)
         assert query.is_available is False
         assert query.is_impossible is True
         assert query.reason is not None
 
     def test_acquire_exceeds_capacity_raises(self):
-        res = CapacityResource("test", max_capacity=5.0)
+        res = CapacityResource("test", capacity=5.0)
         with pytest.raises(TaskLiteError, match="exceeds resource capacity"):
             res.acquire(6.0)
 
     def test_acquire_beyond_available_is_rejected(self):
-        res = CapacityResource("test", max_capacity=5.0)
+        res = CapacityResource("test", capacity=5.0)
         res.acquire(4.0)
         with pytest.raises(TaskLiteError, match="capacity exceeded"):
             res.acquire(2.0)
 
     def test_release_notifies_bound_notifier(self):
         notifier = RunNotifier()
-        res = CapacityResource("test", max_capacity=2.0)
+        res = CapacityResource("test", capacity=2.0)
         res.bind_notifier(notifier)
 
         res.acquire(2.0)
@@ -239,8 +239,8 @@ class TestCapacityResource:
 
     @pytest.mark.parametrize("bad_capacity", [-1.0, float("nan"), float("inf")])
     def test_invalid_capacity_rejected(self, bad_capacity):
-        with pytest.raises(TaskLiteError, match="max_capacity"):
-            CapacityResource("test", max_capacity=bad_capacity)
+        with pytest.raises(TaskLiteError, match="capacity"):
+            CapacityResource("test", capacity=bad_capacity)
 
 
 class TestRunNotifier:
@@ -300,7 +300,7 @@ class TestResourceManager:
         assert merged == {"cpu": 1.0, "mem": 4.0, "gpu": 1.0}
 
     def test_evaluate_three_states(self):
-        cap = CapacityResource("slots", max_capacity=2.0)
+        cap = CapacityResource("slots", capacity=2.0)
         mgr = ResourceManager({"slots": cap})
 
         # 1. 可用
@@ -326,8 +326,8 @@ class TestResourceManager:
         assert ev.is_unknown is True
 
     def test_acquire_all_and_release_all(self):
-        c1 = CapacityResource("c1", max_capacity=2.0)
-        c2 = CapacityResource("c2", max_capacity=4.0)
+        c1 = CapacityResource("c1", capacity=2.0)
+        c2 = CapacityResource("c2", capacity=4.0)
         mgr = ResourceManager({"c1": c1, "c2": c2})
 
         acquired = mgr.acquire_all("t", {"c1": 1.0, "c2": 2.0})
@@ -340,7 +340,7 @@ class TestResourceManager:
         assert c2.used == 0.0
 
     def test_acquire_all_exception_propagates(self):
-        c1 = CapacityResource("c1", max_capacity=1.0)
+        c1 = CapacityResource("c1", capacity=1.0)
         c1.acquire(1.0)
         mgr = ResourceManager({"c1": c1})
 

@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.models.result import validate_strict_json_object
 from tasklite.testing import in_process_workers
 from tasklite.utils.jsonutil import dump, dumps, load, loads
@@ -206,7 +206,7 @@ class TestStrictJsonValidationMatrix:
         self, tmp_path, backend: str, intake: str
     ):
         with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
-            pipeline.register_task("t", _accept_payload)
+            pipeline.register_task(Task("t", _accept_payload))
             for bad_payload in (
                 {1: "integer"},
                 {1: "integer", "1": "string"},
@@ -234,7 +234,7 @@ class TestStrictJsonValidationMatrix:
         }
         expected = copy.deepcopy(payload)
         with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
-            pipeline.register_task("t", _accept_payload)
+            pipeline.register_task(Task("t", _accept_payload))
             job = Job("t", "ok", payload=payload)
             assert pipeline.enqueue(job) is True
             assert pipeline.enqueue(job) is False
@@ -261,7 +261,7 @@ class TestStrictJsonValidationMatrix:
         """保留单次真实 spawn 跨进程序列化端到端验证。"""
         payload = {"items": [None, True, False, 0, -7, 1.25, "中文", {"": "k"}]}
         with TaskLite(SQLiteBackend(tmp_path / "spawn.db")) as pipeline:
-            pipeline.register_task("t", _accept_payload)
+            pipeline.register_task(Task("t", _accept_payload))
             job = Job("t", "spawn_ok", payload=payload)
             assert pipeline.enqueue(job) is True
             pipeline.run(install_signals=False)
@@ -276,7 +276,7 @@ class TestStrictJsonValidationMatrix:
     def test_manual_job_captures_json_payload_without_attempts(self, tmp_path, backend: str):
         expected = {"items": [None, False, 1, 1.25, "中文", {"": []}]}
         with TaskLite(SQLiteBackend(tmp_path / "manual.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
-            pipeline.register_task("t", _accept_payload)
+            pipeline.register_task(Task("t", _accept_payload))
             job = Job("t", "manual", payload=expected)
             with pipeline.edit(dry_run=False) as tx:
                 tx.add(job, status="succeeded")
@@ -327,7 +327,7 @@ class TestStrictJsonValidationMatrix:
         }
         expected = copy.deepcopy(metadata)
         with TaskLite(SQLiteBackend(tmp_path / "meta.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
-            pipeline.register_task("t", _metadata_handler)
+            pipeline.register_task(Task("t", _metadata_handler))
             job = Job("t", "executed", payload={"success": success, "message": message, "metadata": metadata})
             pipeline.enqueue(job)
             with in_process_workers(pipeline):

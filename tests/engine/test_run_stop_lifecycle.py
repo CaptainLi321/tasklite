@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tasklite import FileSpec, MemoryBackend, SQLiteBackend, StateSnapshot
+from tasklite import FileSpec, MemoryBackend, SQLiteBackend, StateSnapshot, Task
 from tasklite.resource import CapacityResource
 from tasklite.engine.types import ExecutionOptions, StopMode
 from tasklite.models.job import Job
@@ -66,7 +66,7 @@ def lingering_success_handler(job, ctx):
 def test_stop_during_initialization_is_preserved(tmp_path, monkeypatch, stage):
     effect = tmp_path / "effect"
     with TaskLite(MemoryBackend()) as pipeline:
-        pipeline.register_task("work", write_effect_handler)
+        pipeline.register_task(Task("work", write_effect_handler))
         pipeline.enqueue(Job("work", "one", payload={"effect": str(effect)}))
         runtime = pipeline._runtime
         runtime.session.record_retry("work::one")
@@ -124,7 +124,7 @@ def test_stop_during_execution_lock_acquisition_is_preserved(tmp_path, monkeypat
     import tasklite.backend.sqlite_backend as sqlite_backend_module
 
     with TaskLite(SQLiteBackend(tmp_path / "state.db")) as pipeline:
-        pipeline.register_task("work", success_handler)
+        pipeline.register_task(Task("work", success_handler))
         pipeline.enqueue(Job("work", "one"))
         entered, proceed = threading.Event(), threading.Event()
         original = sqlite_backend_module.try_acquire_lock
@@ -193,7 +193,7 @@ def test_signal_during_installation_is_preserved_and_handlers_restored(
     import tasklite.engine.runtime as runtime_module
 
     with TaskLite(SQLiteBackend(tmp_path / "state.db")) as pipeline:
-        pipeline.register_task("work", success_handler)
+        pipeline.register_task(Task("work", success_handler))
         pipeline.enqueue(Job("work", "one"))
         originals = {signal.SIGTERM: object(), signal.SIGINT: object()}
         sigbreak = getattr(signal, "SIGBREAK", None)
@@ -278,7 +278,7 @@ def test_stop_arriving_after_run_exit_does_not_mutate_session(tmp_path, monkeypa
             assert errors == []
         assert not pipeline.is_running
         assert runtime.stop_mode == StopMode.NONE
-        pipeline.register_task("work", success_handler)
+        pipeline.register_task(Task("work", success_handler))
         pipeline.enqueue(Job("work", "one"))
         with in_process_workers(pipeline):
             pipeline.run(install_signals=False)
@@ -290,9 +290,9 @@ def test_stop_in_initial_authorizer_keeps_job_pending(tmp_path, monkeypatch):
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     effect = tmp_path / "effect.txt"
     with TaskLite(SQLiteBackend(tmp_path / "state.db")) as pipeline:
-        pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+        pipeline.register_resource(CapacityResource("disk", capacity=1))
         capacity = get_resource(pipeline, "disk")
-        pipeline.register_task("work", write_effect_handler, resources={"disk": 1})
+        pipeline.register_task(Task("work", write_effect_handler, resources={"disk": 1}))
         pipeline.enqueue(Job(
             "work", "one", payload={"effect": str(effect)},
             files={"target": FileSpec(str(tmp_path / "output.txt"), role="output", delete_existing=True)},
@@ -318,9 +318,9 @@ def test_stop_between_pop_and_running_mark_requeues_without_attempt(
 ):
     effect = tmp_path / "effect.txt"
     with TaskLite(SQLiteBackend(tmp_path / "state.db"), max_workers=1) as pipeline:
-        pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+        pipeline.register_resource(CapacityResource("disk", capacity=1))
         capacity = get_resource(pipeline, "disk")
-        pipeline.register_task("work", write_effect_handler, resources={"disk": 1})
+        pipeline.register_task(Task("work", write_effect_handler, resources={"disk": 1}))
         pipeline.enqueue(Job("work", "one", payload={"effect": str(effect)}))
 
         state_type = type(pipeline._runtime.store.state)
@@ -350,9 +350,9 @@ def test_stop_after_running_mark_rolls_back_without_spawning(
 ):
     effect = tmp_path / "effect.txt"
     with TaskLite(SQLiteBackend(tmp_path / "state.db"), max_workers=1) as pipeline:
-        pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+        pipeline.register_resource(CapacityResource("disk", capacity=1))
         capacity = get_resource(pipeline, "disk")
-        pipeline.register_task("work", write_effect_handler, resources={"disk": 1})
+        pipeline.register_task(Task("work", write_effect_handler, resources={"disk": 1}))
         pipeline.enqueue(Job("work", "one", payload={"effect": str(effect)}))
 
         store = pipeline._runtime.store
@@ -381,9 +381,9 @@ def test_stop_after_running_mark_rolls_back_without_spawning(
 def test_stop_inside_dispatch_log_prevents_worker_launch(tmp_path, monkeypatch):
     effect = tmp_path / "effect.txt"
     with TaskLite(SQLiteBackend(tmp_path / "state.db"), max_workers=1) as pipeline:
-        pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+        pipeline.register_resource(CapacityResource("disk", capacity=1))
         capacity = get_resource(pipeline, "disk")
-        pipeline.register_task("work", write_effect_handler, resources={"disk": 1})
+        pipeline.register_task(Task("work", write_effect_handler, resources={"disk": 1}))
         pipeline.enqueue(Job("work", "one", payload={"effect": str(effect)}))
 
         import logging
@@ -423,9 +423,9 @@ def test_stop_before_process_start_prevents_worker_launch(tmp_path):
 
     effect = tmp_path / "effect.txt"
     with TaskLite(SQLiteBackend(tmp_path / "state.db"), max_workers=1) as pipeline:
-        pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+        pipeline.register_resource(CapacityResource("disk", capacity=1))
         capacity = get_resource(pipeline, "disk")
-        pipeline.register_task("work", write_effect_handler, resources={"disk": 1})
+        pipeline.register_task(Task("work", write_effect_handler, resources={"disk": 1}))
         pipeline.enqueue(Job("work", "one", payload={"effect": str(effect)}))
 
         start_calls: list[bool] = []
@@ -546,7 +546,7 @@ class NeverAvailableResource(_InternalCapacityResource):
 def test_stop_when_idle_is_noop_and_idempotent(tmp_path):
     """无活跃 Run 时调用 stop() 无操作、幂等，不影响后续 Run。"""
     p = TaskLite(MemoryBackend())
-    p.register_task("t", success_handler)
+    p.register_task(Task("t", success_handler))
     p.enqueue(Job("t", "j1"))
 
     # run 外调用 stop() 无操作
@@ -569,12 +569,12 @@ def test_stop_with_retry_budget_reset_and_trigger_rearm(tmp_path):
 
     p = TaskLite(MemoryBackend(), max_workers=1)
     p.register_trigger("counting", counting_trigger)
-    p.register_task(
+    p.register_task(Task(
         "t_retry",
         file_synced_retry_handler,
         max_retries_per_run=1,
         trigger="counting",
-    )
+    ))
     p.enqueue(Job("t_retry", "j1", payload={"ready_path": str(ready_file), "release_path": str(release_file)}))
 
     # 控制线程：等待 worker 启动写出 ready_file，在主进程调用 stop()，然后写 release_file 放行
@@ -618,9 +618,9 @@ def test_stop_failure_cascades_and_undispatched_remain_pending(tmp_path):
     release_file = tmp_path / "release_fail"
 
     p = TaskLite(MemoryBackend(), max_workers=1)
-    p.register_task("t_fail", file_synced_fail_handler)
-    p.register_task("t_downstream", success_handler)
-    p.register_task("t_other", success_handler)
+    p.register_task(Task("t_fail", file_synced_fail_handler))
+    p.register_task(Task("t_downstream", success_handler))
+    p.register_task(Task("t_other", success_handler))
 
     p.enqueue(Job("t_fail", "j_fail", payload={"ready_path": str(ready_file), "release_path": str(release_file)}))
     p.enqueue(Job("t_downstream", "j_down", depends_on=["t_fail::j_fail"]))
@@ -655,7 +655,7 @@ def test_stop_from_another_thread_wakes_scheduler_wait():
     """另线程调用 stop() 能立即解除主循环等待。"""
     p = TaskLite(MemoryBackend())
 
-    p.register_task("t_wait", success_handler, resources={"gate": 1.0})
+    p.register_task(Task("t_wait", success_handler, resources={"gate": 1.0}))
     p.enqueue(Job("t_wait", "j1", resources={"gate": 1.0}))
 
     wait_entered = threading.Event()
@@ -666,7 +666,7 @@ def test_stop_from_another_thread_wakes_scheduler_wait():
             p.run(install_signals=False)
         run_finished.set()
 
-    with inject_resource(p, "gate", NeverAvailableResource("gate", max_capacity=1.0)):
+    with inject_resource(p, "gate", NeverAvailableResource("gate", capacity=1.0)):
         t = threading.Thread(target=run_worker)
         t.start()
         assert wait_entered.wait(5.0)
@@ -683,7 +683,7 @@ def test_run_waits_for_settled_worker_process_exit(tmp_path):
     release_path = tmp_path / "release-worker"
     done_path = tmp_path / "worker-exited"
     p = TaskLite(SQLiteBackend(tmp_path / "worker-drain.db"))
-    p.register_task("lingering", lingering_success_handler)
+    p.register_task(Task("lingering", lingering_success_handler))
     p.enqueue(Job(
         "lingering",
         "j1",
@@ -738,7 +738,7 @@ def test_process_group_sigterm_drains_worker_and_preserves_settlement(tmp_path):
 import time
 from pathlib import Path
 
-from tasklite import Job, SQLiteBackend, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, Task, TaskLite, TaskResult
 
 RELEASE = Path({str(release_path)!r})
 
@@ -769,11 +769,11 @@ def unexpected_handler(job, ctx):
 
 def main():
     pipeline = TaskLite(SQLiteBackend({str(state_path)!r}), max_workers=2)
-    pipeline.register_task("drain_success", drain_success)
-    pipeline.register_task("drain_failure", drain_failure)
-    pipeline.register_task("spawned", unexpected_handler)
-    pipeline.register_task("dependent", unexpected_handler)
-    pipeline.register_task("other", unexpected_handler)
+    pipeline.register_task(Task("drain_success", drain_success))
+    pipeline.register_task(Task("drain_failure", drain_failure))
+    pipeline.register_task(Task("spawned", unexpected_handler))
+    pipeline.register_task(Task("dependent", unexpected_handler))
+    pipeline.register_task(Task("other", unexpected_handler))
     pipeline.enqueue(Job(
         "drain_success",
         "s1",
@@ -880,7 +880,7 @@ def test_framework_exception_raises_directly(tmp_path):
     p = TaskLite(MemoryBackend())
 
     p.register_trigger("broken", broken_trigger)
-    p.register_task("t", success_handler, trigger="broken")
+    p.register_task(Task("t", success_handler, trigger="broken"))
     p.enqueue(Job("t", "j1"))
 
     with pytest.raises(RuntimeError, match="framework trigger crashed"):
@@ -890,7 +890,7 @@ def test_framework_exception_raises_directly(tmp_path):
 def test_install_signals_in_child_thread_fails_loud_and_false_succeeds(tmp_path):
     """install_signals=True 仅主线程安装，子线程安装抛出；False 由宿主控制。"""
     p = TaskLite(MemoryBackend())
-    p.register_task("t", success_handler)
+    p.register_task(Task("t", success_handler))
     p.enqueue(Job("t", "j1"))
 
     err_captured: list[BaseException] = []
@@ -933,7 +933,7 @@ def test_main_thread_install_signals_restores_original_handler(tmp_path):
     original_sigbreak = signal.getsignal(sigbreak) if (os.name == "nt" and sigbreak is not None) else None
 
     p = TaskLite(MemoryBackend())
-    p.register_task("t", success_handler)
+    p.register_task(Task("t", success_handler))
     p.enqueue(Job("t", "j1"))
 
     with in_process_workers(p):
@@ -1001,7 +1001,7 @@ import sys
 import time
 from pathlib import Path
 
-from tasklite import Job, SQLiteBackend, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, Task, TaskLite, TaskResult
 
 
 def active_with_grandchild(job, ctx):

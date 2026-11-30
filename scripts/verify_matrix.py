@@ -46,11 +46,11 @@ def main():
     # 2. 端到端管线运行验证（多进程、依赖拓扑、瞬态重试、资源管理、持久化）
     with tempfile.TemporaryDirectory() as tmpdir:
         pipeline = TaskLite(SQLiteBackend(Path(tmpdir) / "matrix.db"), max_workers=2)
-        pipeline.register_resource(CapacityResource("gpu", max_capacity=2.0))
+        pipeline.register_resource(CapacityResource("gpu", capacity=2.0))
         pipeline.register_resource(IntervalResource("api", interval_seconds=0.05))
 
-        pipeline.register_task("task_a", handler_a, resources={"gpu": 1.0})
-        pipeline.register_task("task_retry", handler_retry)
+        pipeline.register_task(Task("task_a", handler_a, resources={"gpu": 1.0}))
+        pipeline.register_task(Task("task_retry", handler_retry))
 
         j1 = Job("task_a", "job_1", payload={"val": 42}, resources={"api": 1.0})
         j2 = Job(

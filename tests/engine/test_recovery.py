@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from tasklite import SQLiteBackend, TaskLite, TaskLiteError
+from tasklite import SQLiteBackend, TaskLite, TaskLiteError, Task
 from tasklite.backend.memory import InMemoryStateBackend
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.engine.authorization import AuthorizationCoordinator
@@ -53,7 +53,7 @@ def test_startup_recovers_under_exclusive_lock_and_preserves_pending_order(tmp_p
 
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
         pipeline.register_trigger("inspect", inspect_pending)
-        pipeline.register_task("work", unexpected_worker, trigger="inspect")
+        pipeline.register_task(Task("work", unexpected_worker, trigger="inspect"))
         lock = try_acquire_lock(db_path)
         assert lock is not None
         try:
@@ -248,7 +248,7 @@ class TestAbortInFlight:
         resource_mgr = (
             resource_mgr
             if resource_mgr is not None
-            else ResourceManager({"api": CapacityResource("api", max_capacity=1.0)})
+            else ResourceManager({"api": CapacityResource("api", capacity=1.0)})
         )
         in_flight = InFlightTracker()
         authorization = AuthorizationCoordinator(

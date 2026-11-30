@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.backend.base import GraphEditCommit
 from tasklite.edit import EditTransaction
 from tasklite.testing import in_process_workers, running, seed_running_job
@@ -78,8 +78,8 @@ class TestResearchEvolutionScenarios:
         # 刻意先漏移 b.dat 以验证整单回滚
 
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("step", _ok_handler)
-            p.register_task("consume", _consumer_handler)
+            p.register_task(Task("step", _ok_handler))
+            p.register_task(Task("consume", _consumer_handler))
 
             with p.edit(dry_run=False) as tx:
                 tx.add(
@@ -157,8 +157,8 @@ class TestResearchEvolutionScenarios:
         cache_file.write_text("pretrained-weights", encoding="utf-8")
 
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("pretrain", _ok_handler)
-            p.register_task("eval", _consumer_handler)
+            p.register_task(Task("pretrain", _ok_handler))
+            p.register_task(Task("eval", _consumer_handler))
 
             cache_job = Job(
                 "pretrain",
@@ -225,7 +225,7 @@ class TestResearchEvolutionScenarios:
         f2.write_text("two", encoding="utf-8")
 
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("step", _ok_handler)
+            p.register_task(Task("step", _ok_handler))
             with p.edit(dry_run=False) as tx:
                 tx.add(Job("step", "1", files={"o": FileSpec(f1, role="output")}), status="succeeded")
                 tx.add(Job("step", "2", depends_on=["step::1"], files={"o": FileSpec(f2, role="output")}), status="succeeded")
@@ -271,8 +271,8 @@ class TestResearchEvolutionScenarios:
         self, tmp_path: Path, backend_kind: str
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("up", _ok_handler, timeout_seconds=10)
-            p.register_task("down", _ok_handler)
+            p.register_task(Task("up", _ok_handler, timeout_seconds=10))
+            p.register_task(Task("down", _ok_handler))
 
             p.enqueue(Job("up", "1", payload={"v": 1}))
             p.enqueue(Job("down", "1", depends_on=["up::1"]))
@@ -305,7 +305,7 @@ class TestResearchEvolutionScenarios:
 
         with _make_pipeline(backend_kind, tmp_path) as p:
             for layer in ("l1", "mid", "l2", "l3"):
-                p.register_task(layer, _ok_handler)
+                p.register_task(Task(layer, _ok_handler))
             p.enqueue(Job("l1", "1"))
             p.enqueue(Job("l2", "1", depends_on=["l1::1"]))
             p.enqueue(Job("l3", "1", depends_on=["l2::1"]))
@@ -345,9 +345,9 @@ class TestResearchEvolutionScenarios:
         l2_out.write_text("stage-2-artifact", encoding="utf-8")
 
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("l1", _ok_handler)
-            p.register_task("l2", _ok_handler)
-            p.register_task("l3", _consumer_handler)
+            p.register_task(Task("l1", _ok_handler))
+            p.register_task(Task("l2", _ok_handler))
+            p.register_task(Task("l3", _consumer_handler))
 
             with p.edit(dry_run=False) as tx:
                 tx.add(Job("l1", "1"), status="succeeded")
@@ -403,8 +403,8 @@ class TestZeroRegistryDependency:
     ) -> None:
         db_path = tmp_path / "ops.db"
         with TaskLite(SQLiteBackend(db_path)) as p:
-            p.register_task("custom_a", _ok_handler)
-            p.register_task("custom_b", _ok_handler)
+            p.register_task(Task("custom_a", _ok_handler))
+            p.register_task(Task("custom_b", _ok_handler))
             p.enqueue(Job("custom_a", "1", payload={"k": "v"}))
             p.enqueue(Job("custom_b", "2", depends_on=["custom_a::1"]))
             with in_process_workers(p):
@@ -439,7 +439,7 @@ class TestValidationFourHardErrors:
         self, tmp_path: Path, backend_kind: str
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             with p.edit(dry_run=False) as tx:
                 tx.add(Job("t", "keep_up"), status="succeeded")
                 tx.add(Job("t", "surviving_child", depends_on=["t::keep_up"]), status="pending")
@@ -493,7 +493,7 @@ class TestValidationFourHardErrors:
         self, tmp_path: Path, backend_kind: str
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             # 历史未触碰的 failed 死记录（含悬空依赖与历史死锁环）
             p._runtime.store.apply_graph_edit(
                 GraphEditCommit(
@@ -525,9 +525,9 @@ class TestValidationFourHardErrors:
     ) -> None:
         dyn_file = tmp_path / "dyn.txt"
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("dyn", _dynamic_producer)
-            p.register_task("cons", _consumer_handler)
-            p.register_task("bad_prod", _ok_handler)
+            p.register_task(Task("dyn", _dynamic_producer))
+            p.register_task(Task("cons", _consumer_handler))
+            p.register_task(Task("bad_prod", _ok_handler))
 
             # 运行期动态声明 output 成功发布后，edit 校验识别其外层 files/artifacts
             p.enqueue(Job("dyn", "1", payload={"out": str(dyn_file)}))
@@ -577,7 +577,7 @@ class TestValidationFourHardErrors:
         link_file.symlink_to(real_file)
 
         with TaskLite(SQLiteBackend(state_path)) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
 
             # 受保护 state_path、根路径、符号链接均被 PathPolicy(mode="strict") 拦截
             with pytest.raises(TaskLiteError) as exc_info:
@@ -607,7 +607,7 @@ class TestValidationFourHardErrors:
         self, tmp_path: Path
     ) -> None:
         with TaskLite(MemoryBackend()) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             depth = 1200
             with p.edit(dry_run=False) as tx:
                 tx.add(Job("t", "n0"), status="pending")
@@ -629,8 +629,8 @@ class TestFourReadOnlyWarnings:
     ) -> None:
         caplog.set_level(logging.WARNING, logger="tasklite")
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("prod", _ok_handler)
-            p.register_task("cons", _ok_handler)
+            p.register_task(Task("prod", _ok_handler))
+            p.register_task(Task("cons", _ok_handler))
 
             # 构造基础状态：
             # - prod::del_ok (succeeded) -> 触发 Warning #1（删除 succeeded）
@@ -700,7 +700,7 @@ class TestLegacyRunningRecoveryInEdit:
         self, tmp_path: Path, backend_kind: str, op: str, expected_status: str | None
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             p.enqueue(Job("t", "target"))
             p.enqueue(Job("t", "untouched"))
             seed_running_job(p, "t::target", execution_id="r_old.1", run_id="r_old", started_at="2026-01-01T00:00:00Z")
@@ -744,7 +744,7 @@ class TestLegacyRunningRecoveryInEdit:
         self, tmp_path: Path, backend_kind: str
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             p.enqueue(Job("t", "multi"))
             seed_running_job(
                 p, "t::multi", execution_id="r1.1", run_id="r1", started_at="2026-01-01T00:00:00Z"
@@ -766,7 +766,7 @@ class TestLegacyRunningRecoveryInEdit:
     ) -> None:
         db_path = tmp_path / "corrupt.db"
         with TaskLite(SQLiteBackend(db_path)) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             p.enqueue(Job("t", "bad"))
             seed_running_job(p, "t::bad", execution_id="r1.1", run_id="r1", started_at="2026-01-01T00:00:00Z")
             with closing(sqlite3.connect(db_path)) as conn:
@@ -791,7 +791,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
     ) -> None:
         db_path = tmp_path / "iso.db"
         p = TaskLite(SQLiteBackend(db_path))
-        p.register_task("t", _ok_handler)
+        p.register_task(Task("t", _ok_handler))
         p.enqueue(Job("t", "a", payload={"unchanged": "X" * 500, "ver": 1}))
         p.enqueue(Job("t", "b"))
         with in_process_workers(p):
@@ -832,7 +832,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
         self, tmp_path: Path, backend_kind: str
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             p.enqueue(Job("t", "a"))
 
             # 默认 dry_run=True：不落盘，退出后 before/after 可对比
@@ -864,7 +864,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
         self, tmp_path: Path, backend_kind: str
     ) -> None:
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             with p.edit(dry_run=False) as tx:
                 tx.add(Job("t", "a"), status="pending")
                 tx.add(Job("t", "b"), status="pending")
@@ -894,7 +894,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
     def test_exclusive_lock_mutex_and_guards(self, tmp_path: Path) -> None:
         # Memory 单写者互斥（嵌套 edit 立即拒绝）
         with TaskLite(MemoryBackend()) as mem:
-            mem.register_task("t", _ok_handler)
+            mem.register_task(Task("t", _ok_handler))
             with mem.edit(dry_run=True):
                 with pytest.raises(TaskLiteError, match="concurrent"):
                     with mem.edit(dry_run=True):
@@ -930,7 +930,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
         # 基准库存在 successes ∩ failed 重叠时立即释放锁并抛 TaskLiteError
         overlap_db = tmp_path / "overlap.db"
         with TaskLite(SQLiteBackend(overlap_db)) as p2:
-            p2.register_task("t", _ok_handler)
+            p2.register_task(Task("t", _ok_handler))
             with p2.edit(dry_run=False) as tx:
                 tx.add(Job("t", "dup"), status="succeeded")
             with closing(sqlite3.connect(overlap_db)) as conn:
@@ -956,7 +956,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
     ) -> None:
         """queue + successes 并存节点异名 replace 后旧 UID 彻底消失，未迁下游必报孤儿错。"""
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("step", _ok_handler)
+            p.register_task(Task("step", _ok_handler))
             p.enqueue(Job("step", "old"))
             p.enqueue(Job("step", "child", depends_on=["step::old"]))
             with in_process_workers(p):
@@ -991,7 +991,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
     ) -> None:
         """queue + successes 并存节点显式 status='pending' 清档案且重跑生效；status=None 保留并告警。"""
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("step", _ok_handler, trigger="once")
+            p.register_task(Task("step", _ok_handler, trigger="once"))
             p.enqueue(Job("step", "item", payload={"ver": 1}))
             with in_process_workers(p):
                 p.run(install_signals=False)
@@ -1024,7 +1024,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
     ) -> None:
         """replace_many 互换含 queue + successes 并存的节点时无残留历史污染。"""
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("step", _ok_handler, trigger="once")
+            p.register_task(Task("step", _ok_handler, trigger="once"))
             p.enqueue(Job("step", "alpha", payload={"origin": "alpha"}))
             p.enqueue(Job("step", "beta", payload={"origin": "beta"}))
             with in_process_workers(p):
@@ -1067,7 +1067,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
         expected_canonical = str(out_file.resolve())
 
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("step", _ok_handler)
+            p.register_task(Task("step", _ok_handler))
 
             # 相对路径 + 父目录软链路径 add(..., status="succeeded")
             with p.edit(dry_run=False) as tx:
@@ -1119,7 +1119,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
         auth_target.mkdir()
 
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             p.set_cursor("seed", "v0")
             p.grant_authorization(auth_target, target_type="directory")
 
@@ -1137,9 +1137,9 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
                     p.revoke_authorization(auth_target)
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
-                    p.register_task("t_extra", _ok_handler)
+                    p.register_task(Task("t_extra", _ok_handler))
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
-                    p.register_resource(CapacityResource("gpu", max_capacity=1))
+                    p.register_resource(CapacityResource("gpu", capacity=1))
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
                     p.register_trigger("custom_trig", lambda ctx: True)
                 with pytest.raises(TaskLiteError, match="edit\\(\\) transaction is active"):
@@ -1173,7 +1173,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
         out_file.write_text("ok", encoding="utf-8")
 
         with _make_pipeline(backend_kind, tmp_path) as p:
-            p.register_task("t", _ok_handler)
+            p.register_task(Task("t", _ok_handler))
             with p.edit(dry_run=True) as tx:
                 tx.add(
                     Job("t", "manual_ok", files={"out": FileSpec(out_file, role="output")}),

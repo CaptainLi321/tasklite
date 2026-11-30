@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tasklite import MemoryBackend, TaskLiteError
+from tasklite import MemoryBackend, Task, TaskLiteError
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
@@ -892,7 +892,7 @@ def test_pipeline_enqueue_against_legacy_running_and_run_recovery(tmp_path, back
 
     spec = SQLiteBackend(tmp_path / "legacy_run.db") if backend_kind == "sqlite" else MemoryBackend()
     with TaskLite(spec) as pipeline:
-        pipeline.register_task("work", _store_test_ok_handler)
+        pipeline.register_task(Task("work", _store_test_ok_handler))
         assert pipeline.enqueue(Job("work", "a", payload={"v": 1})) is True
         pipeline._runtime.store.backend.mark_job_running(
             "work::a",
@@ -928,7 +928,7 @@ def test_manual_failure_archive_omits_redundant_root_note_and_reads_legacy_root_
         return TaskResult.success()
 
     with TaskLite(MemoryBackend()) as pipeline:
-        pipeline.register_task("work", _ok)
+        pipeline.register_task(Task("work", _ok))
         with pipeline.edit(dry_run=False, note="人工标记失败") as tx:
             tx.add(Job("work", "f1"), status="failed")
 

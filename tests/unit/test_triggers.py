@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.models.state import PipelineState
 from tasklite.models.trigger import BUILTIN_TRIGGER_FUNCTIONS, TriggerContext, on_input_change
@@ -22,7 +22,7 @@ def test_custom_trigger_observes_inherited_task_spec():
     with TaskLite(MemoryBackend()) as pipeline:
         seen = []
         pipeline.register_trigger("inspect", lambda ctx: seen.append(ctx.job.to_dict()) or False)
-        pipeline.register_task("t", handle, max_retries_per_run=7, timeout_seconds=12, trigger="inspect")
+        pipeline.register_task(Task("t", handle, max_retries_per_run=7, timeout_seconds=12, trigger="inspect"))
         pipeline.enqueue(Job("t", "a"))
         assert pipeline.run() is None
         with StateSnapshot.open(pipeline) as snap:
@@ -36,7 +36,7 @@ def test_fresh_trigger_skip_allows_dependent_failure():
     with TaskLite(MemoryBackend()) as pipeline:
         seen = []
         pipeline.register_trigger("observe", lambda ctx: seen.append(ctx.job.uid) or False)
-        pipeline.register_task("t", handle, trigger="observe")
+        pipeline.register_task(Task("t", handle, trigger="observe"))
         pipeline.enqueue(Job("t", "a"))
         pipeline.enqueue(Job("t", "b", depends_on=["t::a"]))
         assert pipeline.run() is None
@@ -47,16 +47,16 @@ def test_fresh_trigger_skip_allows_dependent_failure():
 
 def test_task_resource_merge_and_explicit_false_zero_overrides():
     with TaskLite(MemoryBackend()) as pipeline:
-        pipeline.register_resource(CapacityResource("gpu", max_capacity=5.0))
-        pipeline.register_resource(CapacityResource("cpu", max_capacity=5.0))
-        pipeline.register_task(
+        pipeline.register_resource(CapacityResource("gpu", capacity=5.0))
+        pipeline.register_resource(CapacityResource("cpu", capacity=5.0))
+        pipeline.register_task(Task(
             "t",
             handle,
             resources={"gpu": 2, "cpu": 1},
             max_retries_per_run=7,
             timeout_seconds=12,
             trigger="always",
-        )
+        ))
         pipeline.enqueue(
             Job("t", "a", resources={"gpu": 0}, max_retries_per_run=0, timeout_seconds=2, trigger="once")
         )
@@ -77,14 +77,14 @@ def test_restored_none_spec_inherits_task_before_trigger(tmp_path):
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
         seen = []
         pipeline.register_trigger("inspect", lambda ctx: seen.append(ctx.job.max_retries_per_run) or False)
-        pipeline.register_task("t", handle, max_retries_per_run=9, trigger="inspect")
+        pipeline.register_task(Task("t", handle, max_retries_per_run=9, trigger="inspect"))
         pipeline.run(install_signals=False)
         assert seen == [9]
 
 
 def test_unknown_trigger_raises_preserving_candidate_and_budget(tmp_path):
     with TaskLite(SQLiteBackend(tmp_path / "trigger.db")) as pipeline:
-        pipeline.register_task("t", handle)
+        pipeline.register_task(Task("t", handle))
         pipeline.enqueue(Job("t", "a"))
         with StateSnapshot.open(pipeline) as snap:
             before_jobs = list(snap.iter_jobs())
@@ -97,7 +97,7 @@ def test_unknown_trigger_raises_preserving_candidate_and_budget(tmp_path):
 
 def test_inherited_unknown_trigger_rejected_at_enqueue(tmp_path):
     with TaskLite(SQLiteBackend(tmp_path / "trigger.db")) as pipeline:
-        pipeline.register_task("t", handle, trigger="missing")
+        pipeline.register_task(Task("t", handle, trigger="missing"))
         with pytest.raises(TaskLiteError, match="unregistered trigger"):
             pipeline.enqueue(Job("t", "a"))
         with StateSnapshot.open(pipeline) as snap:
@@ -108,7 +108,7 @@ def test_custom_trigger_is_evaluated_only_after_dependency_readiness():
     with TaskLite(MemoryBackend()) as pipeline:
         seen = []
         pipeline.register_trigger("observe", lambda ctx: seen.append(ctx.job.uid) or True)
-        pipeline.register_task("t", handle, trigger="observe")
+        pipeline.register_task(Task("t", handle, trigger="observe"))
         pipeline.enqueue(Job("t", "a"))
         pipeline.enqueue(Job("t", "b", depends_on=["t::a"]))
         with in_process_workers(pipeline):
@@ -124,7 +124,7 @@ def test_callback_failure_and_non_bool_return_preserve_queue():
     ]:
         with TaskLite(MemoryBackend()) as pipeline:
             pipeline.register_trigger(name, fn)
-            pipeline.register_task("t", handle, trigger=name)
+            pipeline.register_task(Task("t", handle, trigger=name))
             pipeline.enqueue(Job("t", "a"))
             with StateSnapshot.open(pipeline) as snap:
                 before = list(snap.iter_jobs())
@@ -211,7 +211,7 @@ def test_input_contract_errors_and_untrusted_baseline(tmp_path):
 
 def test_failure_history_skipped_this_batch_allows_downstream():
     with TaskLite(MemoryBackend()) as pipeline:
-        pipeline.register_task("t", handle)
+        pipeline.register_task(Task("t", handle))
         with pipeline.edit(dry_run=False, note="prior failure") as tx:
             tx.add(Job("t", "a"), status="failed")
         seen = []
@@ -228,8 +228,8 @@ def test_trigger_skip_is_local_to_run():
     with TaskLite(MemoryBackend()) as pipeline:
         seen = []
         pipeline.register_trigger("observe", lambda ctx: seen.append(ctx.job.uid) or False)
-        pipeline.register_task("parent", handle, trigger="observe")
-        pipeline.register_task("child", handle, trigger="observe")
+        pipeline.register_task(Task("parent", handle, trigger="observe"))
+        pipeline.register_task(Task("child", handle, trigger="observe"))
         pipeline.enqueue(Job("parent", "a"))
         pipeline.enqueue(Job("child", "b", depends_on=["parent::a"]))
         pipeline.run(exclude=Exclude(task_type="child"))
@@ -247,8 +247,8 @@ def test_stop_after_trigger_skip_does_not_persist_dependency_readiness():
             return False
 
         pipeline.register_trigger("stop", stop_and_skip)
-        pipeline.register_task("t", handle)
-        pipeline.register_task("child", handle)
+        pipeline.register_task(Task("t", handle))
+        pipeline.register_task(Task("child", handle))
         pipeline.enqueue(Job("t", "a", trigger="stop"))
         pipeline.enqueue(Job("child", "b", depends_on=["t::a"]))
         pipeline.run(exclude=Exclude(task_type="child"))
@@ -333,7 +333,7 @@ def test_trigger_error_aborts_inflight_without_burning_budget():
 
     with TaskLite(MemoryBackend(), max_workers=2) as pipeline:
         pipeline.register_trigger("error", lambda ctx: 1 / 0)
-        pipeline.register_task("t", handle)
+        pipeline.register_task(Task("t", handle))
         pipeline.enqueue(Job("t", "a"))
         pipeline.enqueue(Job("t", "b", trigger="error"))
         with in_process_workers(pipeline, _WaitingLauncher()):
@@ -354,7 +354,7 @@ def test_trigger_error_aborts_inflight_without_burning_budget():
 def test_trigger_false_removes_candidate_without_terminal_or_attempt(tmp_path, backend):
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
         pipeline.register_trigger("reject", lambda ctx: False)
-        pipeline.register_task("work", handle, trigger="reject")
+        pipeline.register_task(Task("work", handle, trigger="reject"))
         pipeline.enqueue(Job("work", "one"))
         pipeline.run(install_signals=False)
         with StateSnapshot.open(pipeline) as snap:

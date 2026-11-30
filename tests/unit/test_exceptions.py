@@ -9,7 +9,7 @@ import traceback
 import pytest
 
 import tasklite
-from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.backend import sqlite_backend as sqlite_backend_module
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 import tasklite.exceptions as exc_mod
@@ -99,7 +99,7 @@ def test_user_trigger_exception_keeps_identity_and_traceback(tmp_path, backend, 
 
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as pipeline:
         pipeline.register_trigger("custom", trigger)
-        pipeline.register_task("t", _handle, trigger="custom")
+        pipeline.register_task(Task("t", _handle, trigger="custom"))
         pipeline.enqueue(Job("t", "a"))
         with pytest.raises(error_type) as caught:
             pipeline.run(install_signals=False)

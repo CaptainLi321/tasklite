@@ -394,6 +394,7 @@ class EditTransaction:
     def add(
         self,
         job: Job,
+        /,
         *,
         status: Literal["pending", "succeeded", "failed"],
     ) -> None:
@@ -428,14 +429,15 @@ class EditTransaction:
 
     def replace(
         self,
-        old_uid: str,
+        job_uid: str,
         new_job: Job,
+        /,
         *,
         status: Literal["pending", "succeeded", "failed"] | None = None,
     ) -> None:
         """演进替换单个节点（可改名、改配置；status=None 继承原有效态，遗留 running 收敛为 failed）。"""
         self._require_active("replace")
-        valid_old = _validate_uid(old_uid, param_name="old_uid")
+        valid_old = _validate_uid(job_uid, param_name="job_uid")
         if not isinstance(new_job, Job):
             raise TaskLiteError(f"replace() expects a Job for new_job, got {type(new_job).__name__}")
         self._replace_batch([(valid_old, new_job)], status=status, caller="replace")
@@ -443,6 +445,7 @@ class EditTransaction:
     def replace_many(
         self,
         mapping: Mapping[str, Job],
+        /,
         *,
         status: Literal["pending", "succeeded", "failed"] | None = None,
     ) -> None:
@@ -596,14 +599,15 @@ class EditTransaction:
 
     def set_status(
         self,
-        uid: str,
+        job_uid: str,
         status: Literal["pending", "failed"],
+        /,
         *,
         recursive: bool,
     ) -> None:
         """纯状态流转（仅 pending/failed，零依赖 TaskRegistry，命中遗留 running 自动补写失败 Attempt）。"""
         self._require_active("set_status")
-        valid_uid = _validate_uid(uid)
+        valid_uid = _validate_uid(job_uid, param_name="job_uid")
         if type(status) is not str or status not in _VALID_SET_STATUSES:
             raise TaskLiteError(
                 f"set_status() status must be 'pending' or 'failed', got {status!r}"
@@ -648,7 +652,8 @@ class EditTransaction:
 
     def remove(
         self,
-        uid: str,
+        job_uid: str,
+        /,
         *,
         entries: Collection[Literal["queue", "successes", "failures"]] = (
             "queue",
@@ -659,7 +664,7 @@ class EditTransaction:
     ) -> int:
         """按字面从指定分区移除条目（零依赖 TaskRegistry，绝不删 attempts/磁盘文件或重置序列）。"""
         self._require_active("remove")
-        valid_uid = _validate_uid(uid)
+        valid_uid = _validate_uid(job_uid, param_name="job_uid")
         if type(recursive) is not bool:
             raise TaskLiteError(f"recursive must be a bool, got {type(recursive).__name__}")
         if not isinstance(entries, Collection) or isinstance(entries, (str, bytes)):

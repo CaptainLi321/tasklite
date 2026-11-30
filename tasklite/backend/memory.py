@@ -36,6 +36,7 @@ from .base import (
     validate_settlement_args,
 )
 from ..exceptions import TaskLiteError
+from ..models.records import AuthorizationRecord
 from ..models.state import job_uid_from_snapshot
 from ..utils.artifact import TargetType, evaluate_authorization
 
@@ -75,7 +76,7 @@ class InMemoryStateBackend(AbstractStateBackend):
         self._attempts: dict[int, dict[str, Any]] = {}
         self._attempt_seq = 1
         self._job_sequences: dict[str, int] = {}
-        self._authorizations: dict[str, dict[str, Any]] = {}
+        self._authorizations: dict[str, AuthorizationRecord] = {}
 
     @contextmanager
     def exclusive_access(self) -> Iterator[None]:
@@ -546,7 +547,7 @@ class InMemoryStateBackend(AbstractStateBackend):
 
     def _existing_auth_pairs(self) -> list[tuple[str, TargetType]]:
         return [
-            (rec["path"], cast(TargetType, rec["target_type"]))
+            (rec["path"], rec["target_type"])
             for rec in self._authorizations.values()
         ]
 
@@ -556,7 +557,7 @@ class InMemoryStateBackend(AbstractStateBackend):
         target_type: Literal["file", "directory"],
         *,
         authorized_at: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> AuthorizationRecord:
         norm_path = normalize_authorization_path(path)
         validated_type = validate_authorization_target_type(target_type, error_type=TaskLiteError)
         ts = resolve_authorized_at(authorized_at)
@@ -568,13 +569,17 @@ class InMemoryStateBackend(AbstractStateBackend):
             )
             if match.grant_conflict is not None:
                 raise TaskLiteError(match.grant_conflict)
-            record = {
+            record: AuthorizationRecord = {
                 "path": norm_path,
                 "target_type": validated_type,
                 "authorized_at": ts,
             }
             self._authorizations[norm_path] = record
-            return dict(record)
+            return {
+                "path": record["path"],
+                "target_type": record["target_type"],
+                "authorized_at": record["authorized_at"],
+            }
 
     def record_authorization(
         self,
@@ -600,9 +605,16 @@ class InMemoryStateBackend(AbstractStateBackend):
                 "authorized_at": ts,
             }
 
-    def list_authorizations(self) -> list[dict[str, Any]]:
+    def list_authorizations(self) -> list[AuthorizationRecord]:
         with self._lock:
-            records = [dict(rec) for rec in self._authorizations.values()]
+            records: list[AuthorizationRecord] = [
+                {
+                    "path": rec["path"],
+                    "target_type": rec["target_type"],
+                    "authorized_at": rec["authorized_at"],
+                }
+                for rec in self._authorizations.values()
+            ]
             return sorted(records, key=lambda r: (r["authorized_at"], r["path"]))
 
     def revoke_authorization(self, path: str) -> bool:

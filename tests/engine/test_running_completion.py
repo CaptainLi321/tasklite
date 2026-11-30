@@ -5,7 +5,7 @@ import traceback
 
 import pytest
 
-from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.resource import CapacityResource
 from tasklite.testing import (
     authorizer,
@@ -27,9 +27,9 @@ def test_pre_delete_failure_uses_one_completion(tmp_path, monkeypatch, fault):
     target = tmp_path / "target"
     target.write_text("business", encoding="utf-8")
     pipeline = TaskLite(MemoryBackend())
-    pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+    pipeline.register_resource(CapacityResource("disk", capacity=1))
     capacity = get_resource(pipeline, "disk")
-    pipeline.register_task("work", _success, resources={"disk": 1})
+    pipeline.register_task(Task("work", _success, resources={"disk": 1}))
     job = Job("work", "one", files={
         "target": FileSpec(target, role="cache", delete_existing=True, delete_on_failure=True),
     })
@@ -116,9 +116,9 @@ def test_launch_framework_fault_preserves_running_without_completion(tmp_path, m
     target = tmp_path / "target"
     target.write_text("business", encoding="utf-8")
     pipeline = TaskLite(MemoryBackend())
-    pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+    pipeline.register_resource(CapacityResource("disk", capacity=1))
     capacity = get_resource(pipeline, "disk")
-    pipeline.register_task("work", _success, resources={"disk": 1})
+    pipeline.register_task(Task("work", _success, resources={"disk": 1}))
     pipeline.enqueue(Job("work", "one", files={
         "target": FileSpec(target, role="cache", delete_existing=stage == "pre_delete_framework", delete_on_failure=True),
     }))
@@ -256,7 +256,7 @@ def test_pre_delete_failure_defers_completion_until_cleanup_authorization(tmp_pa
         decisions.append(kind)
         return True if kind == "file" else directory_decision[0]
 
-    pipeline.register_task("work", _success)
+    pipeline.register_task(Task("work", _success))
     pipeline.enqueue(Job("work", "one", files={
         "target": FileSpec(target, role="cache", delete_existing=True, delete_on_failure=True),
     }))
@@ -330,9 +330,9 @@ def test_stop_before_worker_start_rolls_back_without_result(tmp_path, monkeypatc
     target = tmp_path / "target"
     target.write_text("business", encoding="utf-8")
     pipeline = TaskLite(MemoryBackend())
-    pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+    pipeline.register_resource(CapacityResource("disk", capacity=1))
     capacity = get_resource(pipeline, "disk")
-    pipeline.register_task("work", _success, resources={"disk": 1})
+    pipeline.register_task(Task("work", _success, resources={"disk": 1}))
     pipeline.enqueue(Job("work", "one", files={
         "target": FileSpec(target, role="cache", delete_existing=True, delete_on_failure=True),
     }))
@@ -450,9 +450,9 @@ def test_completion_framework_fault_stops_batch_and_cached_results(
     fault_name = cached[0] if cached else "fault"
     later_name = "later" if fault_name == "fault" else "fault"
     pipeline = TaskLite(MemoryBackend(), max_workers=3)
-    pipeline.register_resource(CapacityResource("disk", max_capacity=3))
+    pipeline.register_resource(CapacityResource("disk", capacity=3))
     capacity = get_resource(pipeline, "disk")
-    pipeline.register_task("work", _replace_cache_with_directory, resources={"disk": 1})
+    pipeline.register_task(Task("work", _replace_cache_with_directory, resources={"disk": 1}))
     pipeline.enqueue(Job("work", "committed"))
     for name in ("fault", "later"):
         target = tmp_path / name
@@ -588,9 +588,9 @@ def test_running_snapshot_projects_queue_started_at_until_settlement(tmp_path, m
     # resource/pre_delete 在 sqlite 上校验双数据源一致；其余阶段在 memory 复用同契约
     backend = "sqlite" if stage in ("resource", "pre_delete") else "memory"
     with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as pipeline, ExitStack() as snapshots:
-        pipeline.register_resource(CapacityResource("disk", max_capacity=1))
+        pipeline.register_resource(CapacityResource("disk", capacity=1))
         capacity = get_resource(pipeline, "disk")
-        pipeline.register_task("work", _replace_cache_with_directory, resources={"disk": 1})
+        pipeline.register_task(Task("work", _replace_cache_with_directory, resources={"disk": 1}))
         pipeline.enqueue(Job("work", "committed", files={
             "cache": FileSpec(target, role="cache", delete_existing=True),
         }))
@@ -676,7 +676,7 @@ def test_running_snapshot_projects_queue_started_at_until_settlement(tmp_path, m
             return result
 
         tracking_launcher = _TrackingLauncher()
-        observed_capacity = _ObservingCapacity("disk", max_capacity=1) if stage == "resource" else capacity
+        observed_capacity = _ObservingCapacity("disk", capacity=1) if stage == "resource" else capacity
         with (
             in_process_workers(pipeline, tracking_launcher),
             inject_resource(pipeline, "disk", observed_capacity),

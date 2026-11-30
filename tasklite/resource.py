@@ -29,20 +29,20 @@ def _validate_interval_seconds(interval_seconds: float) -> float:
     return float(interval_seconds)
 
 
-def _validate_max_capacity(max_capacity: float) -> float:
-    if not isinstance(max_capacity, (int, float)) or isinstance(max_capacity, bool):
+def _validate_capacity(capacity: float) -> float:
+    if not isinstance(capacity, (int, float)) or isinstance(capacity, bool):
         raise TaskLiteError(
-            f"max_capacity must be a number, got {type(max_capacity).__name__} ({max_capacity!r})"
+            f"capacity must be a number, got {type(capacity).__name__} ({capacity!r})"
         )
-    if not math.isfinite(max_capacity) or max_capacity < 0:
-        raise TaskLiteError(f"max_capacity must be finite and >= 0, got {max_capacity!r}")
-    return float(max_capacity)
+    if not math.isfinite(capacity) or capacity < 0:
+        raise TaskLiteError(f"capacity must be finite and >= 0, got {capacity!r}")
+    return float(capacity)
 
 
 class IntervalResource:
     """间隔限流资源规格：每次获准后，下次获取至少等待 ``interval_seconds * amount``。"""
 
-    def __init__(self, name: str, *, interval_seconds: float) -> None:
+    def __init__(self, name: str, /, *, interval_seconds: float) -> None:
         self._name = _validate_resource_name(name)
         self._interval_seconds = _validate_interval_seconds(interval_seconds)
 
@@ -64,22 +64,22 @@ class IntervalResource:
 class CapacityResource:
     """容量并发资源规格：控制最大同时占用上限（如并发数或显存配额）。"""
 
-    def __init__(self, name: str, *, max_capacity: float) -> None:
+    def __init__(self, name: str, /, *, capacity: float) -> None:
         self._name = _validate_resource_name(name)
-        self._max_capacity = _validate_max_capacity(max_capacity)
+        self._capacity = _validate_capacity(capacity)
 
     @property
     def name(self) -> str:
         return self._name
 
     @property
-    def max_capacity(self) -> float:
-        return self._max_capacity
+    def capacity(self) -> float:
+        return self._capacity
 
     def __repr__(self) -> str:
         return (
             f"CapacityResource(name={self._name!r}, "
-            f"max_capacity={self._max_capacity})"
+            f"capacity={self._capacity})"
         )
 
 

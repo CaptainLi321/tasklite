@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from tasklite import (
+    Task,
     FileSpec,
     Job,
     MemoryBackend,
@@ -74,7 +75,7 @@ class TestEndToEnd:
     def test_success_lands_in_wall_with_attempt_trace(self, tmp_path):
         p = _make_pipeline(tmp_path)
         out_dir = str(tmp_path / "output")
-        p.register_task("work", ok_with_input_handler)
+        p.register_task(Task("work", ok_with_input_handler))
         p.enqueue(Job("work", "item_alpha", payload={"output_dir": out_dir}))
         with in_process_workers(p):
             res = p.run(install_signals=False)
@@ -94,7 +95,7 @@ class TestEndToEnd:
 
     def test_failure_lands_in_archive_with_attempt_trace(self, tmp_path):
         p = _make_pipeline(tmp_path)
-        p.register_task("work", explode_handler)
+        p.register_task(Task("work", explode_handler))
         p.enqueue(Job("work", "item_beta", max_retries_per_run=0))
         with in_process_workers(p):
             p.run(install_signals=False)
@@ -109,7 +110,7 @@ class TestEndToEnd:
 
     def test_transient_retry_exhaustion_trace(self, tmp_path):
         p = _make_pipeline(tmp_path)
-        p.register_task("work", always_transient_handler)
+        p.register_task(Task("work", always_transient_handler))
         p.enqueue(Job("work", "item_gamma", max_retries_per_run=2))
         with in_process_workers(p):
             p.run(install_signals=False)
@@ -126,7 +127,7 @@ class TestEndToEnd:
     def test_transient_recovery_second_attempt_succeeds(self, tmp_path):
         p = _make_pipeline(tmp_path)
         out_dir = str(tmp_path / "output")
-        p.register_task("work", flaky_first_attempt_handler)
+        p.register_task(Task("work", flaky_first_attempt_handler))
         p.enqueue(Job("work", "item_delta", payload={"output_dir": out_dir}, max_retries_per_run=3))
         with in_process_workers(p):
             res = p.run(install_signals=False)
@@ -142,7 +143,7 @@ class TestEndToEnd:
     def test_cross_process_retry_attempt_no_observed_by_handler(self, tmp_path):
         """跨真实子进程重试序号回归验证：handler 观察到自增的 job.attempt_no，且 job.to_dict() 不含该键。"""
         p = _make_pipeline(tmp_path, backend="sqlite")
-        p.register_task("work", attempt_aware_retry_handler)
+        p.register_task(Task("work", attempt_aware_retry_handler))
         p.enqueue(Job("work", "item_retry", max_retries_per_run=3))
         res = p.run(install_signals=False)
         p.stop()
@@ -159,7 +160,7 @@ class TestEndToEnd:
     def test_manual_requeue_runs_to_success(self, tmp_path):
         p = _make_pipeline(tmp_path)
         out_dir = str(tmp_path / "output")
-        p.register_task("work", fail_once_then_ok_handler)
+        p.register_task(Task("work", fail_once_then_ok_handler))
         p.enqueue(Job("work", "item_eps", payload={"k": "v", "output_dir": out_dir}, max_retries_per_run=0))
         with in_process_workers(p):
             p.run(install_signals=False)
@@ -189,7 +190,7 @@ class TestEndToEnd:
     def test_always_rerun_advances_attempt_number_and_success_count(self, tmp_path):
         p = _make_pipeline(tmp_path)
         out_dir = str(tmp_path / "output")
-        p.register_task("work", ok_with_input_handler)
+        p.register_task(Task("work", ok_with_input_handler))
         p.enqueue(Job("work", "item_eta", payload={"output_dir": out_dir}, trigger="always"))
         with in_process_workers(p):
             assert p.run(install_signals=False) is None
@@ -211,8 +212,8 @@ class TestEndToEnd:
     def test_six_step_contract_with_resource(self, tmp_path):
         p = _make_pipeline(tmp_path)
         out_dir = str(tmp_path / "output")
-        p.register_resource(CapacityResource("io_slots", max_capacity=4.0))
-        p.register_task("work", ok_with_input_handler)
+        p.register_resource(CapacityResource("io_slots", capacity=4.0))
+        p.register_task(Task("work", ok_with_input_handler))
         assert p.enqueue(Job("work", "step_one", payload={"output_dir": out_dir})) is True
         assert p.enqueue(Job("work", "step_two", payload={"output_dir": out_dir})) is True
         assert p.enqueue(Job("work", "step_one", payload={"output_dir": out_dir})) is False

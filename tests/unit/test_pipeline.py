@@ -189,7 +189,7 @@ class TestConstruction:
         assert spec.path == Path("nested/state.db")
         with TaskLite(spec) as p:
             assert p.closed is False
-            p.register_task("t", ok_handler)
+            p.register_task(Task("t", ok_handler))
             p.enqueue(Job("t", "a"))
         assert p.closed is True
         assert (tmp_path / "nested" / "state.db").exists()
@@ -198,7 +198,7 @@ class TestConstruction:
         monkeypatch.chdir(tmp_path)
         shared_spec = MemoryBackend()
         with TaskLite(shared_spec) as p1, TaskLite(shared_spec) as p2:
-            p1.register_task("t", ok_handler)
+            p1.register_task(Task("t", ok_handler))
             p1.enqueue(Job("t", "a"))
             with StateSnapshot.open(p1) as snap1, StateSnapshot.open(p2) as snap2:
                 row = snap1.get_job("t::a")
@@ -275,7 +275,7 @@ class TestConstruction:
 
         db = tmp_path / "existing.db"
         with TaskLite(SQLiteBackend(db)) as first:
-            first.register_task("work", ok_handler)
+            first.register_task(Task("work", ok_handler))
             first.enqueue(Job("work", "kept"))
 
         def fail_runtime(**_kwargs):
@@ -296,8 +296,8 @@ class TestConstruction:
                 make_pipeline(tmp_path, max_workers=bad)
 
         with make_pipeline(tmp_path, max_workers=7) as p:
-            p.register_task("fit", ok_handler, resources={"__workers__": 7.0})
-            p.register_task("over", ok_handler, resources={"__workers__": 8.0})
+            p.register_task(Task("fit", ok_handler, resources={"__workers__": 7.0}))
+            p.register_task(Task("over", ok_handler, resources={"__workers__": 8.0}))
             p.enqueue(Job("fit", "ok"))
             p.enqueue(Job("over", "fail"))
             with in_process_workers(p, make_instant_launcher()):
@@ -322,7 +322,7 @@ class TestConstruction:
 
     def test_close_and_context_manager_lifecycle(self):
         with TaskLite(MemoryBackend()) as p:
-            p.register_task("fast", ok_handler)
+            p.register_task(Task("fast", ok_handler))
             p.enqueue(Job("fast", "j1"))
             with StateSnapshot.open(p) as snap:
                 assert snap.get_job("fast::j1") is not None
@@ -330,8 +330,8 @@ class TestConstruction:
         for call in (
             lambda: p.enqueue(Job("fast", "j2")),
             lambda: p.run(),
-            lambda: p.register_task("fast2", ok_handler),
-            lambda: p.register_resource(CapacityResource("res", max_capacity=1.0)),
+            lambda: p.register_task(Task("fast2", ok_handler)),
+            lambda: p.register_resource(CapacityResource("res", capacity=1.0)),
             lambda: p.edit(),
             lambda: p.set_cursor("key", "val"),
             lambda: p.get_cursor("key"),
@@ -344,7 +344,7 @@ class TestConstruction:
 
     def test_close_during_run_rejected(self, tmp_path):
         p = make_pipeline(tmp_path)
-        p.register_task("fast", ok_handler)
+        p.register_task(Task("fast", ok_handler))
         p.enqueue(Job("fast", "j1"))
         with running(p):
             with pytest.raises(TaskLiteError, match="close.*run"):
@@ -354,7 +354,7 @@ class TestConstruction:
     def test_state_snapshot_independent_lifecycle_and_parity(self, tmp_path):
         db = tmp_path / "snap_test.db"
         p = TaskLite(SQLiteBackend(db))
-        p.register_task("t", ok_handler)
+        p.register_task(Task("t", ok_handler))
         p.enqueue(Job("t", "j1"))
         with StateSnapshot.open(p) as s1, StateSnapshot.open(db) as s2:
             assert s1.get_job("t::j1") == s2.get_job("t::j1")
@@ -378,8 +378,8 @@ class TestConstruction:
         db = tmp_path / "mutex.db"
         p1 = TaskLite(SQLiteBackend(db))
         p2 = TaskLite(SQLiteBackend(db))
-        p1.register_task("t", ok_handler)
-        p2.register_task("t", ok_handler)
+        p1.register_task(Task("t", ok_handler))
+        p2.register_task(Task("t", ok_handler))
         p1.enqueue(Job("t", "j1"))
         lock_fd = try_acquire_lock(db, timeout=0)
         assert lock_fd is not None
@@ -406,14 +406,14 @@ class TestRegisterTaskAndResource:
         with make_pipeline(tmp_path) as p:
             spec = Task("fetch", ok_handler, resources={"api": 1.0})
             p.register_task(spec)
-            p.register_task(
+            p.register_task(Task(
                 "upload",
                 ok_handler,
                 resources={"api": 2.0},
                 max_retries_per_run=1,
                 timeout_seconds=30,
                 trigger="always",
-            )
+            ))
             p.enqueue(Job("fetch", "f1"))
             p.enqueue(Job("upload", "u1"))
             with StateSnapshot.open(p) as snap:
@@ -428,55 +428,48 @@ class TestRegisterTaskAndResource:
     def test_register_task_validation_and_guards(self, tmp_path):
         with make_pipeline(tmp_path) as p:
             with pytest.raises(TypeError):
-                p.register_task("fetch", ok_handler, {"api": 1.0})  # type: ignore[misc]
-            with pytest.raises(TaskLiteError, match="handler is required"):
-                p.register_task("fetch")
+                p.register_task(Task("fetch", ok_handler, {"api": 1.0}))  # type: ignore[misc]
+            with pytest.raises(TaskLiteError, match="Task instance"):
+                p.register_task("fetch")  # type: ignore[arg-type]
+            with pytest.raises(TypeError):
+                p.register_task("fetch", ok_handler)  # type: ignore[call-arg]
+            with pytest.raises(TypeError):
+                p.register_task(task=Task("fetch", ok_handler))  # type: ignore[call-arg]
             with pytest.raises(TaskLiteError, match="non-empty str"):
-                p.register_task("", ok_handler)
-            p.register_task("fe::tch", ok_handler)
+                p.register_task(Task("", ok_handler))
+            p.register_task(Task("fe::tch", ok_handler))
             assert p.enqueue(Job("fe::tch", "1")) is True
 
-            for handler in (ok_handler, None):
-                with pytest.raises(TaskLiteError, match="extra spec"):
-                    p.register_task(Task("fetch", ok_handler), handler=handler)
-            with pytest.raises(TaskLiteError, match="extra spec"):
-                p.register_task(Task("fetch", ok_handler), resources={"a": 1})
-            with pytest.raises(TaskLiteError, match="extra spec"):
-                p.register_task(Task("fetch", ok_handler), max_retries_per_run=0)
-            with pytest.raises(TaskLiteError, match="extra spec"):
-                p.register_task(Task("fetch", ok_handler), max_retries_per_run=3)
-            with pytest.raises(TaskLiteError, match="extra spec"):
-                p.register_task(Task("fetch", ok_handler), timeout_seconds=60)
-            with pytest.raises(TaskLiteError, match="extra spec"):
-                p.register_task(Task("fetch", ok_handler), trigger="once")
             with pytest.raises(TypeError):
-                p.register_task("fetch", ok_handler, payload_schema=dict)  # type: ignore[call-arg]
+                p.register_task(Task("fetch", ok_handler), resources={"a": 1})  # type: ignore[call-arg]
+            with pytest.raises(TypeError):
+                p.register_task(Task("fetch", ok_handler, payload_schema=dict))  # type: ignore[call-arg]
 
-            p.register_task("fetch", ok_handler)
+            p.register_task(Task("fetch", ok_handler))
             with pytest.raises(TaskLiteError, match="already registered"):
-                p.register_task("fetch", ok_handler)
+                p.register_task(Task("fetch", ok_handler))
             with running(p):
                 with pytest.raises(TaskLiteError, match="register_task"):
-                    p.register_task("another", ok_handler)
+                    p.register_task(Task("another", ok_handler))
 
     def test_register_resource_validation_and_guards(self, tmp_path):
         with make_pipeline(tmp_path) as p:
             p.register_resource(IntervalResource("api", interval_seconds=0.5))
             with pytest.raises(TaskLiteError, match="already registered"):
-                p.register_resource(CapacityResource("api", max_capacity=2.0))
+                p.register_resource(CapacityResource("api", capacity=2.0))
             with pytest.raises(TaskLiteError, match="Resource instance"):
                 p.register_resource("api")  # type: ignore[arg-type]
             with pytest.raises(TaskLiteError, match="internal worker resource"):
-                p.register_resource(CapacityResource("__workers__", max_capacity=9.0))
+                p.register_resource(CapacityResource("__workers__", capacity=9.0))
             with running(p):
                 with pytest.raises(TaskLiteError, match="register_resource"):
-                    p.register_resource(CapacityResource("gpu", max_capacity=1.0))
+                    p.register_resource(CapacityResource("gpu", capacity=1.0))
 
     def test_task_trigger_defaults_and_removed_register_transient(self, tmp_path):
         with make_pipeline(tmp_path) as p:
             assert not hasattr(p, "register_transient_exception")
-            p.register_task("discover", ok_handler, trigger="always")
-            p.register_task("fetch", ok_handler)
+            p.register_task(Task("discover", ok_handler, trigger="always"))
+            p.register_task(Task("fetch", ok_handler))
             p.enqueue(Job("discover", "scan"))
             p.enqueue(Job("discover", "scan_once", trigger="once"))
             p.enqueue(Job("fetch", "a"))
@@ -499,14 +492,14 @@ class TestEnqueue:
                 assert list(snap.iter_jobs()) == []
                 assert list(snap.iter_attempts()) == []
 
-            p.register_task("missing", ok_handler)
+            p.register_task(Task("missing", ok_handler))
             assert p.enqueue(job) is True
             with StateSnapshot.open(p) as snap:
                 assert [row["job"]["job_id"] for row in snap.iter_jobs(status="pending")] == ["a"]
 
     def test_unavailable_resource_allowed_and_bad_args_rejected(self, tmp_path):
         with make_pipeline(tmp_path) as p:
-            p.register_task("fetch", ok_handler, resources={"gpu": 1.0})
+            p.register_task(Task("fetch", ok_handler, resources={"gpu": 1.0}))
             assert p.enqueue(Job("fetch", "a")) is True
             with StateSnapshot.open(p) as snap:
                 assert snap.get_job("fetch::a")["job"]["resources"]["gpu"] == 1.0  # type: ignore[index]
@@ -521,14 +514,14 @@ class TestEnqueue:
 
     def test_same_uid_idempotency_and_config_conflict(self, tmp_path):
         with make_pipeline(tmp_path) as p:
-            p.register_task(
+            p.register_task(Task(
                 "fetch",
                 ok_handler,
                 resources={"gpu": 1.0},
                 max_retries_per_run=5,
                 timeout_seconds=120,
                 trigger="once",
-            )
+            ))
             assert p.enqueue(Job("fetch", "a")) is True
             assert (
                 p.enqueue(
@@ -550,7 +543,7 @@ class TestEnqueue:
                 assert len(list(snap.iter_jobs(status="pending"))) == 1
 
         with make_pipeline(tmp_path) as p2:
-            p2.register_task("fetch", ok_handler, resources={"gpu": 1.0})
+            p2.register_task(Task("fetch", ok_handler, resources={"gpu": 1.0}))
             assert p2.enqueue(Job("fetch", "a", payload={"x": 1})) is True
             for conflicting_job in (
                 Job("fetch", "a", payload={"x": 2}),
@@ -569,7 +562,7 @@ class TestEnqueue:
     def test_mutating_submitted_payload_or_resources_does_not_pollute_snapshot(self, tmp_path):
         with make_pipeline(tmp_path) as p:
             task_res = {"cpu": 2.0}
-            p.register_task("fetch", ok_handler, resources=task_res)
+            p.register_task(Task("fetch", ok_handler, resources=task_res))
             src_payload = {"nested": {"items": [1, 2]}}
             src_resources = {"gpu": 1.0}
             job = Job("fetch", "a", payload=src_payload, resources=src_resources)
@@ -597,7 +590,7 @@ class TestEnqueue:
 
         monkeypatch.chdir(dir_a)
         with make_pipeline(tmp_path / "state") as p:
-            p.register_task("fetch", ok_handler)
+            p.register_task(Task("fetch", ok_handler))
             monkeypatch.chdir(dir_b)
             job = Job(
                 "fetch",
@@ -645,8 +638,8 @@ class TestEnqueue:
     ):
         monkeypatch.chdir(tmp_path)
         with make_pipeline(tmp_path) as p:
-            p.register_task("generate", publish_report_handler)
-            p.register_task("process", ok_handler)
+            p.register_task(Task("generate", publish_report_handler))
+            p.register_task(Task("process", ok_handler))
             p.enqueue(Job("generate", "001"))
             with in_process_workers(p):
                 p.run(install_signals=False)
@@ -722,30 +715,30 @@ class TestEnqueue:
         """跨次恢复 pending 不套用新 Task 默认。"""
         db_path = tmp_path / "recover.db"
         with TaskLite(SQLiteBackend(db_path), max_workers=1) as p1:
-            p1.register_resource(CapacityResource("gpu", max_capacity=2.0))
-            p1.register_task(
+            p1.register_resource(CapacityResource("gpu", capacity=2.0))
+            p1.register_task(Task(
                 "fetch",
                 ok_handler,
                 resources={"gpu": 1.0},
                 max_retries_per_run=1,
                 timeout_seconds=15,
                 trigger="once",
-            )
+            ))
             assert p1.enqueue(Job("fetch", "a")) is True
             p1.stop()
 
         observed: list[dict[str, Any]] = []
 
         with TaskLite(SQLiteBackend(db_path), max_workers=1) as p2:
-            p2.register_resource(CapacityResource("gpu", max_capacity=2.0))
-            p2.register_task(
+            p2.register_resource(CapacityResource("gpu", capacity=2.0))
+            p2.register_task(Task(
                 "fetch",
                 ok_handler,
                 resources={"gpu": 2.0, "extra_vram": 99.0},
                 max_retries_per_run=9,
                 timeout_seconds=999,
                 trigger="always",
-            )
+            ))
             with in_process_workers(
                 p2,
                 make_instant_launcher(on_prepare=lambda spec: observed.append(spec.job.to_dict())),
@@ -761,7 +754,7 @@ class TestEnqueue:
 
     def test_wall_hit_intake_and_run_guard(self, tmp_path):
         with make_pipeline(tmp_path) as p:
-            p.register_task("fetch", ok_handler)
+            p.register_task(Task("fetch", ok_handler))
             with p.edit(dry_run=False) as tx:
                 tx.add(Job("fetch", "done"), status="succeeded")
             assert p.enqueue(Job("fetch", "done")) is True
@@ -782,8 +775,8 @@ class TestSixStepAndSchedulingContract:
 
     def test_full_six_step_flow_and_reentry_guard(self, tmp_path):
         with make_pipeline(tmp_path) as p:
-            p.register_resource(CapacityResource("gpu", max_capacity=2.0))
-            p.register_task("fetch", ok_handler, resources={"gpu": 1.0})
+            p.register_resource(CapacityResource("gpu", capacity=2.0))
+            p.register_task(Task("fetch", ok_handler, resources={"gpu": 1.0}))
             p.enqueue(Job("fetch", "a"))
             p.enqueue(Job("fetch", "b"))
 
@@ -804,7 +797,7 @@ class TestSixStepAndSchedulingContract:
     def test_is_running_flag_lifecycle(self, tmp_path):
         with make_pipeline(tmp_path) as p:
             assert p.is_running is False
-            p.register_task("fetch", ok_handler)
+            p.register_task(Task("fetch", ok_handler))
             p.enqueue(Job("fetch", "a"))
             observed: list[bool] = []
 
@@ -824,7 +817,7 @@ class TestSixStepAndSchedulingContract:
 
         order: list[str] = []
         with make_pipeline(tmp_path) as p:
-            p.register_task("fetch", ok_handler)
+            p.register_task(Task("fetch", ok_handler))
             for jid in ("a", "b", "c"):
                 p.enqueue(Job("fetch", jid))
             with in_process_workers(p, make_instant_launcher(recorder=order)):
@@ -833,7 +826,7 @@ class TestSixStepAndSchedulingContract:
 
         requeue_order: list[str] = []
         with make_pipeline(tmp_path, max_workers=1) as p2:
-            p2.register_task("fetch", ok_handler)
+            p2.register_task(Task("fetch", ok_handler))
             p2.enqueue(Job("fetch", "flaky", max_retries_per_run=1))
             p2.enqueue(Job("fetch", "later"))
             with in_process_workers(
@@ -852,7 +845,7 @@ class TestManageApisAndRunOptions:
 
     def test_edit_cursors_and_guards(self, tmp_path):
         with make_pipeline(tmp_path) as p:
-            p.register_task("fetch", ok_handler)
+            p.register_task(Task("fetch", ok_handler))
             with p.edit(dry_run=False) as tx:
                 tx.add(Job("fetch", "bad"), status="failed")
             with StateSnapshot.open(p) as snap:

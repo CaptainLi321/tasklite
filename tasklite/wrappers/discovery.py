@@ -128,7 +128,7 @@ from typing import Any, Protocol
 
 from ..exceptions import TaskLiteError
 from ..models.result import TaskResult
-from ..models.task import validate_task_type, validate_trigger
+from ..models.task import Task, validate_task_type, validate_trigger
 from ..utils.encoding import encode_content_id
 from ..utils.jsonutil import dumps as _json_dumps, loads as _json_loads
 
@@ -161,26 +161,19 @@ class DiscoveryContext(Protocol):
     本模块不要求也不探测任何成败集合或私有字段。
     """
 
-    def get_cursor(self, key: str) -> str | None: ...
-    def set_cursor(self, key: str, value: str | None) -> None: ...
+    def get_cursor(self, key: str, /) -> str | None: ...
+    def set_cursor(self, key: str, value: str | None, /) -> None: ...
 
 
 class DiscoveryHost(Protocol):
     """``register_discovery`` 对宿主框架的全部要求（框架无关协议）。
 
-    宿主只需提供 register_task，并接纳 trigger 默认规格。
+    宿主只需提供 register_task(Task, /)。
     TaskLite 的实现是框架默认适配，但任何实现本协议的对象都可以
     直接使用 ``register_discovery``。
     """
 
-    def register_task(
-        self,
-        task_type: str,
-        handler: Callable[..., Any],
-        *,
-        resources: dict[str, float] | None = None,
-        trigger: str = "always",
-    ) -> None: ...
+    def register_task(self, task: Task, /) -> None: ...
 
 
 class DiscoveryHandler:
@@ -618,10 +611,12 @@ def register_discovery(
     )
     # 框架无关适配：只调用宿主公开注册协议，不触碰私有字段或内部注册表。
     host.register_task(
-        task_type,
-        handler,
-        resources=resources,
-        trigger=trigger,
+        Task(
+            task_type,
+            handler,
+            resources=resources,
+            trigger=trigger,
+        )
     )
 
 

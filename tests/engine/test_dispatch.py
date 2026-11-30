@@ -46,7 +46,7 @@ class DispatchEnv:
     def __init__(self, tmp_path, *, capacity: float = 2.0, extra_resources=None):
 
         resources_map = {
-            "__workers__": CapacityResource("__workers__", max_capacity=capacity),
+            "__workers__": CapacityResource("__workers__", capacity=capacity),
         }
         if extra_resources:
             resources_map.update(extra_resources)

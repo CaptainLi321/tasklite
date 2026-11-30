@@ -35,6 +35,7 @@ from .base import (
     validate_settlement_args,
 )
 from ..exceptions import TaskLiteError
+from ..models.records import AuthorizationRecord
 from ..models.state import job_uid_from_snapshot
 from ..utils.artifact import TargetType, evaluate_authorization
 from ..utils.jsonutil import dumps, loads
@@ -947,7 +948,7 @@ class SQLiteStateBackend(AbstractStateBackend):
         target_type: Literal["file", "directory"],
         *,
         authorized_at: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> AuthorizationRecord:
         norm_path = normalize_authorization_path(path)
         validated_type = validate_authorization_target_type(target_type, error_type=TaskLiteError)
         ts = resolve_authorized_at(authorized_at)
@@ -994,13 +995,17 @@ class SQLiteStateBackend(AbstractStateBackend):
                 (norm_path, validated_type, ts),
             )
 
-    def list_authorizations(self) -> list[dict[str, Any]]:
+    def list_authorizations(self) -> list[AuthorizationRecord]:
         with self._get_conn() as conn:
             cur = conn.execute(
                 'SELECT path, target_type, authorized_at FROM authorizations ORDER BY authorized_at ASC, path ASC'
             )
             return [
-                {"path": row[0], "target_type": row[1], "authorized_at": row[2]}
+                {
+                    "path": str(row[0]),
+                    "target_type": cast(TargetType, row[1]),
+                    "authorized_at": str(row[2]),
+                }
                 for row in cur.fetchall()
             ]
 

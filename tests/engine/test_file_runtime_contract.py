@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from tasklite import (
+    Task,
     FileSpec,
     Job,
     MemoryBackend,
@@ -62,8 +63,8 @@ def test_from_output_reference_and_resolution(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     p = TaskLite(MemoryBackend())
-    p.register_task("producer", _producer_handler)
-    p.register_task("consumer", _consumer_handler)
+    p.register_task(Task("producer", _producer_handler))
+    p.register_task(Task("consumer", _consumer_handler))
 
     producer_job = Job("producer", "p1")
     consumer_job = Job(
@@ -97,8 +98,8 @@ def test_from_output_unpublished_name_fails_immediately(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     p = TaskLite(MemoryBackend())
-    p.register_task("producer", _producer_handler)
-    p.register_task("consumer", _consumer_handler)
+    p.register_task(Task("producer", _producer_handler))
+    p.register_task(Task("consumer", _consumer_handler))
 
     producer_job = Job("producer", "p1")
     consumer_job = Job(
@@ -124,8 +125,8 @@ def test_from_output_missing_disk_input_fails_immediately(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     p = TaskLite(MemoryBackend())
-    p.register_task("producer", _producer_handler)
-    p.register_task("consumer", _consumer_handler)
+    p.register_task(Task("producer", _producer_handler))
+    p.register_task(Task("consumer", _consumer_handler))
 
     producer_job = Job("producer", "p1")
     consumer_job = Job(
@@ -174,7 +175,7 @@ def test_duplicate_declaration_idempotent_and_conflict(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     p = TaskLite(MemoryBackend())
-    p.register_task("idem", _idempotent_handler)
+    p.register_task(Task("idem", _idempotent_handler))
     p.enqueue(Job("idem", "j1"))
     with in_process_workers(p):
         p.run(install_signals=False)
@@ -202,7 +203,7 @@ def test_input_role_cleanup_policies(tmp_path, monkeypatch):
     in_file.write_text("temporary input", encoding="utf-8")
 
     p = TaskLite(MemoryBackend())
-    p.register_task("clean_task", _clean_input_handler)
+    p.register_task(Task("clean_task", _clean_input_handler))
     p.enqueue(Job("clean_task", "c1"))
     with in_process_workers(p):
         p.run(install_signals=False)
@@ -228,8 +229,8 @@ def test_success_cleanup_failure_blocks_success_spawn_and_cursor(tmp_path, monke
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     p = TaskLite(MemoryBackend())
-    p.register_task("fail_clean", _fail_cleanup_handler)
-    p.register_task("spawned", _noop_handler)
+    p.register_task(Task("fail_clean", _fail_cleanup_handler))
+    p.register_task(Task("spawned", _noop_handler))
     p.enqueue(Job("fail_clean", "fc1"))
 
     with in_process_workers(p), cleanup_hook(p, cleanup_error("清理故障")):
@@ -265,7 +266,7 @@ def test_failure_cleanup_failure_preserves_original_cause(tmp_path, monkeypatch,
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     p = TaskLite(MemoryBackend())
-    p.register_task("failing", _failing_handler)
+    p.register_task(Task("failing", _failing_handler))
     p.enqueue(Job("failing", "f1"))
 
     with in_process_workers(p), cleanup_hook(p, cleanup_error("I/O error during cleanup")):
@@ -301,9 +302,9 @@ def test_authorization_denied_reverts_to_pending_and_excludes_downstream(tmp_pat
     """拒绝期间其他在途可结算；受阻 worker 结束后才回 pending，同 Run 不重复派发。"""
     monkeypatch.chdir(tmp_path)
     p = TaskLite(MemoryBackend())
-    p.register_task("protected", _auth_denied_handler)
-    p.register_task("downstream", _noop_handler)
-    p.register_task("independent", _noop_handler)
+    p.register_task(Task("protected", _auth_denied_handler))
+    p.register_task(Task("downstream", _noop_handler))
+    p.register_task(Task("independent", _noop_handler))
 
     p.enqueue(Job("protected", "p1"))
     p.enqueue(Job("downstream", "d1", depends_on=["protected::p1"]))
@@ -336,7 +337,7 @@ def test_different_output_names_may_share_or_overlap_paths(tmp_path, dynamic):
     """不同文件名允许共用路径或父子路径，结算必须完整发布全部名称。"""
     root = tmp_path / "bundle"
     p = TaskLite(MemoryBackend())
-    p.register_task("work", _overlapping_outputs_handler)
+    p.register_task(Task("work", _overlapping_outputs_handler))
     files = {"report": FileSpec(root / "report", role="output")}
     if not dynamic:
         files.update(alias=FileSpec(root / "report", role="output"), directory=FileSpec(root, role="output"))
@@ -376,7 +377,7 @@ def test_approved_waiting_declaration_cleanup_error_fails_job(
     target.write_text("valuable")
     p = TaskLite(MemoryBackend())
     decisions = iter([None, True] if wait else [True])
-    p.register_task("work", _dynamic_delete_handler)
+    p.register_task(Task("work", _dynamic_delete_handler))
     p.enqueue(Job("work", "one", payload={"path": str(target)}))
     with authorizer(p, lambda *args: next(decisions)), cleanup_hook(p, cleanup_error("清理磁盘拒绝写入")):
         p.run(install_signals=False)
@@ -403,7 +404,7 @@ def test_pre_dispatch_cleanup_failure_settles_without_starting_worker(
     target.write_text("valuable", encoding="utf-8")
     marker = tmp_path / "started"
     p = TaskLite(MemoryBackend())
-    p.register_task("work", _marker_handler)
+    p.register_task(Task("work", _marker_handler))
     p.enqueue(Job(
         "work",
         "one",
@@ -435,7 +436,7 @@ def test_pre_dispatch_removes_broken_symlink(tmp_path, monkeypatch):
     link.symlink_to(tmp_path / "missing-target")
     marker = tmp_path / "started"
     p = TaskLite(MemoryBackend())
-    p.register_task("work", _marker_handler)
+    p.register_task(Task("work", _marker_handler))
     p.enqueue(Job(
         "work",
         "one",
@@ -459,7 +460,7 @@ def test_mark_running_failure_keeps_file_and_worker_unstarted(tmp_path, monkeypa
     target.write_text("valuable", encoding="utf-8")
     marker = tmp_path / "started"
     p = TaskLite(MemoryBackend())
-    p.register_task("work", _marker_handler)
+    p.register_task(Task("work", _marker_handler))
     p.enqueue(Job(
         "work",
         "one",
@@ -504,9 +505,9 @@ def test_worker_start_failure_releases_resources_after_running_commit(tmp_path, 
     monkeypatch.chdir(tmp_path)
     marker = tmp_path / "started"
     p = TaskLite(MemoryBackend())
-    capacity = CapacityResource("slot", max_capacity=1.0)
+    capacity = CapacityResource("slot", capacity=1.0)
     p.register_resource(capacity)
-    p.register_task("work", _marker_handler, resources={"slot": 1.0})
+    p.register_task(Task("work", _marker_handler, resources={"slot": 1.0}))
     p.enqueue(Job("work", "one", payload={"marker": str(marker)}))
 
     with in_process_workers(p), patch.object(
@@ -538,7 +539,7 @@ def test_retry_cleanup_failure_settles_once_without_retry(tmp_path, monkeypatch,
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TASKLITE_DANGEROUS_AUTO_APPROVE", "1")
     p = TaskLite(MemoryBackend())
-    p.register_task("retry", _retry_cleanup_handler)
+    p.register_task(Task("retry", _retry_cleanup_handler))
     p.enqueue(Job("retry", "one", max_retries_per_run=3))
 
     with in_process_workers(p), cleanup_hook(p, cleanup_error("重试清理故障")):
@@ -562,10 +563,10 @@ def test_pre_dispatch_authorization_waits_without_holding_resources(tmp_path, mo
     target = tmp_path / "target"
     target.write_text("valuable")
     p = TaskLite(MemoryBackend(), max_workers=2)
-    p.register_resource(CapacityResource("disk", max_capacity=1))
+    p.register_resource(CapacityResource("disk", capacity=1))
     resource = get_resource(p, "disk")
-    p.register_task("independent", _noop_handler)
-    p.register_task("protected", _noop_handler, resources={"disk": 1})
+    p.register_task(Task("independent", _noop_handler))
+    p.register_task(Task("protected", _noop_handler, resources={"disk": 1}))
     calls = []
     scheduler = p._runtime.scheduler
     scan = scheduler.scan_next_runnable
@@ -613,7 +614,7 @@ def test_removed_file_declaration_cannot_delete_without_authorization(tmp_path, 
     target.write_text("valuable")
     p = TaskLite(MemoryBackend())
     calls = []
-    p.register_task("work", _legacy_delete_handler)
+    p.register_task(Task("work", _legacy_delete_handler))
     p.enqueue(Job("work", "one", payload={"path": str(target), "method": method}))
     with in_process_workers(p), authorizer(p, lambda *args: calls.append(args) or False):
         p.run(install_signals=False)
@@ -644,7 +645,7 @@ def test_removed_output_message_cannot_authorize_cleanup(tmp_path, monkeypatch):
     target = tmp_path / "valuable"
     target.write_text("valuable")
     with TaskLite(MemoryBackend()) as p:
-        p.register_task("work", _legacy_output_message_handler)
+        p.register_task(Task("work", _legacy_output_message_handler))
         p.enqueue(Job("work", "one", payload={"path": str(target)}))
         with in_process_workers(p), authorizer(p, lambda *args: False):
             with pytest.raises(ValueError, match="unknown worker pipe message kind"):
@@ -689,7 +690,7 @@ def test_output_delete_on_success_allows_worker_rename(tmp_path, monkeypatch, mo
         }
 
     with TaskLite(MemoryBackend()) as pipeline:
-        pipeline.register_task("worker_task", _rename_output_handler)
+        pipeline.register_task(Task("worker_task", _rename_output_handler))
         pipeline.enqueue(Job(
             "worker_task",
             "j1",
@@ -732,7 +733,7 @@ def test_output_without_delete_on_success_missing_fails(tmp_path, monkeypatch, m
         }
 
     with TaskLite(MemoryBackend()) as pipeline:
-        pipeline.register_task("worker_task", _rename_output_handler)
+        pipeline.register_task(Task("worker_task", _rename_output_handler))
         pipeline.enqueue(Job(
             "worker_task",
             "j1",

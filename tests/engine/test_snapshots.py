@@ -490,7 +490,7 @@ def test_predispatch_failure_owns_current_result_and_configuration(
     source = tmp_path / "input"
     source.write_text("输入")
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
-        p.register_task("process", terminal_result_handler, trigger="always")
+        p.register_task(Task("process", terminal_result_handler, trigger="always"))
         attempts = []
         if prior is not None:
             p.enqueue(Job("process", "one", payload={"mode": prior}))
@@ -541,7 +541,7 @@ def test_predispatch_failure_owns_current_result_and_configuration(
 @pytest.mark.parametrize("mode", ["failure", "retry"])
 def test_executed_failure_retains_own_facts_after_attempt_cleanup(tmp_path, backend, mode):
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
-        p.register_task("process", terminal_result_handler, trigger="always")
+        p.register_task(Task("process", terminal_result_handler, trigger="always"))
         output = tmp_path / "output"
         p.enqueue(Job("process", "one", payload={"mode": mode}, max_retries_per_run=0,
                       files={"output": FileSpec(output, role="output")}))
@@ -568,7 +568,7 @@ def test_executed_failure_retains_own_facts_after_attempt_cleanup(tmp_path, back
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])
 def test_cascaded_failure_keeps_current_config_and_settlement(tmp_path, monkeypatch, backend):
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
-        p.register_task("process", terminal_result_handler)
+        p.register_task(Task("process", terminal_result_handler))
         parent = Job("process", "parent", payload={"mode": "failure"})
         child = Job("process", "child", payload={"mode": "success"}, depends_on=[parent.uid])
         p.enqueue(parent)
@@ -592,7 +592,7 @@ def test_cascaded_failure_keeps_current_config_and_settlement(tmp_path, monkeypa
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])
 def test_manual_failure_and_record_deletion_do_not_reuse_execution_history(tmp_path, backend):
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
-        p.register_task("process", terminal_result_handler)
+        p.register_task(Task("process", terminal_result_handler))
         job = Job("process", "one", payload={"mode": "success"})
         p.enqueue(job)
         with in_process_workers(p):
@@ -618,7 +618,7 @@ def test_manual_failure_and_record_deletion_do_not_reuse_execution_history(tmp_p
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])
 def test_running_recovery_current_failure_is_self_contained(tmp_path, backend):
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
-        p.register_task("process", terminal_result_handler)
+        p.register_task(Task("process", terminal_result_handler))
         job = Job("process", "one", payload={"mode": "success"},
                   files={"out": FileSpec(tmp_path / "out", role="output")})
         p.enqueue(job)
@@ -647,8 +647,8 @@ def test_bulk_predispatch_failure_preserves_config_and_current_settlement(tmp_pa
     from tasklite.resource import CapacityResource
 
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
-        p.register_resource(CapacityResource("capacity", max_capacity=1))
-        p.register_task("process", terminal_result_handler)
+        p.register_resource(CapacityResource("capacity", capacity=1))
+        p.register_task(Task("process", terminal_result_handler))
         job = Job("process", "one", payload={"mode": "success"}, resources={"capacity": 2})
         p.enqueue(job)
         with in_process_workers(p):
@@ -691,7 +691,7 @@ def test_current_terminal_record_ignores_later_authorization_attempt(
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
         gate = [True]
         p.register_trigger("gate", lambda ctx: gate[0])
-        p.register_task("process", authorization_stopped_result_handler, trigger="gate")
+        p.register_task(Task("process", authorization_stopped_result_handler, trigger="gate"))
         uid = "process::one"
         p.enqueue(Job("process", "one", payload={"mode": prior, "path": str(target)},
                       timeout_seconds=17, max_retries_per_run=2))
@@ -754,7 +754,7 @@ def test_current_terminal_record_ignores_later_authorization_attempt(
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])
 def test_manual_success_does_not_reuse_execution_facts(tmp_path, backend):
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
-        p.register_task("process", terminal_result_handler)
+        p.register_task(Task("process", terminal_result_handler))
         job = Job("process", "one", payload={"mode": "success"})
         p.enqueue(job)
         with in_process_workers(p):
@@ -781,7 +781,7 @@ class TestQueueStartedAtProjection:
     def test_running_projects_started_at_and_pending_is_always_none(self, tmp_path, backend, mode):
         db_path = tmp_path / f"started_{backend}_{mode}.db"
         with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as p:
-            p.register_task("process", dummy_handler)
+            p.register_task(Task("process", dummy_handler))
             j_run = Job("process", "running_one")
             j_pend = Job("process", "pending_one")
             p.enqueue(j_run)
@@ -845,7 +845,7 @@ class TestStateSnapshotCopyMode:
     ):
         db_path = tmp_path / "copy_release.db"
         with TaskLite(SQLiteBackend(db_path)) as p:
-            p.register_task("process", dummy_handler)
+            p.register_task(Task("process", dummy_handler))
             p.enqueue(Job("process", "j1", payload={"v": 1}))
 
             real_connect = sqlite3.connect
@@ -905,7 +905,7 @@ class TestStateSnapshotCopyMode:
 
         db_path = tmp_path / "lazy_json.db"
         with TaskLite(SQLiteBackend(db_path)) as p:
-            p.register_task("process", terminal_result_handler)
+            p.register_task(Task("process", terminal_result_handler))
             for idx in range(5):
                 p.enqueue(Job("process", f"ok_{idx}", payload={"mode": "success", "n": idx}))
             p.enqueue(Job("process", "bad_0", payload={"mode": "failure"}))
@@ -947,8 +947,8 @@ class TestStateSnapshotCopyMode:
     def test_copy_and_lazy_modes_are_100_percent_identical(self, tmp_path, backend):
         db_path = tmp_path / f"parity_{backend}.db"
         with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as p:
-            p.register_task("process", retry_then_succeed_handler)
-            p.register_task("generate", terminal_result_handler)
+            p.register_task(Task("process", retry_then_succeed_handler))
+            p.register_task(Task("generate", terminal_result_handler))
             p.enqueue(Job("process", "ok", max_retries_per_run=5))
             p.enqueue(Job("generate", "bad", payload={"mode": "failure"}))
             with in_process_workers(p):
@@ -982,7 +982,7 @@ class TestStateSnapshotCopyMode:
 
     def test_memory_shallow_attempts_isolation_across_mutations_and_edit(self):
         with TaskLite(MemoryBackend()) as p:
-            p.register_task("process", retry_then_succeed_handler)
+            p.register_task(Task("process", retry_then_succeed_handler))
             p.enqueue(Job("process", "j1", payload={"nested": {"k": 1}}, max_retries_per_run=5))
             with in_process_workers(p):
                 p.run(install_signals=False)
@@ -1013,7 +1013,7 @@ class TestStateSnapshotCopyMode:
         """mode='copy' 打开后立刻释放句柄，删除或覆盖源 DB 文件后快照仍完整可读。"""
         db_path = tmp_path / "replaceable.db"
         with TaskLite(SQLiteBackend(db_path)) as p:
-            p.register_task("process", retry_then_succeed_handler)
+            p.register_task(Task("process", retry_then_succeed_handler))
             p.enqueue(Job("process", "item", max_retries_per_run=5))
             with in_process_workers(p):
                 p.run(install_signals=False)
@@ -1065,7 +1065,7 @@ class TestStateSnapshotCopyMode:
         for backend_kind in ("sqlite", "memory"):
             db_path = tmp_path / f"empty_result_{backend_kind}.db"
             with TaskLite(SQLiteBackend(db_path) if backend_kind == "sqlite" else MemoryBackend()) as p:
-                p.register_task("process", dummy_handler)
+                p.register_task(Task("process", dummy_handler))
                 j1 = Job("process", "null_both")
                 j2 = Job("process", "null_with_err")
                 p.enqueue(j1)
@@ -1171,8 +1171,8 @@ class TestStateSnapshotReport:
 
         db_path = tmp_path / "report_single.db"
         with TaskLite(SQLiteBackend(db_path)) as p:
-            p.register_task("train", dummy_handler)
-            p.register_task("eval", dummy_handler)
+            p.register_task(Task("train", dummy_handler))
+            p.register_task(Task("eval", dummy_handler))
 
             # 1) 构造 3 个 train 历史成功 Attempt（耗时分别为 10s、20s、60s -> Avg=30.0s, P50=20.0s, Max=60.0s）
             #    以及 1 个时钟回拨样本（settled < started -> 0.00s，不产生负数）和 1 个缺失 started_at 样本（跳过）
@@ -1270,7 +1270,7 @@ class TestStateSnapshotReport:
             p.enqueue(Job("train", "p1"))
 
             # 4) 在途 running：一个有 train 历史基线（已跑 5s，P50=20s -> ETA ~15.0s）；一个无历史基线（fresh_type -> ETA=N/A）
-            p.register_task("fresh_type", dummy_handler)
+            p.register_task(Task("fresh_type", dummy_handler))
             j_run_known = Job("train", "r_known")
             j_run_unknown = Job("fresh_type", "r_unknown")
             p.enqueue(j_run_known)
@@ -1326,8 +1326,8 @@ class TestStateSnapshotReport:
     def test_dual_snapshot_comparison_report(self, tmp_path, backend):
         db_path = tmp_path / f"report_diff_{backend}.db"
         with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as p:
-            p.register_task("process", retry_then_succeed_handler)
-            p.register_task("worker", terminal_result_handler)
+            p.register_task(Task("process", retry_then_succeed_handler))
+            p.register_task(Task("worker", terminal_result_handler))
 
             # 预先制造 1 个旧 failed、1 个将被移除的 succeeded、2 个待运行的 pending
             p.enqueue(Job("worker", "old_fail", payload={"mode": "failure"}))
@@ -1408,7 +1408,7 @@ class TestStateSnapshotReport:
         # 场景 A：全部活跃作业均有基线，且 running 已超 P50（贡献归零）
         db_all = tmp_path / "eta_all_known.db"
         with TaskLite(SQLiteBackend(db_all)) as p:
-            p.register_task("train", dummy_handler)
+            p.register_task(Task("train", dummy_handler))
             backend = p._runtime.store.backend
             for job_id, start_ts, end_ts in (
                 ("h1", "2026-08-01T00:00:00Z", "2026-08-01T00:00:10Z"),
@@ -1470,7 +1470,7 @@ class TestStateSnapshotReport:
         # 场景 B：全部活跃作业均无历史基线
         db_none = tmp_path / "eta_no_history.db"
         with TaskLite(SQLiteBackend(db_none)) as p:
-            p.register_task("fresh", dummy_handler)
+            p.register_task(Task("fresh", dummy_handler))
             p.enqueue(Job("fresh", "j1"))
             p.enqueue(Job("fresh", "j2"))
             with StateSnapshot.open(db_none, mode="copy") as snap:
@@ -1480,7 +1480,7 @@ class TestStateSnapshotReport:
         # 场景 C：仅终态作业（无 running / pending）
         db_done = tmp_path / "eta_done.db"
         with TaskLite(SQLiteBackend(db_done)) as p:
-            p.register_task("worker", dummy_handler)
+            p.register_task(Task("worker", dummy_handler))
             p.enqueue(Job("worker", "done_item"))
             with in_process_workers(p):
                 p.run(install_signals=False)
@@ -1497,7 +1497,7 @@ class TestStateSnapshotReport:
         total_pending = limit + 5
         db_path = tmp_path / "pending_many.db"
         with TaskLite(SQLiteBackend(db_path)) as p:
-            p.register_task("batch", dummy_handler)
+            p.register_task(Task("batch", dummy_handler))
             for idx in range(total_pending):
                 p.enqueue(Job("batch", f"item_{idx:03d}"))
 

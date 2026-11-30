@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Sequence, TypeAlias, cast
 
 from ..exceptions import TaskLiteError
+from ..models.records import AuthorizationRecord
 from ..utils.artifact import TargetType
 from ..utils.clock import utc_now_iso
 
@@ -466,7 +467,7 @@ class AbstractStateBackend(ABC):
         target_type: Literal["file", "directory"],
         *,
         authorized_at: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> AuthorizationRecord:
         """原子校验冲突并新增持久化路径授权（重复或父子类型冲突抛 TaskLiteError）。"""
 
     @abstractmethod
@@ -480,7 +481,7 @@ class AbstractStateBackend(ABC):
         """持久化记录一条文件系统路径授权（target_type 为 'file' 或 'directory'）。"""
 
     @abstractmethod
-    def list_authorizations(self) -> list[dict[str, Any]]:
+    def list_authorizations(self) -> list[AuthorizationRecord]:
         """查询全部已持久化的授权记录。"""
 
     @abstractmethod

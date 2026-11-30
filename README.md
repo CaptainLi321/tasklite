@@ -103,7 +103,7 @@ pip install tasklite-engine
 ### 最小示例
 
 ```python
-from tasklite import Job, MemoryBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, MemoryBackend, StateSnapshot, Task, TaskLite, TaskResult
 
 
 def greet(job, ctx):
@@ -112,7 +112,7 @@ def greet(job, ctx):
 
 if __name__ == "__main__":
     with TaskLite(MemoryBackend()) as pipeline:
-        pipeline.register_task("greet", greet)
+        pipeline.register_task(Task("greet", greet))
         pipeline.enqueue(Job("greet", "one", payload={"name": "TaskLite"}))
         pipeline.run()
         pipeline.stop()

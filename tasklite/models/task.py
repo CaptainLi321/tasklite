@@ -17,9 +17,14 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..exceptions import TaskLiteError
+
+if TYPE_CHECKING:
+    from .context import JobContext
+    from .job import Job
+    from .result import TaskResult
 
 
 def validate_trigger(trigger: Any) -> None:
@@ -138,10 +143,10 @@ class Task:
     """
 
     task_type: str
-    handler: Callable[..., Any]
+    handler: Callable[[Job, JobContext], TaskResult]
     resources: dict[str, float] | None = field(kw_only=True, default=None)
     max_retries_per_run: int = field(kw_only=True, default=3)
-    timeout_seconds: int | float = field(kw_only=True, default=3600)
+    timeout_seconds: float = field(kw_only=True, default=3600)
     trigger: str = field(kw_only=True, default="once")
 
     def __post_init__(self) -> None:

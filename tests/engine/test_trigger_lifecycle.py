@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.testing import authorizer, in_process_workers
 from tasklite.models.trigger import on_input_change
 from tasklite.utils.clock import parse_utc_iso_to_us
@@ -61,8 +61,8 @@ def test_reverse_batch_evaluates_input_after_upstream_settles(tmp_path, mode):
         "source": FileSpec.from_output("produce::source", "source", role="input"),
     }
     with _pipeline(tmp_path) as first:
-        first.register_task("produce", produce_input, trigger="always")
-        first.register_task("consume", consume_input, trigger="on_input_change")
+        first.register_task(Task("produce", produce_input, trigger="always"))
+        first.register_task(Task("consume", consume_input, trigger="on_input_change"))
         first.enqueue(Job("produce", "source", payload={"output_dir": output_dir}))
         first.enqueue(Job(
             "consume",
@@ -89,8 +89,8 @@ def test_reverse_batch_evaluates_input_after_upstream_settles(tmp_path, mode):
             return on_input_change(ctx)
 
         second.register_trigger("observe", observe_input)
-        second.register_task("produce", produce_input, trigger="always")
-        second.register_task("consume", consume_input, trigger="observe")
+        second.register_task(Task("produce", produce_input, trigger="always"))
+        second.register_task(Task("consume", consume_input, trigger="observe"))
         second.enqueue(Job(
             "consume",
             "result",
@@ -181,8 +181,8 @@ def test_retry_candidate_and_later_ordinary_candidate_same_run(
 ):
     calls_file = str(tmp_path / "output" / "child_calls.txt")
     with _pipeline(tmp_path, backend="memory") as pipeline:
-        pipeline.register_task("child", retry_budget_child)
-        pipeline.register_task("parent", spawn_same_child)
+        pipeline.register_task(Task("child", retry_budget_child))
+        pipeline.register_task(Task("parent", spawn_same_child))
         child = Job(
             "child",
             "item",
@@ -232,8 +232,8 @@ def test_zero_budget_retry_skips_gate_without_resetting_ordinary_candidate(tmp_p
             return len(evaluated) == 1
 
         pipeline.register_trigger("gate", gate)
-        pipeline.register_task("child", zero_budget_child)
-        pipeline.register_task("parent", spawn_same_child)
+        pipeline.register_task(Task("child", zero_budget_child))
+        pipeline.register_task(Task("parent", spawn_same_child))
         child = Job(
             "child",
             "item",
@@ -281,7 +281,7 @@ def _run_until_retry_committed(root, ready, release):
 
         store.apply_retry = retry_then_park  # type: ignore[method-assign]
         pipeline.register_trigger("gated", lambda ctx: True)
-        pipeline.register_task("retry", always_retry, max_retries_per_run=1, trigger="gated")
+        pipeline.register_task(Task("retry", always_retry, max_retries_per_run=1, trigger="gated"))
         pipeline.enqueue(Job("retry", "item"))
         with in_process_workers(pipeline):
             pipeline.run(install_signals=False)
@@ -311,7 +311,7 @@ def test_new_run_rechecks_retry_pending_and_resets_budget(tmp_path, gate_allows)
             assert len(pending) == 1 and pending[0]["attempt_no"] is None
         recovered.register_trigger("gated", lambda ctx: gate_allows)
         handler = retry_again_then_succeed if gate_allows else always_retry
-        recovered.register_task("retry", handler, max_retries_per_run=1, trigger="gated")
+        recovered.register_task(Task("retry", handler, max_retries_per_run=1, trigger="gated"))
         with in_process_workers(recovered):
             recovered.run(install_signals=False)
         recovered.stop()
@@ -333,8 +333,8 @@ def test_new_run_rechecks_retry_pending_and_resets_budget(tmp_path, gate_allows)
 def test_untrusted_success_reexecutes_without_reusing_old_attempt_baseline(tmp_path, seed_after_clear):
     output_dir = str(tmp_path / "output")
     with _pipeline(tmp_path) as first:
-        first.register_task("produce", produce_input)
-        first.register_task("consume", consume_input, trigger="on_input_change")
+        first.register_task(Task("produce", produce_input))
+        first.register_task(Task("consume", consume_input, trigger="on_input_change"))
         first.enqueue(Job("produce", "source", payload={"output_dir": output_dir}))
         first.enqueue(Job(
             "consume",
@@ -365,7 +365,7 @@ def test_untrusted_success_reexecutes_without_reusing_old_attempt_baseline(tmp_p
         first.stop()
 
     with _pipeline(tmp_path) as second:
-        second.register_task("consume", consume_input, trigger="on_input_change")
+        second.register_task(Task("consume", consume_input, trigger="on_input_change"))
         second.enqueue(Job(
             "consume",
             "result",
@@ -408,7 +408,7 @@ def test_discovery_defaults_always_and_job_once_override_across_runs(tmp_path):
 
     scan_calls = str(tmp_path / "output" / "scan_calls")
     with _pipeline(tmp_path) as pipeline:
-        pipeline.register_task("child", discovered_child)
+        pipeline.register_task(Task("child", discovered_child))
         register_discovery(pipeline, "discover", discover_page, discover_id, spawn_discovered, "child")
         pipeline.enqueue(Job("discover", "root", payload={"scan_calls": scan_calls}))
         with in_process_workers(pipeline):
@@ -458,8 +458,8 @@ def test_trigger_exception_aborts_real_worker_and_preserves_recovery_candidates(
             raise RuntimeError("trigger boundary")
 
         pipeline.register_trigger("explode", explode_after_worker_ready)
-        pipeline.register_task("waiting", waiting_for_release, max_retries_per_run=0, trigger="always")
-        pipeline.register_task("later", discovered_child, trigger="explode")
+        pipeline.register_task(Task("waiting", waiting_for_release, max_retries_per_run=0, trigger="always"))
+        pipeline.register_task(Task("later", discovered_child, trigger="explode"))
         pipeline.enqueue(Job("waiting", "item", payload={"output_dir": output_dir}))
         pipeline.enqueue(Job("later", "item"))
         with pytest.raises(RuntimeError, match="trigger boundary"):
@@ -476,8 +476,8 @@ def test_trigger_exception_aborts_real_worker_and_preserves_recovery_candidates(
     (tmp_path / "output" / "worker_release").write_text("release", encoding="utf-8")
     with _pipeline(tmp_path) as recovered:
         recovered.register_trigger("explode", lambda ctx: False)
-        recovered.register_task("waiting", waiting_for_release, max_retries_per_run=0, trigger="always")
-        recovered.register_task("later", discovered_child, trigger="explode")
+        recovered.register_task(Task("waiting", waiting_for_release, max_retries_per_run=0, trigger="always"))
+        recovered.register_task(Task("later", discovered_child, trigger="explode"))
         with in_process_workers(recovered):
             res = recovered.run(install_signals=False)
         recovered.stop()
@@ -512,7 +512,7 @@ def _spawn_with_unknown_trigger(job, ctx):
 def test_until_success_uses_current_sqlite_terminal_history(tmp_path):
     calls_file = str(tmp_path / "output" / "until_success_calls.txt")
     with _pipeline(tmp_path) as pipeline:
-        pipeline.register_task("work", _record_until_success_call, trigger="until_success")
+        pipeline.register_task(Task("work", _record_until_success_call, trigger="until_success"))
 
         assert pipeline.enqueue(Job("work", "item", payload={"calls_file": calls_file})) is True
         with in_process_workers(pipeline):
@@ -539,7 +539,7 @@ def test_until_success_uses_current_sqlite_terminal_history(tmp_path):
 def test_until_success_recognizes_manual_success_without_attempt(tmp_path):
     calls_file = str(tmp_path / "output" / "until_success_calls.txt")
     with _pipeline(tmp_path) as pipeline:
-        pipeline.register_task("work", _record_until_success_call, trigger="until_success")
+        pipeline.register_task(Task("work", _record_until_success_call, trigger="until_success"))
         with pipeline.edit(dry_run=False) as tx:
             tx.add(Job("work", "manual", trigger="until_success"), status="succeeded")
 
@@ -556,7 +556,7 @@ def test_until_success_recognizes_manual_success_without_attempt(tmp_path):
 def test_until_success_retries_after_real_failure(tmp_path):
     calls_file = str(tmp_path / "output" / "until_success_calls.txt")
     with _pipeline(tmp_path) as pipeline:
-        pipeline.register_task("work", _fail_until_success, trigger="until_success", max_retries_per_run=0)
+        pipeline.register_task(Task("work", _fail_until_success, trigger="until_success", max_retries_per_run=0))
 
         assert pipeline.enqueue(Job("work", "item", payload={"calls_file": calls_file})) is True
         with in_process_workers(pipeline):
@@ -581,7 +581,7 @@ def test_legacy_trigger_pending_is_preserved_and_rejected_on_use(tmp_path):
     SQLiteStateBackend(tmp_path / "trigger_lifecycle.db").enqueue_jobs([legacy])
 
     with _pipeline(tmp_path) as reopened:
-        reopened.register_task("work", _record_until_success_call)
+        reopened.register_task(Task("work", _record_until_success_call))
         with StateSnapshot.open(reopened) as snap:
             before_pending = list(snap.iter_jobs(status="pending"))
             assert [r["job_uid"] for r in before_pending] == ["work::legacy"]
@@ -602,8 +602,8 @@ def test_unknown_spawned_trigger_blocks_siblings_and_cursor_publication(tmp_path
     calls_file = str(tmp_path / "output" / "until_success_calls.txt")
     with _pipeline(tmp_path, backend="memory") as pipeline:
         pipeline.register_trigger("allowed", lambda ctx: True)
-        pipeline.register_task("child", _record_until_success_call)
-        pipeline.register_task("parent", _spawn_with_unknown_trigger, trigger="always")
+        pipeline.register_task(Task("child", _record_until_success_call))
+        pipeline.register_task(Task("parent", _spawn_with_unknown_trigger, trigger="always"))
         pipeline.enqueue(Job("parent", "root", payload={"calls_file": calls_file}))
 
         with in_process_workers(pipeline):

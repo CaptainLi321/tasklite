@@ -126,7 +126,7 @@ class Job:
         files: dict[str, FileSpec] | None = None,
         resources: dict[str, float] | None = None,
         max_retries_per_run: int | None = None,
-        timeout_seconds: int | float | None = None,
+        timeout_seconds: float | None = None,
         trigger: str | None = None,
     ) -> None:
         # 身份校验链：类型 → 非空 → 构造规范 uid
@@ -161,7 +161,7 @@ class Job:
         files: dict[str, Any] | None = None,
         resources: dict[str, float] | None = None,
         max_retries_per_run: int | None = None,
-        timeout_seconds: int | float | None = None,
+        timeout_seconds: float | None = None,
         trigger: str | None = None,
     ) -> Job:
         """内部恢复入口：允许从字典形式文件快照重建逻辑实例。"""

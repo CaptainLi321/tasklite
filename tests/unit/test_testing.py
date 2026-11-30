@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tasklite import FileSpec, Job, JobContext, MemoryBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, JobContext, MemoryBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.backend.memory import InMemoryStateBackend
 from tasklite.engine.admission import ImmediateRequeuePolicy, TriggerRegistry
 from tasklite.engine.channel import ExecutionChannel
@@ -42,7 +42,7 @@ def _job(task_type="fetch", job_id="j1"):
 def _make_runtime() -> EngineRuntime:
     """最小 EngineRuntime 装配（InMemory 后端零 IO）。"""
     resources = ResourceManager()
-    resources[WORKER_RESOURCE] = CapacityResource(WORKER_RESOURCE, max_capacity=2.0)
+    resources[WORKER_RESOURCE] = CapacityResource(WORKER_RESOURCE, capacity=2.0)
     return EngineRuntime(
         config=RunConfig.resolve(
             backend=InMemoryStateBackend(),
@@ -286,7 +286,7 @@ class TestAuthorizerAndInProcessWorkersHandles:
             assert not hasattr(pipeline, "_process_context")
             assert not hasattr(pipeline._channel, "_process_context")
             orig_launcher = pipeline._channel.launcher
-            pipeline.register_task("echo", _echo_worker_handler)
+            pipeline.register_task(Task("echo", _echo_worker_handler))
             pipeline.enqueue(Job("echo", "item"))
             with in_process_workers(pipeline):
                 assert pipeline._channel.launcher is not orig_launcher
@@ -386,23 +386,23 @@ class TestAuthorizerAndInProcessWorkersHandles:
         from tasklite.resource import CapacityResource as PublicCapacity
 
         with TaskLite(MemoryBackend()) as pipeline:
-            pipeline.register_resource(PublicCapacity("disk", max_capacity=2.0))
+            pipeline.register_resource(PublicCapacity("disk", capacity=2.0))
             disk = get_resource(pipeline, "disk")
-            assert disk.max_capacity == 2.0
+            assert disk.capacity == 2.0
 
-            replacement = CapacityResource("disk", max_capacity=5.0)
+            replacement = CapacityResource("disk", capacity=5.0)
             with inject_resource(pipeline, "disk", replacement) as injected:
                 assert injected is replacement
                 assert get_resource(pipeline, "disk") is replacement
             assert get_resource(pipeline, "disk") is disk
 
-            extra = CapacityResource("ephemeral", max_capacity=1.0)
+            extra = CapacityResource("ephemeral", capacity=1.0)
             with inject_resource(pipeline, "ephemeral", extra):
                 assert get_resource(pipeline, "ephemeral") is extra
             with pytest.raises(KeyError):
                 get_resource(pipeline, "ephemeral")
 
-            pipeline.register_task("echo", _echo_worker_handler)
+            pipeline.register_task(Task("echo", _echo_worker_handler))
             pipeline.enqueue(Job("echo", "r1"))
             attempt_no = seed_running_job(
                 pipeline,

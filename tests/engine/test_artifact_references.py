@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.testing import authorizer, in_process_workers
 
 
@@ -42,8 +42,8 @@ def _pipeline(tmp_path, *, backend="sqlite"):
 
 def test_direct_dependency_publishes_directory_for_actual_file_input(tmp_path):
     with _pipeline(tmp_path, backend="memory") as pipeline:
-        pipeline.register_task("build", build_bundle)
-        pipeline.register_task("consume", consume_bundle)
+        pipeline.register_task(Task("build", build_bundle))
+        pipeline.register_task(Task("consume", consume_bundle))
         pipeline.enqueue(Job(
             "build",
             "one",
@@ -78,7 +78,7 @@ def test_direct_dependency_publishes_directory_for_actual_file_input(tmp_path):
 
 def test_history_can_be_read_and_missing_disk_does_not_rerun_producer(tmp_path):
     with _pipeline(tmp_path) as first:
-        first.register_task("build", build_bundle)
+        first.register_task(Task("build", build_bundle))
         first.enqueue(Job(
             "build",
             "one",
@@ -95,7 +95,7 @@ def test_history_can_be_read_and_missing_disk_does_not_rerun_producer(tmp_path):
         with StateSnapshot.open(first) as snap:
             original = snap.get_job("build::one")
     with _pipeline(tmp_path) as second:
-        second.register_task("consume", consume_bundle)
+        second.register_task(Task("consume", consume_bundle))
         consumer_files = {
             "source": FileSpec.from_output("build::one", "bundle", role="input"),
         }
@@ -129,7 +129,7 @@ def test_history_can_be_read_and_missing_disk_does_not_rerun_producer(tmp_path):
 def test_dispatch_protects_complete_state_directory(tmp_path):
     state_path = tmp_path / "artifacts.db"
     with _pipeline(tmp_path) as pipeline:
-        pipeline.register_task("unsafe", illegal_state_output)
+        pipeline.register_task(Task("unsafe", illegal_state_output))
         pipeline.enqueue(Job("unsafe", "one", payload={"path": str(state_path)}))
         # 动态声明受保护路径会被强制终止，使用真实子进程
         pipeline.run(install_signals=False)

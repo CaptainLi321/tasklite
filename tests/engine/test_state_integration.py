@@ -17,7 +17,7 @@ import threading
 import time
 import pytest
 
-from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.backend.base import QUEUE_EXECUTION_ID_KEY
 from tasklite.resource import CapacityResource
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
@@ -167,8 +167,8 @@ def test_recovery_replaces_previous_terminal_without_replaying(tmp_path, old_out
     effect = tmp_path / "worker.txt"
 
     def register(pipeline):
-        pipeline.register_task("work", transaction_effect_handler, trigger="always")
-        pipeline.register_task("child", child_consumer_handler)
+        pipeline.register_task(Task("work", transaction_effect_handler, trigger="always"))
+        pipeline.register_task(Task("child", child_consumer_handler))
 
     with closing(sqlite3.connect(db_path)) as observer:
         observer.execute(
@@ -288,8 +288,8 @@ def child_consumer_handler(job, ctx):
 def test_parent_success_atomic_with_spawned_and_cursor(tmp_path: Path):
     """父作业成功与动态派生及游标同事务提交；子作业入队为 pending，游标已落盘。"""
     pipeline = TaskLite(SQLiteBackend(tmp_path / "spawn_cursor.db"))
-    pipeline.register_task("parent", parent_spawn_and_cursor_handler)
-    pipeline.register_task("child", child_consumer_handler)
+    pipeline.register_task(Task("parent", parent_spawn_and_cursor_handler))
+    pipeline.register_task(Task("child", child_consumer_handler))
     pipeline.enqueue(Job("parent", "p1"))
     pipeline.run()
 
@@ -317,8 +317,8 @@ def bad_parent_handler(job, ctx):
 def test_invalid_spawned_job_rejects_parent_and_discards_effects(tmp_path: Path, backend, bad_kind):
     """非法派生子作业导致父作业失败，所有暂存派生任务和游标更新整体丢弃。"""
     pipeline = TaskLite(SQLiteBackend(tmp_path / "bad_spawn.db") if backend == "sqlite" else MemoryBackend())
-    pipeline.register_task("parent", bad_parent_handler)
-    pipeline.register_task("child", child_consumer_handler)
+    pipeline.register_task(Task("parent", bad_parent_handler))
+    pipeline.register_task(Task("child", child_consumer_handler))
     pipeline.enqueue(Job("parent", "p1", payload={"bad_kind": bad_kind}))
     pipeline.run()
 
@@ -349,7 +349,7 @@ def test_attempt_no_monotonic_advance_including_zero_budget_retry(tmp_path: Path
     counter_file.write_text("0")
 
     pipeline = TaskLite(SQLiteBackend(tmp_path / "monotonic.db"))
-    pipeline.register_task("worker", file_counter_retry_handler)
+    pipeline.register_task(Task("worker", file_counter_retry_handler))
     pipeline.enqueue(Job("worker", "m1", payload={"counter_file": str(counter_file)}))
     pipeline.run()
 
@@ -416,8 +416,8 @@ def test_uncommitted_execution_is_not_automatically_replayed(tmp_path, monkeypat
     db_path = tmp_path / "state.db"
     effect = tmp_path / "effect.txt"
     pipeline = TaskLite(SQLiteBackend(db_path))
-    pipeline.register_task("work", unsettled_effect_handler)
-    pipeline.register_task("pending", pending_after_effect_handler)
+    pipeline.register_task(Task("work", unsettled_effect_handler))
+    pipeline.register_task(Task("pending", pending_after_effect_handler))
     pipeline.enqueue(Job("work", "one", payload={"effect": str(effect)}))
     pipeline.enqueue(Job("pending", "two", payload={"effect": str(effect)}))
 
@@ -443,8 +443,8 @@ def test_uncommitted_execution_is_not_automatically_replayed(tmp_path, monkeypat
     pipeline.close()
 
     with TaskLite(SQLiteBackend(db_path)) as reopened:
-        reopened.register_task("work", unsettled_effect_handler)
-        reopened.register_task("pending", pending_after_effect_handler)
+        reopened.register_task(Task("work", unsettled_effect_handler))
+        reopened.register_task(Task("pending", pending_after_effect_handler))
         reopened.run()
         with StateSnapshot.open(reopened) as snap:
             attempts = list(snap.iter_attempts(job_uid="work::one"))
@@ -478,8 +478,8 @@ def duplicate_spawn_handler(job, ctx):
 def test_spawn_duplicate_configuration_checked_before_atomic_publication(tmp_path, mode, conflict):
     """同批或忙时重复必须比较有效配置，冲突拒绝父成功及全部暂存效果。"""
     with TaskLite(SQLiteBackend(tmp_path / "state.db"), max_workers=1) as p:
-        p.register_task("parent", duplicate_spawn_handler)
-        p.register_task("child", child_consumer_handler)
+        p.register_task(Task("parent", duplicate_spawn_handler))
+        p.register_task(Task("child", child_consumer_handler))
         p.enqueue(Job("parent", "one", payload={"mode": mode, "conflict": conflict}))
         if mode == "pending":
             p.enqueue(Job("child", "same", payload={"version": 1}))
@@ -510,8 +510,8 @@ def test_spawn_uses_persisted_effective_configuration(tmp_path, template_changed
         for name, spec in original_files.items()
     }
     with TaskLite(SQLiteBackend(db_path), max_workers=1) as pipeline:
-        pipeline.register_task("parent", duplicate_spawn_handler)
-        pipeline.register_task("child", child_consumer_handler)
+        pipeline.register_task(Task("parent", duplicate_spawn_handler))
+        pipeline.register_task(Task("child", child_consumer_handler))
         pipeline.enqueue(Job(
             "parent",
             "one",
@@ -530,11 +530,11 @@ def test_spawn_uses_persisted_effective_configuration(tmp_path, template_changed
         pipeline.set_cursor("offset", "original")
 
     with TaskLite(SQLiteBackend(db_path), max_workers=1) as pipeline:
-        pipeline.register_resource(CapacityResource("disk", max_capacity=1))
-        pipeline.register_task(
+        pipeline.register_resource(CapacityResource("disk", capacity=1))
+        pipeline.register_task(Task(
             "child", child_consumer_handler, resources={"disk": 1} if template_changed else {},
-        )
-        pipeline.register_task("parent", duplicate_spawn_handler)
+        ))
+        pipeline.register_task(Task("parent", duplicate_spawn_handler))
         pipeline.run()
         with StateSnapshot.open(pipeline) as state:
             attempts = list(state.iter_attempts(job_uid="parent::one"))
@@ -567,8 +567,8 @@ def unknown_spawn_handler(job, ctx):
 def test_spawn_unregistered_task_fails_parent_atomically_and_survives_reopen(tmp_path):
     db_path = tmp_path / "state.db"
     with TaskLite(SQLiteBackend(db_path), max_workers=1) as pipeline:
-        pipeline.register_task("parent", unknown_spawn_handler)
-        pipeline.register_task("child", child_consumer_handler)
+        pipeline.register_task(Task("parent", unknown_spawn_handler))
+        pipeline.register_task(Task("child", child_consumer_handler))
         pipeline.set_cursor("offset", "original")
         pipeline.enqueue(Job("parent", "one"))
         pipeline.run()
@@ -584,8 +584,8 @@ def test_spawn_unregistered_task_fails_parent_atomically_and_survives_reopen(tmp
             assert pipeline.get_cursor("offset") == "original"
 
     with TaskLite(SQLiteBackend(db_path), max_workers=1) as reopened:
-        reopened.register_task("parent", unknown_spawn_handler)
-        reopened.register_task("child", child_consumer_handler)
+        reopened.register_task(Task("parent", unknown_spawn_handler))
+        reopened.register_task(Task("child", child_consumer_handler))
         reopened.run()
         with StateSnapshot.open(reopened) as snap:
             assert len(list(snap.iter_attempts(job_uid="parent::one"))) == 1
@@ -649,8 +649,8 @@ def test_inflight_duplicate_spawn_uses_real_process_barrier(tmp_path, conflict):
         errors.append("parent did not settle before barrier timeout")
 
     with TaskLite(SQLiteBackend(db_path), max_workers=2) as pipeline:
-        pipeline.register_task("parent", blocked_duplicate_parent_handler)
-        pipeline.register_task("child", blocked_duplicate_child_handler)
+        pipeline.register_task(Task("parent", blocked_duplicate_parent_handler))
+        pipeline.register_task(Task("child", blocked_duplicate_child_handler))
         child_payload = {
             "started": str(child_started),
             "release": str(child_release),
@@ -725,10 +725,10 @@ def test_dependency_on_job_published_after_parent_dispatch_is_rejected(tmp_path)
     db_path = tmp_path / "state.db"
     parent_started = tmp_path / "parent-started"
     with TaskLite(SQLiteBackend(db_path), max_workers=2) as pipeline:
-        pipeline.register_task("producer", late_producer_handler)
-        pipeline.register_task("parent", late_parent_handler)
-        pipeline.register_task("late_child", late_child_handler)
-        pipeline.register_task("summary", child_consumer_handler)
+        pipeline.register_task(Task("producer", late_producer_handler))
+        pipeline.register_task(Task("parent", late_parent_handler))
+        pipeline.register_task(Task("late_child", late_child_handler))
+        pipeline.register_task(Task("summary", child_consumer_handler))
         pipeline.set_cursor("offset", "original")
         pipeline.enqueue(Job(
             "producer",

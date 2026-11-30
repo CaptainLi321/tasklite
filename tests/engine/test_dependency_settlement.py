@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.testing import in_process_workers
 
 
@@ -49,9 +49,9 @@ def _wait_until_failed(pipeline, expected, timeout=15):
 
 def test_cleared_manual_success_settles_dependency_as_missing(tmp_path):
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("control", _succeed)
-    pipeline.register_task("source", _succeed)
-    pipeline.register_task("dependent", _succeed)
+    pipeline.register_task(Task("control", _succeed))
+    pipeline.register_task(Task("source", _succeed))
+    pipeline.register_task(Task("dependent", _succeed))
 
     assert pipeline.enqueue(Job("control", "baseline")) is True
     assert pipeline.enqueue(Job("source", "prior")) is True
@@ -89,9 +89,9 @@ def test_cleared_manual_success_settles_dependency_as_missing(tmp_path):
 def test_missing_dependency_settles_while_unrelated_worker_is_in_flight(tmp_path):
     pipeline = _pipeline(tmp_path)
     output = tmp_path / "output"
-    pipeline.register_task("blocking", _wait_for_release, trigger="always")
-    pipeline.register_task("source", _succeed)
-    pipeline.register_task("dependent", _succeed)
+    pipeline.register_task(Task("blocking", _wait_for_release, trigger="always"))
+    pipeline.register_task(Task("source", _succeed))
+    pipeline.register_task(Task("dependent", _succeed))
     pipeline.enqueue(Job("blocking", "unrelated", payload={"output_dir": str(output)}))
     from tasklite.backend.base import GraphEditCommit
     from tasklite.backend.sqlite_backend import SQLiteStateBackend

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 
 
@@ -112,7 +112,7 @@ def test_constructor_parent_file_preserves_original_filesystem_error(tmp_path, m
 ])
 def test_public_read_fault_is_original_without_task_failure(tmp_path, monkeypatch, entry, table):
     with TaskLite(SQLiteBackend(tmp_path / 'state.db')) as pipeline:
-        pipeline.register_task('work', _success)
+        pipeline.register_task(Task('work', _success))
         job = Job('work', 'one', trigger='always')
         if entry == 'trusted_baseline':
             pipeline.enqueue(job)

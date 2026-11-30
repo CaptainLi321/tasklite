@@ -23,7 +23,7 @@ import time
 
 import pytest
 
-from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import FileSpec, Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.resource import CapacityResource, IntervalResource
 from tasklite.testing import authorizer, cleanup_hook
 from tasklite.utils.jsonutil import dumps, loads
@@ -136,8 +136,8 @@ def pipelines(tmp_path, monkeypatch):
         pipeline = TaskLite(spec, max_workers=1)
         (tmp_path / "output").mkdir(exist_ok=True)
         stack.enter_context(authorizer(pipeline, lambda *args: True))
-        pipeline.register_resource(CapacityResource("api", max_capacity=1.0))
-        pipeline.register_task("child", child_handler)
+        pipeline.register_resource(CapacityResource("api", capacity=1.0))
+        pipeline.register_task(Task("child", child_handler))
         created.append(pipeline)
         return pipeline
 
@@ -159,7 +159,7 @@ class TestRealSubprocessFaultScenarios:
 
     def test_real_subprocess_timeout_killed_by_watchdog(self, tmp_path):
         p = TaskLite(SQLiteBackend(tmp_path / "wd.db"))
-        p.register_task("hung", _hung_handler)
+        p.register_task(Task("hung", _hung_handler))
         p.enqueue(Job("hung", "item_watchdog", timeout_seconds=0.2, max_retries_per_run=0))
         p.run(install_signals=False)
         p.stop()
@@ -175,8 +175,8 @@ class TestRealSubprocessFaultScenarios:
     def test_real_subprocess_interval_resource_paces(self, tmp_path):
         p = TaskLite(SQLiteBackend(tmp_path / "pace.db"))
         p.register_resource(IntervalResource("api", interval_seconds=0.25))
-        p.register_task("gated", _plain_gated_handler, resources={"api": 1.0})
-        p.register_task("gated_plain", _plain_gated_handler, resources={"api": 1.0})
+        p.register_task(Task("gated", _plain_gated_handler, resources={"api": 1.0}))
+        p.register_task(Task("gated_plain", _plain_gated_handler, resources={"api": 1.0}))
         p.enqueue(Job("gated", "holder"))
         p.enqueue(Job("gated_plain", "waiter", depends_on=["gated::holder"]))
         res = p.run(install_signals=False)
@@ -190,7 +190,7 @@ class TestRealSubprocessFaultScenarios:
 
     def test_real_subprocess_system_exit_attributed(self, tmp_path):
         p = TaskLite(SQLiteBackend(tmp_path / "sysexit.db"))
-        p.register_task("sysexit", _system_exit_handler)
+        p.register_task(Task("sysexit", _system_exit_handler))
         p.enqueue(Job("sysexit", "item_sysexit", max_retries_per_run=0))
         p.run(install_signals=False)
         p.stop()
@@ -213,8 +213,8 @@ def test_spawn_and_declarations_ignore_directory_environment(tmp_path, monkeypat
     output = workspace / "output"
     output.mkdir()
     with TaskLite(SQLiteBackend(workspace / "state.db"), max_workers=1) as pipeline:
-        pipeline.register_task("parent", success_handler)
-        pipeline.register_task("child", child_handler)
+        pipeline.register_task(Task("parent", success_handler))
+        pipeline.register_task(Task("child", child_handler))
         channel = pipeline._runtime.channel
         reply_senders = []
         execution_ids = []
@@ -250,7 +250,7 @@ def test_spawn_and_declarations_ignore_directory_environment(tmp_path, monkeypat
 
 def test_success_transaction_and_reopen_without_execution(pipelines, monkeypatch, tmp_path):
     pipeline = pipelines()
-    pipeline.register_task("parent", success_handler)
+    pipeline.register_task(Task("parent", success_handler))
     pipeline.enqueue(Job("parent", "parent"))
     backend = pipeline._runtime.store.backend
     get_conn = backend._get_conn
@@ -295,7 +295,7 @@ def test_success_transaction_and_reopen_without_execution(pipelines, monkeypatch
     pipeline.stop()
 
     reopened = pipelines()
-    reopened.register_task("parent", success_handler)
+    reopened.register_task(Task("parent", success_handler))
     assert reopened.run(install_signals=False) is None
     with StateSnapshot.open(reopened) as snap:
         assert len(list(snap.iter_attempts(job_uid="parent::parent"))) == 1
@@ -313,7 +313,7 @@ def test_process_death_is_single_failure_without_implicit_retry(pipelines, tmp_p
     sync_dir.mkdir(parents=True, exist_ok=True)
     pipeline = pipelines()
     handler = {"kill": interrupted_handler, "crash": crash_handler, "timeout": timeout_handler}[mode]
-    pipeline.register_task("work", handler)
+    pipeline.register_task(Task("work", handler))
     pipeline.enqueue(
         Job(
             "work",
@@ -373,7 +373,7 @@ def test_process_death_is_single_failure_without_implicit_retry(pipelines, tmp_p
 
 def test_cleanup_error_fails_without_publishing_success(pipelines, monkeypatch, tmp_path):
     pipeline = pipelines()
-    pipeline.register_task("work", cleanup_handler)
+    pipeline.register_task(Task("work", cleanup_handler))
     pipeline.enqueue(Job("work", "cleanup", max_retries_per_run=3))
 
     with cleanup_hook(pipeline, PermissionError("授权清理不可用")):
@@ -393,7 +393,7 @@ def test_stop_drains_received_messages_and_workers(pipelines, monkeypatch, tmp_p
     sync_dir = tmp_path / "sync"
     sync_dir.mkdir(parents=True, exist_ok=True)
     pipeline = pipelines("sqlite")
-    pipeline.register_task("controlled", controlled_handler)
+    pipeline.register_task(Task("controlled", controlled_handler))
     pipeline.enqueue(Job("controlled", "active", payload={"sync_dir": str(sync_dir)}))
     pipeline.enqueue(Job("child", "waiting"))
     channel = pipeline._runtime.channel
@@ -458,7 +458,7 @@ def test_stop_commits_complete_result_already_received(pipelines, monkeypatch):
 )
 def test_invalid_message_cannot_register_success(pipelines, tmp_path, fault, backend):
     pipeline = pipelines(backend)
-    pipeline.register_task("invalid", invalid_frame_handler)
+    pipeline.register_task(Task("invalid", invalid_frame_handler))
     pipeline.enqueue(Job("invalid", "invalid", payload={"fault": fault}))
     with pytest.raises(ValueError):
         pipeline.run(install_signals=False)
@@ -549,7 +549,7 @@ def test_multilevel_descendant_tree_cleaned_on_timeout_and_abort(
     sync_dir = tmp_path / f"tree_{mode}"
     sync_dir.mkdir(parents=True, exist_ok=True)
     pipeline = pipelines("sqlite")
-    pipeline.register_task("tree", spawn_tree_handler)
+    pipeline.register_task(Task("tree", spawn_tree_handler))
     pipeline.enqueue(
         Job(
             "tree",
@@ -733,7 +733,7 @@ def test_worker_bootstrap_fork_bomb_guard_reports_structured_failure(tmp_path):
     script.write_text(
         f"""
 from pathlib import Path
-from tasklite import Job, SQLiteBackend, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, Task, TaskLite, TaskResult
 
 
 def top_handler(job, ctx):
@@ -741,7 +741,7 @@ def top_handler(job, ctx):
 
 
 pipeline = TaskLite(SQLiteBackend({str(state_path)!r}), max_workers=1)
-pipeline.register_task("work", top_handler)
+pipeline.register_task(Task("work", top_handler))
 enqueued_marker = Path({str(enqueued_marker)!r})
 if not enqueued_marker.exists():
     enqueued_marker.write_text("1", encoding="utf-8")

@@ -25,6 +25,7 @@ from ..exceptions import TaskLiteError
 from ..models.artifact import FileSpec, resolve_file_spec
 from ..models.job import Job
 from ..models.records import (
+    AuthorizationRecord,
     build_execution_failure_record,
     build_execution_success_record,
     extract_effective_job_config,
@@ -193,7 +194,7 @@ class StateStore:
                     job = Job.from_dict(job_snapshot)
                 except (KeyError, TypeError, ValueError, TaskLiteError):
                     continue
-                if exclude.matches_task_type(job.task_type):
+                if exclude._matches(job.task_type):
                     excluded.add(job.uid)
         return frozenset(excluded)
 
@@ -410,7 +411,7 @@ class StateStore:
         path: str | Path,
         *,
         target_type: Literal["file", "directory"],
-    ) -> dict[str, Any]:
+    ) -> AuthorizationRecord:
         """Run 外显式预授权单个文件或目录（重复或父子类型冲突抛 TaskLiteError）。"""
         if type(target_type) is not str or target_type not in ("file", "directory"):
             raise TaskLiteError(
@@ -436,7 +437,7 @@ class StateStore:
             norm_path, target_type, authorized_at=authorized_at
         )
 
-    def list_authorizations(self) -> list[dict[str, Any]]:
+    def list_authorizations(self) -> list[AuthorizationRecord]:
         """查询全部已持久化的授权记录。"""
         return self._backend.list_authorizations()
 

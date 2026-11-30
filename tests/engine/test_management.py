@@ -9,7 +9,7 @@ import sqlite3
 import pytest
 
 import tasklite.backend.sqlite_backend as sqlite_backend_module
-from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.testing import running
 from tasklite.utils.lockfile import release_lock, try_acquire_lock
 
@@ -20,7 +20,7 @@ def _dummy_handler(job, ctx):
 
 def _make_app(backend: str, tmp_path: Path) -> TaskLite:
     app = TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend())
-    app.register_task("work", _dummy_handler)
+    app.register_task(Task("work", _dummy_handler))
     return app
 
 
@@ -47,7 +47,7 @@ def _blocked_management_worker(
 ) -> None:
     app = TaskLite(SQLiteBackend(state_path))
     try:
-        app.register_task("work", _dummy_handler)
+        app.register_task(Task("work", _dummy_handler))
         ready.set()
         try:
             with app.edit(dry_run=False) as tx:

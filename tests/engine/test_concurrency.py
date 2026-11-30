@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.resource import CapacityResource
 from tasklite.testing import in_process_workers
 
@@ -120,12 +120,12 @@ def test_task_default_resources_limit_real_workers(tmp_state_dir):
     release_dir = tmp_state_dir / "release-default"
     release_dir.mkdir()
     pipeline = TaskLite(SQLiteBackend(tmp_state_dir / "test_sched_ref.db"), max_workers=2)
-    pipeline.register_resource(CapacityResource("mem", max_capacity=1.0))
-    pipeline.register_task(
+    pipeline.register_resource(CapacityResource("mem", capacity=1.0))
+    pipeline.register_task(Task(
         "defaulted",
         barrier_window_handler,
         resources={"mem": 1.0},
-    )
+    ))
     pipeline.enqueue(_barrier_job("defaulted", "j0", release_dir))
     pipeline.enqueue(_barrier_job("defaulted", "j1", release_dir))
 
@@ -165,8 +165,8 @@ def test_three_jobs_run_concurrently(tmp_state_dir):
     release_dir = tmp_state_dir / "release-three"
     release_dir.mkdir()
     pipeline = TaskLite(SQLiteBackend(tmp_state_dir / "test_concurrency.db"), max_workers=3)
-    pipeline.register_resource(CapacityResource("cpu", max_capacity=3.0))
-    pipeline.register_task("barrier", barrier_window_handler, resources={"cpu": 1.0})
+    pipeline.register_resource(CapacityResource("cpu", capacity=3.0))
+    pipeline.register_task(Task("barrier", barrier_window_handler, resources={"cpu": 1.0}))
     for i in range(3):
         pipeline.enqueue(_barrier_job("barrier", f"j{i}", release_dir))
 
@@ -209,7 +209,7 @@ def test_workers_resource_limits_concurrency(tmp_state_dir):
     release_dir = tmp_state_dir / "release-workers"
     release_dir.mkdir()
     pipeline = TaskLite(SQLiteBackend(tmp_state_dir / "test_workers_limit.db"), max_workers=2)
-    pipeline.register_task("barrier", barrier_window_handler)
+    pipeline.register_task(Task("barrier", barrier_window_handler))
     for i in range(4):
         pipeline.enqueue(_barrier_job("barrier", f"j{i}", release_dir))
 
@@ -254,7 +254,7 @@ def test_dependency_chain_under_concurrency(tmp_state_dir):
     started_at 不得早于上游 finished_at）。
     """
     pipeline = TaskLite(MemoryBackend(), max_workers=3)
-    pipeline.register_task("fast", fast_handler)
+    pipeline.register_task(Task("fast", fast_handler))
     pipeline.enqueue(Job("fast", "A"))
     pipeline.enqueue(Job("fast", "B", depends_on=["fast::A"]))
     pipeline.enqueue(Job("fast", "C", depends_on=["fast::B"]))
@@ -286,12 +286,12 @@ def test_resource_capacity_respected_under_concurrency(tmp_state_dir):
     release_dir = tmp_state_dir / "release-capacity"
     release_dir.mkdir()
     pipeline = TaskLite(SQLiteBackend(tmp_state_dir / "test_cap_respected.db"), max_workers=3)
-    pipeline.register_resource(CapacityResource("mem", max_capacity=2.0))
-    pipeline.register_task(
+    pipeline.register_resource(CapacityResource("mem", capacity=2.0))
+    pipeline.register_task(Task(
         "barrier",
         barrier_window_handler,
         resources={"mem": 1.0},
-    )
+    ))
     for i in range(3):
         pipeline.enqueue(_barrier_job("barrier", f"j{i}", release_dir))
 

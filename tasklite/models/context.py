@@ -252,7 +252,7 @@ class JobContext:
         self._files[validated_name] = bound_spec
         return Path(resolved_path)
 
-    def spawn(self, job: Job) -> None:
+    def spawn(self, job: Job, /) -> None:
         """入队一个子 job（捕获固定路径基准下的独立快照并校验依赖引用与 JSON 对象契约）。"""
         if not isinstance(job, Job):
             raise TaskLiteError(
@@ -273,13 +273,13 @@ class JobContext:
         )
         self._spawned_jobs.append(Job.from_dict(job_dict))
 
-    def get_cursor(self, key: str) -> str | None:
+    def get_cursor(self, key: str, /) -> str | None:
         """读取高水位游标的当前值（含自身暂存写入）。"""
         if not isinstance(key, str) or not key:
             raise TaskLiteError(f"cursor key must be a non-empty str, got {key!r}")
         return self._cursors.get(key)
 
-    def set_cursor(self, key: str, value: str | None) -> None:
+    def set_cursor(self, key: str, value: str | None, /) -> None:
         """暂存游标更新，job 成功时随事务原子提交。
 
         key 必须为非空 str；value 必须为 str 或 None（None 表示删除游标，

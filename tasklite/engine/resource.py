@@ -22,8 +22,8 @@ from ..models.task import TaskRegistry
 from ..resource import (
     CapacityResource as PublicCapacityResource,
     IntervalResource as PublicIntervalResource,
+    _validate_capacity,
     _validate_interval_seconds,
-    _validate_max_capacity,
     _validate_resource_name,
 )
 
@@ -123,23 +123,23 @@ class IntervalResource(Resource):
 class CapacityResource(Resource):
     """控制并发量，如最多 4 个并发 worker 或 8000 MB 显存。"""
 
-    def __init__(self, name: str, *, max_capacity: float) -> None:
+    def __init__(self, name: str, *, capacity: float) -> None:
         super().__init__(name)
-        self.max_capacity = _validate_max_capacity(max_capacity)
+        self.capacity = _validate_capacity(capacity)
         self.used = 0.0
         self.release_overruns = 0
 
     def can_acquire(self, amount: float) -> ResourceQueryResult:
         if amount < 0:
             raise TaskLiteError(f"amount must be non-negative, got {amount}")
-        if amount > self.max_capacity:
+        if amount > self.capacity:
             return ResourceQueryResult(
                 is_available=False,
                 wait_seconds=None,
                 is_impossible=True,
-                reason=f"amount {amount} exceeds resource capacity {self.max_capacity}",
+                reason=f"amount {amount} exceeds resource capacity {self.capacity}",
             )
-        if self.used + amount <= self.max_capacity:
+        if self.used + amount <= self.capacity:
             return ResourceQueryResult(is_available=True, wait_seconds=0.0)
         # 容量不足，等待其他任务释放通知（无周期轮询）
         return ResourceQueryResult(is_available=False, wait_seconds=None, is_impossible=False)
@@ -147,13 +147,13 @@ class CapacityResource(Resource):
     def acquire(self, amount: float) -> None:
         if amount < 0:
             raise TaskLiteError(f"amount must be non-negative, got {amount}")
-        if amount > self.max_capacity:
+        if amount > self.capacity:
             raise TaskLiteError(
-                f"amount {amount} exceeds resource capacity {self.max_capacity}"
+                f"amount {amount} exceeds resource capacity {self.capacity}"
             )
-        if self.used + amount > self.max_capacity:
+        if self.used + amount > self.capacity:
             raise TaskLiteError(
-                f"Resource '{self.name}' capacity exceeded: {self.used} + {amount} > {self.max_capacity}"
+                f"Resource '{self.name}' capacity exceeded: {self.used} + {amount} > {self.capacity}"
             )
         self.used += amount
 
@@ -172,7 +172,7 @@ class CapacityResource(Resource):
     def __repr__(self) -> str:
         return (
             f"CapacityResource(name={self.name!r}, used={self.used}, "
-            f"max_capacity={self.max_capacity})"
+            f"capacity={self.capacity})"
         )
 
 
@@ -439,7 +439,7 @@ class ResourceManager(MutableMapping[str, Resource]):
 def adapt_resource(resource: PublicCapacityResource | PublicIntervalResource) -> Resource:
     """将公开资源配置规格适配为引擎内部可调度资源实例。"""
     if isinstance(resource, PublicCapacityResource):
-        return CapacityResource(resource.name, max_capacity=resource.max_capacity)
+        return CapacityResource(resource.name, capacity=resource.capacity)
     if isinstance(resource, PublicIntervalResource):
         return IntervalResource(resource.name, interval_seconds=resource.interval_seconds)
     raise TaskLiteError(

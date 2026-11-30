@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite
+from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, Task
 from tasklite.backend.memory import InMemoryStateBackend
 from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.selection import Exclude
@@ -178,8 +178,8 @@ def _failed_map(pipeline: TaskLite) -> dict[str, dict]:
 
 def test_default_and_none_exclude_execute_everything(fake_process, tmp_path):
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("fetch", ok_handler)
-    pipeline.register_task("convert", ok_handler)
+    pipeline.register_task(Task("fetch", ok_handler))
+    pipeline.register_task(Task("convert", ok_handler))
     pipeline.enqueue(Job("fetch", "a"))
     pipeline.enqueue(Job("convert", "b"))
 
@@ -194,9 +194,9 @@ def test_excluded_and_downstream_jobs_stay_queued_then_auto_retry(
 ):
     seen: list[str] = []
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("fetch", ok_handler)
-    pipeline.register_task("convert", ok_handler)
-    pipeline.register_task("rank", ok_handler)
+    pipeline.register_task(Task("fetch", ok_handler))
+    pipeline.register_task(Task("convert", ok_handler))
+    pipeline.register_task(Task("rank", ok_handler))
     pipeline.enqueue(Job("fetch", "a"))
     pipeline.enqueue(Job("convert", "b"))
     pipeline.enqueue(Job("rank", "r", depends_on=["convert::b"]))
@@ -229,7 +229,7 @@ def test_excluded_and_downstream_jobs_stay_queued_then_auto_retry(
 
 def test_only_excluded_jobs_finish_completed_without_failures(fake_process, tmp_path):
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("convert", ok_handler)
+    pipeline.register_task(Task("convert", ok_handler))
     for job_id in ("a", "b", "c"):
         pipeline.enqueue(Job("convert", job_id))
 
@@ -259,8 +259,8 @@ def test_exclude_validation_and_rejection_of_multiple_rules(tmp_path):
 
     ex = Exclude(task_type="convert")
     assert ex.task_type == "convert"
-    assert ex.matches_task_type("convert") is True
-    assert ex.matches_task_type("fetch") is False
+    assert ex._matches("convert") is True
+    assert ex._matches("fetch") is False
 
     pipeline = _pipeline(tmp_path)
     # 拒绝列表或多规则
@@ -274,8 +274,8 @@ def test_exclude_validation_and_rejection_of_multiple_rules(tmp_path):
 def test_excluded_job_does_not_consume_resources(fake_process, tmp_path):
     pipeline = _pipeline(tmp_path)
     gpu = CountingResource()
-    pipeline.register_task("heavy", ok_handler, resources={"gpu": 1.0})
-    pipeline.register_task("light", ok_handler)
+    pipeline.register_task(Task("heavy", ok_handler, resources={"gpu": 1.0}))
+    pipeline.register_task(Task("light", ok_handler))
     pipeline.enqueue(Job("heavy", "h"))
     pipeline.enqueue(Job("light", "l"))
 
@@ -293,8 +293,8 @@ def test_excluded_job_does_not_consume_resources(fake_process, tmp_path):
 def test_exclude_downstream_cycle_is_failed_not_masked(fake_process, tmp_path):
     """允许作业 b<->c 的环挂在 Exclude 下游，必须按死锁归因熔断，不被 Exclude 掩盖。"""
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("excluded_t", ok_handler)
-    pipeline.register_task("rank", ok_handler)
+    pipeline.register_task(Task("excluded_t", ok_handler))
+    pipeline.register_task(Task("rank", ok_handler))
 
     pipeline.enqueue(Job("excluded_t", "a"))
     pipeline.enqueue(Job("rank", "b", depends_on=["excluded_t::a"]))
@@ -323,9 +323,9 @@ def test_exclude_downstream_purged_dependency_is_failed(fake_process, tmp_path):
 
     db_path = tmp_path / "purged_dep.db"
     with TaskLite(SQLiteBackend(db_path)) as setup:
-        setup.register_task("excluded_t", ok_handler)
-        setup.register_task("rank", ok_handler)
-        setup.register_task("ghost_task", ok_handler)
+        setup.register_task(Task("excluded_t", ok_handler))
+        setup.register_task(Task("rank", ok_handler))
+        setup.register_task(Task("ghost_task", ok_handler))
         setup.enqueue(Job("ghost_task", "x"))
         setup.enqueue(Job("excluded_t", "a"))
         setup.enqueue(Job("rank", "b", depends_on=["excluded_t::a", "ghost_task::x"]))
@@ -336,9 +336,9 @@ def test_exclude_downstream_purged_dependency_is_failed(fake_process, tmp_path):
     )
 
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
-        pipeline.register_task("excluded_t", ok_handler)
-        pipeline.register_task("rank", ok_handler)
-        pipeline.register_task("ghost_task", ok_handler)
+        pipeline.register_task(Task("excluded_t", ok_handler))
+        pipeline.register_task(Task("rank", ok_handler))
+        pipeline.register_task(Task("ghost_task", ok_handler))
         pipeline.run(exclude=Exclude(task_type="excluded_t"))
 
         failed = _failed_map(pipeline)
@@ -350,8 +350,8 @@ def test_exclude_downstream_purged_dependency_is_failed(fake_process, tmp_path):
 def test_exclude_downstream_blocks_completes_without_busy_spin(fake_process, tmp_path):
     """仅剩「排除 + 仅被其阻塞」时立即正常收尾，不得忙旋。"""
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("excluded_t", ok_handler)
-    pipeline.register_task("rank", ok_handler)
+    pipeline.register_task(Task("excluded_t", ok_handler))
+    pipeline.register_task(Task("rank", ok_handler))
     pipeline.enqueue(Job("excluded_t", "a"))
     pipeline.enqueue(Job("rank", "b", depends_on=["excluded_t::a"]))
     pipeline.enqueue(Job("rank", "c", depends_on=["rank::b"]))
@@ -380,7 +380,7 @@ def test_malformed_excluded_row_finishes_via_existing_failure_semantics(
         [{"task_type": "excluded_t"}, Job("rank", "ok").to_dict()]
     )
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
-        pipeline.register_task("rank", ok_handler)
+        pipeline.register_task(Task("rank", ok_handler))
         outcome: dict = {}
 
         def run_pipeline():
@@ -408,8 +408,8 @@ def test_malformed_excluded_row_finishes_via_existing_failure_semantics(
 def test_spawned_excluded_child_stays_queued(tmp_path):
     spawned = Job("excluded_t", "child").to_dict()
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("fetch", ok_handler)
-    pipeline.register_task("excluded_t", ok_handler)
+    pipeline.register_task(Task("fetch", ok_handler))
+    pipeline.register_task(Task("excluded_t", ok_handler))
     pipeline.enqueue(Job("fetch", "parent"))
 
     with in_process_workers(
@@ -427,9 +427,9 @@ def test_spawned_excluded_child_stays_queued(tmp_path):
 
 def test_failed_parent_cascade_keeps_excluded_downstream(tmp_path):
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("fetch", ok_handler)
-    pipeline.register_task("excluded_t", ok_handler)
-    pipeline.register_task("downstream", ok_handler)
+    pipeline.register_task(Task("fetch", ok_handler))
+    pipeline.register_task(Task("excluded_t", ok_handler))
+    pipeline.register_task(Task("downstream", ok_handler))
     pipeline.enqueue(Job("fetch", "parent", max_retries_per_run=0))
     pipeline.enqueue(Job("excluded_t", "child", depends_on=["fetch::parent"]))
     pipeline.enqueue(Job("downstream", "grand", depends_on=["excluded_t::child"]))
@@ -452,7 +452,7 @@ def test_failed_parent_cascade_keeps_excluded_downstream(tmp_path):
 def test_external_enqueue_rejects_missing_dependency(tmp_path):
     """外部 enqueue 只能引用已存在的 Job（队列或终态档案）；不存在当场拒绝。"""
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("calc", ok_handler)
+    pipeline.register_task(Task("calc", ok_handler))
 
     # 引用完全不存在的依赖 -> 拒绝
     with pytest.raises(TaskLiteError, match="references non-existent dependency"):
@@ -512,8 +512,8 @@ def test_cross_worker_future_spawn_not_valid_dependency(tmp_path):
 def test_upstream_only_failure_skipped_by_trigger_fails_downstream(fake_process, tmp_path):
     """上游 only failure 被 once 跳过时下游仍失败。"""
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("upstream", ok_handler)
-    pipeline.register_task("downstream", ok_handler)
+    pipeline.register_task(Task("upstream", ok_handler))
+    pipeline.register_task(Task("downstream", ok_handler))
 
     with pipeline.edit(dry_run=False) as tx:
         tx.add(Job("upstream", "u"), status="failed")
@@ -530,8 +530,8 @@ def test_upstream_only_failure_skipped_by_trigger_fails_downstream(fake_process,
 def test_active_excluded_upstream_masks_historical_success(fake_process, tmp_path):
     """历史成功被活跃排除上游遮蔽：上游被 exclude 留队时，下游不得凭历史成功直接运行。"""
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("upstream", ok_handler)
-    pipeline.register_task("downstream", ok_handler)
+    pipeline.register_task(Task("upstream", ok_handler))
+    pipeline.register_task(Task("downstream", ok_handler))
 
     pipeline.enqueue(Job("upstream", "u"))
     pipeline.run()
@@ -547,7 +547,7 @@ def test_active_excluded_upstream_masks_historical_success(fake_process, tmp_pat
 def test_uid_reuse_cycle_detection(fake_process, tmp_path):
     """同 UID 重用造成环时有覆盖：实际拓扑环必须被检测并熔断为失败。"""
     pipeline = _pipeline(tmp_path)
-    pipeline.register_task("step", ok_handler)
+    pipeline.register_task(Task("step", ok_handler))
 
     # 1. 先入队并运行 A 获得成功
     pipeline.enqueue(Job("step", "a"))

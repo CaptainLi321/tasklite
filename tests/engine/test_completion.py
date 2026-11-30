@@ -51,7 +51,7 @@ class CompletionEnv:
     def __init__(self, tmp_path, *, extra_resources=None):
 
         resources_map = {
-            "__workers__": CapacityResource("__workers__", max_capacity=2.0),
+            "__workers__": CapacityResource("__workers__", capacity=2.0),
         }
         if extra_resources:
             resources_map.update(extra_resources)
@@ -153,7 +153,7 @@ class TestCompleteJobSuccess:
     """complete_job 成功生命周期。"""
 
     def test_success_lifecycle(self, tmp_path, monkeypatch):
-        env = CompletionEnv(tmp_path, extra_resources={"gpu": CapacityResource("gpu", max_capacity=10.0)})
+        env = CompletionEnv(tmp_path, extra_resources={"gpu": CapacityResource("gpu", capacity=10.0)})
         input_file = tmp_path / "in.csv"
         input_file.write_text("input", encoding="utf-8")
         cache_file = tmp_path / "temporary.cache"
@@ -468,7 +468,7 @@ class TestSuspensionApplication:
     """资源释放契约。"""
 
     def test_resource_released_before_commit(self, tmp_path):
-        cap = CapacityResource("slots", max_capacity=1.0)
+        cap = CapacityResource("slots", capacity=1.0)
         env = CompletionEnv(tmp_path, extra_resources={"slots": cap})
         cap.acquire(1.0)
         assert cap.used == 1.0

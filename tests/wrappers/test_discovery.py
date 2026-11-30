@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tasklite import Job, MemoryBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult
+from tasklite import Job, MemoryBackend, StateSnapshot, TaskLite, TaskLiteError, TaskResult, Task
 from tasklite.testing import cursor_updates, fake_ctx, in_process_workers, spawned_jobs
 from tasklite.wrappers.discovery import (
     DiscoveryHandler,
@@ -178,10 +178,10 @@ class _FakeCtx:
 
 class _FakeHost:
     def __init__(self) -> None:
-        self.registered: list[tuple[Any, ...]] = []
+        self.registered: list[Task] = []
 
-    def register_task(self, task_type, handler, *, resources=None, trigger="always"):
-        self.registered.append((task_type, handler, resources, trigger))
+    def register_task(self, task: Task, /) -> None:
+        self.registered.append(task)
 
 
 class TestDiscoveryProtocol:
@@ -239,10 +239,10 @@ class TestDiscoveryProtocol:
             "child",
             trigger="always",
         )
-        task_type, handler, _, trigger = host.registered[0]
-        assert task_type == "discover"
-        assert isinstance(handler, DiscoveryHandler)
-        assert trigger == "always"
+        registered_task = host.registered[0]
+        assert registered_task.task_type == "discover"
+        assert isinstance(registered_task.handler, DiscoveryHandler)
+        assert registered_task.trigger == "always"
 
         class BrokenHost:
             pass
@@ -604,7 +604,7 @@ class TestDefenseAndValidation:
         register_discovery(
             host, "ns::disc", _pipeline_fetch, _pipeline_id, _pipeline_process, "ns::child"
         )
-        assert [entry[0] for entry in host.registered] == ["ns::disc"]
+        assert [entry.task_type for entry in host.registered] == ["ns::disc"]
         with pytest.raises(TaskLiteError, match="max_pages"):
             register_discovery(host, "d", _pipeline_fetch, _pipeline_id, _pipeline_process, "child", max_pages=0)
         with pytest.raises(TaskLiteError, match="scan_mode"):
@@ -741,7 +741,7 @@ def test_pipeline_rediscovery_end_to_end():
             "rt_child",
             group_key_func=_pipeline_group_key,
         )
-        pipeline.register_task("rt_child", _pipeline_child)
+        pipeline.register_task(Task("rt_child", _pipeline_child))
         with in_process_workers(pipeline):
             pipeline.enqueue(
                 Job("rt_disc", "seed", payload={"artist_id": "2", "posts": _posts(4)})
@@ -783,7 +783,7 @@ def test_bad_child_fails_parent_without_partial_publish():
             _pipeline_bad_process,
             "rt_child",
         )
-        pipeline.register_task("rt_child", _pipeline_child)
+        pipeline.register_task(Task("rt_child", _pipeline_child))
         with in_process_workers(pipeline):
             pipeline.enqueue(
                 Job("rt_disc_bad", "seed_bad", payload={"posts": [{"id": 1}, {"id": 0}]})

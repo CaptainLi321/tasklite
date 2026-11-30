@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, MemoryBackend, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.testing import in_process_workers
 from tasklite.utils.lockfile import release_lock, try_acquire_lock
 
@@ -86,8 +86,8 @@ def test_worker_lingers_after_result_does_not_block_dispatch_and_run_waits(tmp_p
     sync_dir.mkdir(parents=True, exist_ok=True)
 
     pipeline = TaskLite(SQLiteBackend(tmp_path / "channel_separation.db"), max_workers=2)
-    pipeline.register_task("lingering", _lingering_worker)
-    pipeline.register_task("fast", _fast_worker)
+    pipeline.register_task(Task("lingering", _lingering_worker))
+    pipeline.register_task(Task("fast", _fast_worker))
 
     pipeline.enqueue(Job("lingering", "j1", payload={"sync_dir": str(sync_dir)}))
     pipeline.enqueue(Job("fast", "j2"))
@@ -134,7 +134,7 @@ def test_worker_lingers_after_result_does_not_block_dispatch_and_run_waits(tmp_p
 def test_worker_crash_without_result_records_failure_and_reaps(tmp_path):
     """无结果崩溃子进程留下明确错误信息并回收进程与管道句柄。"""
     with TaskLite(SQLiteBackend(tmp_path / "channel_crash.db"), max_workers=1) as pipeline:
-        pipeline.register_task("crash", _crash_without_result)
+        pipeline.register_task(Task("crash", _crash_without_result))
         pipeline.enqueue(Job("crash", "j1", max_retries_per_run=3))
 
         pipeline.run(install_signals=False)
@@ -167,7 +167,7 @@ def test_worker_crash_without_result_records_failure_and_reaps(tmp_path):
 )
 def test_worker_faults_settle_one_failure(task_type, handler, message, exception_type):
     with TaskLite(MemoryBackend(), max_workers=1) as pipeline:
-        pipeline.register_task(task_type, handler)
+        pipeline.register_task(Task(task_type, handler))
         pipeline.enqueue(Job(task_type, "j1", max_retries_per_run=3))
 
         with in_process_workers(pipeline):
@@ -190,7 +190,7 @@ def test_worker_faults_settle_one_failure(task_type, handler, message, exception
 def test_worker_timeout_terminates_and_marks_failed_without_retry(tmp_path):
     """超时结束执行并失败，不自动重试，句柄得到回收。"""
     with TaskLite(SQLiteBackend(tmp_path / "channel_timeout.db"), max_workers=1) as pipeline:
-        pipeline.register_task("hang", _hang_forever)
+        pipeline.register_task(Task("hang", _hang_forever))
         pipeline.enqueue(Job("hang", "j1", timeout_seconds=0.2, max_retries_per_run=3))
 
         t0 = time.monotonic()
@@ -217,7 +217,7 @@ def test_no_per_job_lock_file_and_library_mutex_valid(tmp_path):
     state_path = tmp_path / "channel_mutex.db"
 
     pipeline = TaskLite(SQLiteBackend(state_path), max_workers=1)
-    pipeline.register_task("fast", _fast_worker)
+    pipeline.register_task(Task("fast", _fast_worker))
     pipeline.enqueue(Job("fast", "j1"))
     with in_process_workers(pipeline):
         pipeline.run(install_signals=False)
@@ -241,7 +241,7 @@ def test_no_per_job_lock_file_and_library_mutex_valid(tmp_path):
 def test_worker_exit_error_after_result_does_not_rewrite_success(tmp_path):
     """子进程在有效结果发出后发生非零退出或崩溃，有效结果不受改写。"""
     with TaskLite(SQLiteBackend(tmp_path / "channel_success_then_exit.db"), max_workers=1) as pipeline:
-        pipeline.register_task("die_later", _success_then_exit_error)
+        pipeline.register_task(Task("die_later", _success_then_exit_error))
         pipeline.enqueue(Job("die_later", "j1"))
         pipeline.run(install_signals=False)
 
@@ -271,7 +271,7 @@ def _send_malformed_result(job: Job, ctx) -> TaskResult:
 ])
 def test_malformed_worker_result_settles_one_failure(payload):
     with TaskLite(MemoryBackend()) as pipeline:
-        pipeline.register_task("malformed", _send_malformed_result)
+        pipeline.register_task(Task("malformed", _send_malformed_result))
         job = Job("malformed", "result", payload={"result": payload}, max_retries_per_run=3)
         pipeline.enqueue(job)
         with in_process_workers(pipeline):

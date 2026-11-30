@@ -72,7 +72,7 @@ class RunSession:
         """判断作业是否被排除（用户 exclude 规则或运行期临时排除）。"""
         if job_uid in self.temporary_excluded_uids:
             return True
-        if self.exclude is not None and self.exclude.matches_task_type(task_type):
+        if self.exclude is not None and self.exclude._matches(task_type):
             return True
         return False
 
@@ -86,7 +86,7 @@ class RunSession:
             task_type, _ = parse_job_uid(job_uid)
         except TaskLiteError:
             return False
-        return self.exclude.matches_task_type(task_type)
+        return self.exclude._matches(task_type)
 
     def get_retry_count(self, job_uid: str) -> int:
         """查询当前 Run 内指定 uid 已消耗的重试预算次数。"""

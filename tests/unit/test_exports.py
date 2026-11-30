@@ -353,6 +353,67 @@ class TestMainSurfaceExports:
         assert list(report_params) == ["first", "second"]
         assert report_params["second"].default is None
 
+    def test_positional_only_and_resource_exclude_signatures(self):
+        from tasklite import (
+            FileSpec,
+            JobContext,
+            StateSnapshot,
+            TaskLite,
+            make_job_uid,
+            parse_job_uid,
+        )
+        from tasklite.edit import EditTransaction
+        from tasklite.resource import CapacityResource, IntervalResource
+        from tasklite.selection import Exclude
+
+        pos_only_cases = [
+            (StateSnapshot.get_job, ["job_uid"]),
+            (StateSnapshot.open, ["source"]),
+            (EditTransaction.set_status, ["job_uid", "status"]),
+            (EditTransaction.remove, ["job_uid"]),
+            (EditTransaction.replace, ["job_uid", "new_job"]),
+            (EditTransaction.replace_many, ["mapping"]),
+            (EditTransaction.add, ["job"]),
+            (TaskLite.enqueue, ["job"]),
+            (JobContext.spawn, ["job"]),
+            (parse_job_uid, ["job_uid"]),
+            (TaskLite.revoke_authorization, ["path"]),
+            (TaskLite.get_cursor, ["key"]),
+            (TaskLite.set_cursor, ["key", "value"]),
+            (JobContext.get_cursor, ["key"]),
+            (JobContext.set_cursor, ["key", "value"]),
+            (TaskLite.register_resource, ["resource"]),
+            (TaskLite.register_task, ["task"]),
+            (CapacityResource.__init__, ["name"]),
+            (IntervalResource.__init__, ["name"]),
+        ]
+        for fn, expected_pos_only in pos_only_cases:
+            params = inspect.signature(fn).parameters
+            for name in expected_pos_only:
+                assert name in params, f"{fn} missing param {name}"
+                assert params[name].kind is inspect.Parameter.POSITIONAL_ONLY, (
+                    f"{fn} param {name} expected POSITIONAL_ONLY, got {params[name].kind}"
+                )
+
+        # 保持关键字形态不加 / 的接口
+        for param_name in ("task_type", "job_id"):
+            assert (
+                inspect.signature(make_job_uid).parameters[param_name].kind
+                is inspect.Parameter.POSITIONAL_OR_KEYWORD
+            )
+        for param_name in ("producer_uid", "output_name"):
+            assert (
+                inspect.signature(FileSpec.from_output).parameters[param_name].kind
+                is inspect.Parameter.POSITIONAL_OR_KEYWORD
+            )
+
+        # CapacityResource.capacity 与 Exclude._matches
+        cap = CapacityResource("slots", capacity=3)
+        assert cap.capacity == 3.0
+        assert not hasattr(cap, "max_capacity")
+        assert not hasattr(Exclude, "matches_task_type")
+        assert Exclude(task_type="work")._matches("work") is True
+
 
 class TestGuideImportContract:
     """GUIDE.md 代码块中的 tasklite 导入语句逐条可导入。"""

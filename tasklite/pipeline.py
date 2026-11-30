@@ -28,6 +28,7 @@ from .engine.runtime import EngineRuntime
 from .engine.types import ExecutionOptions, is_importing_mp_main
 from .exceptions import TaskLiteError
 from .models.job import Job, WORKER_RESOURCE
+from .models.records import AuthorizationRecord
 from .models.task import Task, TaskRegistry
 from .selection import Exclude
 from .utils.artifact import PathPolicy
@@ -38,8 +39,6 @@ logger = logging.getLogger("tasklite")
 # CapacityResource 实现，复用资源调度逻辑控制并发度；常量本体在
 # models/job.py（全仓库唯一定义点）。
 _DEFAULT_MAX_WORKERS = 4
-
-_UNSET: Any = object()
 
 
 class TaskLite:
@@ -157,7 +156,7 @@ class TaskLite:
         """资源管理器装配：注入 Task 默认资源读口与 worker 容量资源。"""
         resources = ResourceManager(tasks=tasks)
         resources[WORKER_RESOURCE] = CapacityResource(
-            WORKER_RESOURCE, max_capacity=float(max_workers)
+            WORKER_RESOURCE, capacity=float(max_workers)
         )
         return resources
 
@@ -225,6 +224,7 @@ class TaskLite:
     def register_resource(
         self,
         resource: PublicCapacityResource | PublicIntervalResource,
+        /,
     ) -> None:
         """注册一个官方内置资源配置（CapacityResource 或 IntervalResource）。
 
@@ -242,67 +242,10 @@ class TaskLite:
             raise TaskLiteError(f"Resource {adapted.name!r} already registered")
         self._resources[adapted.name] = adapted
 
-    def register_task(
-        self,
-        task_or_type: "Task | str",
-        handler: Callable[[Job, Any], Any] | None = _UNSET,
-        *,
-        resources: dict[str, float] | None = _UNSET,
-        max_retries_per_run: int = _UNSET,
-        timeout_seconds: int | float = _UNSET,
-        trigger: str = _UNSET,
-    ) -> None:
-        """注册一个 Task 规格（Task 实例）或按简式参数就地构造规格。"""
+    def register_task(self, task: Task, /) -> None:
+        """注册一个 Task 规格。"""
         self._ensure_active("register_task")
-        if isinstance(task_or_type, Task):
-            self._reject_spec_overrides(
-                handler=handler,
-                resources=resources,
-                max_retries_per_run=max_retries_per_run,
-                timeout_seconds=timeout_seconds,
-                trigger=trigger,
-            )
-            task = task_or_type
-        else:
-            task_type = task_or_type
-            if handler is _UNSET or handler is None:
-                raise TaskLiteError(
-                    "handler is required when registering by task_type "
-                    f"(got task_type={task_type!r}, handler=None)"
-                )
-            assert handler is not None and handler is not _UNSET
-            task = Task(
-                task_type,
-                handler,
-                resources=None if resources is _UNSET else resources,
-                max_retries_per_run=3 if max_retries_per_run is _UNSET else max_retries_per_run,
-                timeout_seconds=3600 if timeout_seconds is _UNSET else timeout_seconds,
-                trigger="once" if trigger is _UNSET else trigger,
-            )
         self._tasks.register(task)
-
-    @staticmethod
-    def _reject_spec_overrides(
-        *,
-        handler: Callable[[Job, Any], Any] | None,
-        resources: object,
-        max_retries_per_run: object,
-        timeout_seconds: object,
-        trigger: object,
-    ) -> None:
-        """规格式注册的旁置参数校验（拒绝额外参数）。"""
-        if (
-            handler is not _UNSET
-            or resources is not _UNSET
-            or max_retries_per_run is not _UNSET
-            or timeout_seconds is not _UNSET
-            or trigger is not _UNSET
-        ):
-            raise TaskLiteError(
-                "register_task(Task, ...) takes the spec as-is; extra spec "
-                "arguments alongside a Task instance are rejected (they "
-                "would be silently ignored). Pass overrides inside the Task."
-            )
 
     def register_trigger(self, name: str, fn: Callable[["TriggerContext"], bool]) -> None:
         """注册主进程触发条件；内置名称与重复名称不允许覆盖。"""
@@ -311,7 +254,7 @@ class TaskLite:
 
     # ── 入队（六步之四）──────────────────────────────────────────
 
-    def enqueue(self, job: Job) -> bool:
+    def enqueue(self, job: Job, /) -> bool:
         """入队单个作业，捕获独立快照并校验同 UID 幂等/冲突。
 
         首次加入队列返回 True；同 UID 已排队且有效配置相同返回 False，
@@ -352,12 +295,12 @@ class TaskLite:
             set_editing=self._set_editing,
         )
 
-    def get_cursor(self, key: str) -> str | None:
+    def get_cursor(self, key: str, /) -> str | None:
         """读取指定游标键的最新已提交值，限 Run 外。"""
         self._ensure_active("get_cursor")
         return self._runtime.store.get_cursor(key)
 
-    def set_cursor(self, key: str, value: str | None) -> None:
+    def set_cursor(self, key: str, value: str | None, /) -> None:
         """设置或删除游标键值，写入直接持久化提交，限 Run 外。"""
         self._ensure_active("set_cursor")
         with self._runtime.store.exclusive_access():
@@ -368,18 +311,18 @@ class TaskLite:
         path: str | Path,
         *,
         target_type: Literal["file", "directory"],
-    ) -> dict[str, Any]:
+    ) -> AuthorizationRecord:
         """在 Run 外显式预授权单个文件或目录路径，重复或父子类型冲突抛 TaskLiteError。"""
         self._ensure_active("grant_authorization")
         with self._runtime.store.exclusive_access():
             return self._runtime.store.grant_authorization(path, target_type=target_type)
 
-    def list_authorizations(self) -> list[dict[str, Any]]:
+    def list_authorizations(self) -> list[AuthorizationRecord]:
         """只读查询全部已持久化的授权记录，限 Run 外。"""
         self._ensure_active("list_authorizations")
         return self._runtime.store.list_authorizations()
 
-    def revoke_authorization(self, path: str | Path) -> bool:
+    def revoke_authorization(self, path: str | Path, /) -> bool:
         """按规范绝对路径精确撤销授权，限 Run 外。"""
         self._ensure_active("revoke_authorization")
         with self._runtime.store.exclusive_access():

@@ -251,16 +251,16 @@ def make_job_uid(task_type: str, job_id: str) -> str:
     return f"{enc_type}{_UID_SEPARATOR}{enc_id}"
 
 
-def parse_job_uid(uid: str) -> tuple[str, str]:
+def parse_job_uid(job_uid: str, /) -> tuple[str, str]:
     """严格解析规范 UID，返回 (task_type, job_id) 原始字段二元组。"""
-    if not isinstance(uid, str):
+    if not isinstance(job_uid, str):
         raise TaskLiteError(
-            f"uid must be a str, got {type(uid).__name__} ({uid!r})"
+            f"job_uid must be a str, got {type(job_uid).__name__} ({job_uid!r})"
         )
-    parts = uid.split(_UID_SEPARATOR)
+    parts = job_uid.split(_UID_SEPARATOR)
     if len(parts) != 2:
         raise TaskLiteError(
-            f"uid must contain a single '::' separator, got {uid!r}"
+            f"job_uid must contain a single '::' separator, got {job_uid!r}"
         )
     raw_type, raw_id = parts
     task_type = _decode_uid_component(raw_type, "task_type")

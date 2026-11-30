@@ -16,7 +16,7 @@ else:
     import tomli as tomllib  # type: ignore[no-redef]
 
 import tasklite
-from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult
+from tasklite import Job, SQLiteBackend, StateSnapshot, TaskLite, TaskResult, Task
 from tasklite.__main__ import main
 from tasklite.testing import in_process_workers
 
@@ -47,9 +47,9 @@ def _create_dag_db(db_path: Path) -> tuple[str, str, str]:
     downstream = Job("step_b", "down", depends_on=[upstream.uid])
     failing = Job("step_fail", "bad", max_retries_per_run=0)
     with TaskLite(SQLiteBackend(db_path)) as pipeline:
-        pipeline.register_task("step_a", _succeed_handler)
-        pipeline.register_task("step_b", _succeed_handler)
-        pipeline.register_task("step_fail", _fail_handler)
+        pipeline.register_task(Task("step_a", _succeed_handler))
+        pipeline.register_task(Task("step_b", _succeed_handler))
+        pipeline.register_task(Task("step_fail", _fail_handler))
         pipeline.enqueue(upstream)
         pipeline.enqueue(downstream)
         pipeline.enqueue(failing)
@@ -144,8 +144,8 @@ class TestCliStatus:
         pending_job = Job("step_c", "queued")
         running_job = Job("step_d", "inflight")
         with TaskLite(SQLiteBackend(db_path)) as pipeline:
-            pipeline.register_task("step_c", _succeed_handler)
-            pipeline.register_task("step_d", _succeed_handler)
+            pipeline.register_task(Task("step_c", _succeed_handler))
+            pipeline.register_task(Task("step_d", _succeed_handler))
             pipeline.enqueue(pending_job)
             pipeline.enqueue(running_job)
 
@@ -443,7 +443,7 @@ class TestCliRemove:
         _, _, failed_uid = _create_dag_db(db_path)
         queued_job = Job("step_q", "only_queue")
         with TaskLite(SQLiteBackend(db_path)) as pipeline:
-            pipeline.register_task("step_q", _succeed_handler)
+            pipeline.register_task(Task("step_q", _succeed_handler))
             pipeline.enqueue(queued_job)
 
         # 拒绝 attempts

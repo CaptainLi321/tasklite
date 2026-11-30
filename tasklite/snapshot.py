@@ -586,6 +586,7 @@ class StateSnapshot:
     def __init__(
         self,
         source: str | Path | TaskLite,
+        /,
         *,
         mode: Literal["lazy", "copy"] = "lazy",
     ) -> None:
@@ -628,6 +629,7 @@ class StateSnapshot:
     def open(
         cls,
         source: str | Path | TaskLite,
+        /,
         *,
         mode: Literal["lazy", "copy"] = "lazy",
     ) -> StateSnapshot:
@@ -678,32 +680,32 @@ class StateSnapshot:
                 raise TaskLiteError("Cannot generate report from a closed StateSnapshot")
         return render_snapshot_report(first, second)
 
-    def get_job(self, uid: str) -> dict[str, Any] | None:
+    def get_job(self, job_uid: str, /) -> dict[str, Any] | None:
         """查询指定 Job 的当前状态与配置/结果投影（不存在返回 None）。"""
         if self._closed:
             raise TaskLiteError("StateSnapshot is closed")
-        if not isinstance(uid, str):
-            raise TaskLiteError(f"job uid must be a str, got {type(uid).__name__}")
-        if not uid:
+        if not isinstance(job_uid, str):
+            raise TaskLiteError(f"job uid must be a str, got {type(job_uid).__name__}")
+        if not job_uid:
             raise TaskLiteError("job uid must be a non-empty str")
         try:
-            parse_job_uid(uid)
+            parse_job_uid(job_uid)
         except Exception:
             return None
 
-        queued = self._adapter.get_queued(uid)
+        queued = self._adapter.get_queued(job_uid)
         if queued is not None:
             job_snap, status, run_id, attempt_no, started_at = queued
-            return _project_queued_job(uid, job_snap, status, run_id, attempt_no, started_at)
+            return _project_queued_job(job_uid, job_snap, status, run_id, attempt_no, started_at)
 
-        succ_meta = self._adapter.get_success(uid)
+        succ_meta = self._adapter.get_success(job_uid)
         if succ_meta is not None:
-            return _project_succeeded_job(uid, succ_meta)
+            return _project_succeeded_job(job_uid, succ_meta)
 
-        failed_entry = self._adapter.get_failed(uid)
+        failed_entry = self._adapter.get_failed(job_uid)
         if failed_entry is not None:
             fail_meta, payload = failed_entry
-            return _project_failed_job(uid, fail_meta, payload)
+            return _project_failed_job(job_uid, fail_meta, payload)
 
         return None
 

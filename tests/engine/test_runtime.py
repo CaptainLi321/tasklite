@@ -236,7 +236,7 @@ class RuntimeEnv:
             if persistent else InMemoryStateBackend()
         )
         self.resources = ResourceManager(
-            {WORKER_RESOURCE: CapacityResource(WORKER_RESOURCE, max_capacity=capacity)}
+            {WORKER_RESOURCE: CapacityResource(WORKER_RESOURCE, capacity=capacity)}
         )
         self.tasks = TaskRegistry()
         self.runtime = EngineRuntime(

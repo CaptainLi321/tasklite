@@ -21,7 +21,7 @@ class Exclude:
         validate_task_type(task_type)
         object.__setattr__(self, "task_type", task_type)
 
-    def matches_task_type(self, task_type: str) -> bool:
+    def _matches(self, task_type: str) -> bool:
         return task_type == self.task_type
 
 

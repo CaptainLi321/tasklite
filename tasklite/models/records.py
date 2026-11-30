@@ -14,7 +14,7 @@ import copy
 import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from ..utils.artifact import PathPolicy
 from ..utils.clock import utc_now_iso
@@ -26,6 +26,15 @@ from .result import validate_strict_json_object
 from .task import Task
 
 logger = logging.getLogger("tasklite")
+
+
+class AuthorizationRecord(TypedDict):
+    """持久化路径授权记录结构。"""
+
+    path: str
+    target_type: Literal["file", "directory"]
+    authorized_at: str
+
 
 EFFECTIVE_JOB_CONFIG_KEYS: tuple[str, ...] = (
     "task_type",
