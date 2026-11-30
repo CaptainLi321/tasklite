@@ -70,9 +70,9 @@ def test_direct_dependency_publishes_directory_for_actual_file_input(tmp_path):
             b_rec = snap.get_job("build::one")
             c_rec = snap.get_job("consume::one")
         assert b_rec is not None and b_rec["status"] == "succeeded"
-        assert b_rec["files"]["bundle"]["path"] == str(tmp_path / "output" / "bundle")
+        assert b_rec["resolved_files"]["bundle"]["path"] == str(tmp_path / "output" / "bundle")
         assert c_rec is not None and c_rec["status"] == "succeeded"
-        assert c_rec["files"]["source"]["path"] == str(tmp_path / "output" / "bundle")
+        assert c_rec["resolved_files"]["source"]["path"] == str(tmp_path / "output" / "bundle")
         assert c_rec["result"]["metadata"]["content"] == "published"
 
 

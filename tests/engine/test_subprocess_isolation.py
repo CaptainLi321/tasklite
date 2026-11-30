@@ -236,8 +236,8 @@ def test_spawn_and_declarations_ignore_directory_environment(tmp_path, monkeypat
         with StateSnapshot.open(pipeline) as snap:
             parent = snap.get_job("parent::parent")
             assert parent["result"]["metadata"]["worker_pid"] != os.getpid()
-            assert parent["files"]["report"]["path"] == str(output / "published.txt")
-            assert parent["files"]["source"]["path"] == str(output / "published.txt")
+            assert parent["resolved_files"]["report"]["path"] == str(output / "published.txt")
+            assert parent["resolved_files"]["source"]["path"] == str(output / "published.txt")
             assert {r["job_uid"] for r in snap.iter_jobs(status="succeeded")} == {"parent::parent", "child::child"}
             attempt, = snap.iter_attempts(job_uid="parent::parent")
             assert attempt["outcome"] == "success"
@@ -422,7 +422,7 @@ def test_stop_drains_received_messages_and_workers(pipelines, monkeypatch, tmp_p
         assert [j["job_uid"] for j in snap.iter_jobs(status="pending")] == ["child::waiting"]
         active = snap.get_job("controlled::active")
         assert active["status"] == "succeeded"
-        assert active["files"]["source"]["path"] == str(tmp_path / "output" / "kept.txt")
+        assert active["resolved_files"]["source"]["path"] == str(tmp_path / "output" / "kept.txt")
 
 
 def test_stop_commits_complete_result_already_received(pipelines, monkeypatch):

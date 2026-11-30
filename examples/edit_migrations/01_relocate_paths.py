@@ -113,7 +113,7 @@ def migrate_relocate_paths(
 
         if apply:
             print("\n=== 落盘前后快照报告 ===")
-            print(StateSnapshot.report(tx.before, tx.after))
+            print(tx.after.report(baseline=tx.before))
         return 0
     except TaskLiteError as exc:
         print(f"\n迁移被拒绝并已完整回滚（零落盘）：\n{exc}")
@@ -162,11 +162,11 @@ def _run_self_demo() -> int:
             return rc
 
         # 验证：新库中 ds_alpha 保持 succeeded 且产出指向 new_disk，ds_beta 保持 pending
-        with StateSnapshot.open(state_path, mode="copy") as snap:
+        with StateSnapshot.open(state_path, mode="eager") as snap:
             train_alpha = snap.get_job(make_job_uid("train", "ds_alpha"))
             extract_beta = snap.get_job(make_job_uid("extract", "ds_beta"))
             assert train_alpha is not None and train_alpha["status"] == "succeeded"
-            assert str(new_disk.resolve()) in train_alpha["files"]["checkpoint"]["path"]
+            assert str(new_disk.resolve()) in train_alpha["resolved_files"]["checkpoint"]["path"]
             assert extract_beta is not None and extract_beta["status"] == "pending"
         print("\n[OK] 换盘符迁移验证通过：已完成节点保持 succeeded，待办节点保持 pending。")
         return 0

@@ -127,7 +127,7 @@ def migrate_bump_timeout_and_rerun(
 
         if apply:
             print("\n=== 调参重排前后快照报告 ===")
-            print(StateSnapshot.report(tx.before, tx.after))
+            print(tx.after.report(baseline=tx.before))
         return 0
     except TaskLiteError as exc:
         print(f"\n调参重排失败并已回滚：\n{exc}")
@@ -160,7 +160,7 @@ def _run_self_demo() -> int:
         finally:
             p.close()
 
-        with StateSnapshot.open(state_path, mode="copy") as before_snap:
+        with StateSnapshot.open(state_path, mode="eager") as before_snap:
             assert before_snap.get_job("heavy_train::exp1")["status"] == "failed"  # type: ignore[index]
             assert before_snap.get_job("downstream_eval::exp1_metric_5")["status"] == "failed"  # type: ignore[index]
 
@@ -186,7 +186,7 @@ def _run_self_demo() -> int:
         finally:
             p.close()
 
-        with StateSnapshot.open(state_path, mode="copy") as after_snap:
+        with StateSnapshot.open(state_path, mode="eager") as after_snap:
             for item in after_snap.iter_jobs():
                 assert item["status"] == "succeeded", f"未成功节点: {item['job_uid']}"
             attempts = list(after_snap.iter_attempts(job_uid="heavy_train::exp1"))

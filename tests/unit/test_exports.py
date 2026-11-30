@@ -350,8 +350,19 @@ class TestMainSurfaceExports:
         assert open_params["mode"].default == "lazy"
 
         report_params = inspect.signature(StateSnapshot.report).parameters
-        assert list(report_params) == ["first", "second"]
-        assert report_params["second"].default is None
+        assert list(report_params) == ["self", "baseline"]
+        assert report_params["baseline"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert report_params["baseline"].default is None
+
+        get_cursor_params = inspect.signature(StateSnapshot.get_cursor).parameters
+        assert list(get_cursor_params) == ["self", "key"]
+        assert get_cursor_params["key"].kind is inspect.Parameter.POSITIONAL_ONLY
+
+        attempts_params = inspect.signature(StateSnapshot.iter_attempts).parameters
+        assert list(attempts_params) == ["self", "job_uid", "task_type", "outcome", "run_id"]
+        for name in ("job_uid", "task_type", "outcome", "run_id"):
+            assert attempts_params[name].kind is inspect.Parameter.KEYWORD_ONLY
+            assert attempts_params[name].default is None
 
     def test_positional_only_and_resource_exclude_signatures(self):
         from tasklite import (

@@ -149,7 +149,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _cmd_status(args: argparse.Namespace) -> int:
     with StateSnapshot.open(args.state_path) as snap:
-        _safe_print(StateSnapshot.report(snap), file=sys.stdout)
+        _safe_print(snap.report(), file=sys.stdout)
     return 0
 
 

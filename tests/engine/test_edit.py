@@ -125,7 +125,7 @@ class TestResearchEvolutionScenarios:
                             tx.replace(job.uid, job)
 
             with StateSnapshot.open(p) as snap:
-                assert snap.get_job("step::a")["files"]["out"]["path"] == str((old_dir / "a.dat").resolve())  # type: ignore[index]
+                assert snap.get_job("step::a")["resolved_files"]["out"]["path"] == str((old_dir / "a.dat").resolve())  # type: ignore[index]
                 assert snap.get_job("step::c")["job"]["payload"] == {"v": 1}  # type: ignore[index]
 
             # 补齐 b.dat 后重跑迁移脚本 -> 全部自动继承原状态且产出指向新盘符
@@ -140,7 +140,7 @@ class TestResearchEvolutionScenarios:
                 assert snap.get_job("step::b")["status"] == "succeeded"  # type: ignore[index]
                 assert snap.get_job("step::c")["status"] == "failed"  # type: ignore[index]
                 assert snap.get_job("consume::d")["status"] == "pending"  # type: ignore[index]
-                assert snap.get_job("step::a")["files"]["out"]["path"] == str((new_dir / "a.dat").resolve())  # type: ignore[index]
+                assert snap.get_job("step::a")["resolved_files"]["out"]["path"] == str((new_dir / "a.dat").resolve())  # type: ignore[index]
 
             # 下游消费新盘符产物正常执行成功
             with in_process_workers(p):
@@ -205,8 +205,8 @@ class TestResearchEvolutionScenarios:
                     "completion_source": "manual",
                     "note": "adopt historical cache",
                 }
-                assert "weights" in adopted["files"]
-                assert "scratch" not in adopted["files"]
+                assert "weights" in adopted["resolved_files"]
+                assert "scratch" not in adopted["resolved_files"]
                 assert list(snap.iter_attempts(job_uid="pretrain::base")) == []
 
             with in_process_workers(p):
@@ -802,7 +802,7 @@ class TestSnapshotsDiffLifecycleAndMutex:
             tx.remove("t::b", recursive=False)
             diff_in_ctx = tx.diff()
 
-        with StateSnapshot.open(db_path, mode="copy") as reopened:
+        with StateSnapshot.open(db_path, mode="eager") as reopened:
             assert _snapshot_dump(tx.after) == _snapshot_dump(reopened)
 
         # 关闭 pipeline 后，tx.before / tx.after / tx.diff() 仍永久可读且不持有连接
@@ -1084,13 +1084,13 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
                 sym_in_ctx = tx.after.get_job("step::symparent")
                 assert rel_in_ctx is not None
                 assert sym_in_ctx is not None
-                assert rel_in_ctx["files"]["out"]["path"] == expected_canonical
-                assert sym_in_ctx["files"]["out"]["path"] == expected_canonical
+                assert rel_in_ctx["resolved_files"]["out"]["path"] == expected_canonical
+                assert sym_in_ctx["resolved_files"]["out"]["path"] == expected_canonical
 
-            assert tx.after.get_job("step::rel")["files"]["out"]["path"] == expected_canonical  # type: ignore[index]
+            assert tx.after.get_job("step::rel")["resolved_files"]["out"]["path"] == expected_canonical  # type: ignore[index]
             with StateSnapshot.open(p) as snap:
-                assert snap.get_job("step::rel")["files"]["out"]["path"] == expected_canonical  # type: ignore[index]
-                assert snap.get_job("step::symparent")["files"]["out"]["path"] == expected_canonical  # type: ignore[index]
+                assert snap.get_job("step::rel")["resolved_files"]["out"]["path"] == expected_canonical  # type: ignore[index]
+                assert snap.get_job("step::symparent")["resolved_files"]["out"]["path"] == expected_canonical  # type: ignore[index]
 
             # 基准为规范绝对路径，替换为指向同一物理文件的相对路径时 diff 不误报 files 变更
             with p.edit(apply=True) as tx:
@@ -1104,7 +1104,7 @@ class TestReplacePartitionsCanonicalPathsAndReentrancy:
                     Job("step", "abs_base", files={"out": FileSpec("real_out/result.dat", role="output")}),
                 )
                 # 块内 tx.after 已规范化
-                assert tx.after.get_job("step::abs_base")["files"]["out"]["path"] == expected_canonical  # type: ignore[index]
+                assert tx.after.get_job("step::abs_base")["resolved_files"]["out"]["path"] == expected_canonical  # type: ignore[index]
                 diff_txt = tx.diff()
                 assert "files{" not in diff_txt
                 assert "(no field changes)" in diff_txt

@@ -1,8 +1,8 @@
 """零句柄快照前后对比报告、选择性运行排除与输入变更触发器的可运行示例。
 
 展示内容：
-    1. ``StateSnapshot.open(..., mode="copy")`` 在 ``run()`` 前后零连接占用捕获快照，
-       并打印 ``StateSnapshot.report(before, after)`` 对比报告；
+    1. ``StateSnapshot.open(..., mode="eager")`` 在 ``run()`` 前后零连接占用捕获快照，
+       并打印 ``after.report(baseline=before)`` 对比报告；
     2. ``pipeline.run(exclude=Exclude(task_type="heavy_report"))`` 本轮跳过重型下游并干净留队，
        下一轮放开执行；
     3. ``trigger="on_input_change"``：输入文件未变时自动跳过，修改输入文件后自动触发重算。
@@ -98,15 +98,15 @@ def run_demo() -> int:
             pipeline.enqueue(job_digest)
 
             # ── 阶段 1：排除 heavy_report，先跑前置与首次摘要 ──
-            before = StateSnapshot.open(state_file, mode="copy")
+            before = StateSnapshot.open(state_file, mode="eager")
             pipeline.run(
                 exclude=Exclude(task_type="heavy_report"),
                 install_signals=False,
             )
-            after_round1 = StateSnapshot.open(state_file, mode="copy")
+            after_round1 = StateSnapshot.open(state_file, mode="eager")
 
             print("=== 第 1 轮对比报告（排除 heavy_report）===")
-            print(StateSnapshot.report(before, after_round1))
+            print(after_round1.report(baseline=before))
 
             assert after_round1.get_job(job_prepare.uid)["status"] == "succeeded"
             assert after_round1.get_job(job_report.uid)["status"] == "pending"
@@ -116,10 +116,10 @@ def run_demo() -> int:
             # ── 阶段 2：放开 heavy_report；同时验证输入未变时 digest 自动跳过 ──
             pipeline.enqueue(job_digest)
             pipeline.run(install_signals=False)
-            after_round2 = StateSnapshot.open(state_file, mode="copy")
+            after_round2 = StateSnapshot.open(state_file, mode="eager")
 
             print("\n=== 第 2 轮对比报告（放开 heavy_report，输入未变跳过 digest）===")
-            print(StateSnapshot.report(after_round1, after_round2))
+            print(after_round2.report(baseline=after_round1))
 
             assert after_round2.get_job(job_report.uid)["status"] == "succeeded"
             assert len(list(after_round2.iter_attempts(job_uid=job_digest.uid))) == 1
@@ -128,7 +128,7 @@ def run_demo() -> int:
             input_file.write_text("version=2-changed\n", encoding="utf-8", newline="\n")
             pipeline.enqueue(job_digest)
             pipeline.run(install_signals=False)
-            after_round3 = StateSnapshot.open(state_file, mode="copy")
+            after_round3 = StateSnapshot.open(state_file, mode="eager")
 
             digest_attempts = list(after_round3.iter_attempts(job_uid=job_digest.uid))
             assert len(digest_attempts) == 2

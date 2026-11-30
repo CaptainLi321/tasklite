@@ -86,7 +86,7 @@ def run_demo() -> int:
             pipeline.enqueue(job_exhausted)
             pipeline.run(install_signals=False)
 
-        with StateSnapshot.open(state_file, mode="copy") as snap:
+        with StateSnapshot.open(state_file, mode="eager") as snap:
             ok_rec = snap.get_job(job_ok.uid)
             flaky_rec = snap.get_job(job_flaky_ok.uid)
             exhaust_rec = snap.get_job(job_exhausted.uid)

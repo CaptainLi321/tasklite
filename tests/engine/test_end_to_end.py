@@ -86,7 +86,7 @@ class TestEndToEnd:
             rec = snap.get_job("work::item_alpha")
             assert rec is not None and rec["status"] == "succeeded"
             assert rec["result"]["metadata"]["touched"] == "item_alpha"
-            assert rec["files"]["source"]["path"].endswith("source_item_alpha.txt")
+            assert rec["resolved_files"]["source"]["path"].endswith("source_item_alpha.txt")
             attempts = list(snap.iter_attempts(job_uid="work::item_alpha"))
             assert len(attempts) == 1
             assert attempts[0]["outcome"] == "success"

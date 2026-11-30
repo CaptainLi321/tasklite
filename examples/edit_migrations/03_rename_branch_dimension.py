@@ -104,7 +104,7 @@ def migrate_rename_branch(
 
         if apply:
             print("\n=== 改名前后快照报告 ===")
-            print(StateSnapshot.report(tx.before, tx.after))
+            print(tx.after.report(baseline=tx.before))
         return 0
     except TaskLiteError as exc:
         print(f"\n改名被拒绝并已完整回滚：\n{exc}")
@@ -175,7 +175,7 @@ def _run_self_demo() -> int:
         finally:
             p.close()
 
-        with StateSnapshot.open(state_path, mode="copy") as snap:
+        with StateSnapshot.open(state_path, mode="eager") as snap:
             assert snap.get_job("train::ds1") is None
             assert snap.get_job("eval::ds1") is None
             new_eval = snap.get_job("eval::ds1_l2_0")

@@ -110,7 +110,13 @@ class _GraphTables:
                 counts[st] += 1
         return counts
 
-    def to_snapshot(self, *, attempts: list[dict[str, Any]], source: str) -> StateSnapshot:
+    def to_snapshot(
+        self,
+        *,
+        attempts: list[dict[str, Any]],
+        cursors: Mapping[str, str] | None = None,
+        source: str,
+    ) -> StateSnapshot:
         queue_rows = [
             {
                 "job_uid": slot.job_uid,
@@ -127,6 +133,7 @@ class _GraphTables:
             successes=copy.deepcopy(self.successes),
             failed=copy.deepcopy(self.failed),
             attempts=attempts,
+            cursors=copy.deepcopy(dict(cursors)) if cursors else None,
             source=source,
         )
 
@@ -199,6 +206,7 @@ class EditTransaction:
         self._work = _GraphTables()
         self._base_running_rows: dict[str, dict[str, Any]] = {}
         self._base_attempts: list[dict[str, Any]] = []
+        self._base_cursors: dict[str, str] = {}
         self._job_sequences: dict[str, int] = {}
         self._settled_attempt_nos: dict[str, frozenset[int]] = {}
         self._recovery_attempts: dict[str, RunningAttemptRecovery] = {}
@@ -243,6 +251,7 @@ class EditTransaction:
 
             failure_payloads = snap["failure_payloads"]
             self._base_attempts = copy.deepcopy(snap["attempts"])
+            self._base_cursors = copy.deepcopy(dict(snap.get("cursors") or {}))
             self._job_sequences = dict(snap.get("job_sequences") or {})
 
             settled_map: dict[str, set[int]] = defaultdict(set)
@@ -287,6 +296,7 @@ class EditTransaction:
             self._origin_of = {uid: uid for uid in self._base.all_uids()}
             self._before_snapshot = self._base.to_snapshot(
                 attempts=copy.deepcopy(self._base_attempts),
+                cursors=self._base_cursors,
                 source="edit:before",
             )
             self._entered = True
@@ -772,6 +782,7 @@ class EditTransaction:
             return self._after_cache[1]
         snap = self._work.to_snapshot(
             attempts=self._overlay_attempts(),
+            cursors=self._base_cursors,
             source="edit:after",
         )
         self._after_cache = (self._version, snap)

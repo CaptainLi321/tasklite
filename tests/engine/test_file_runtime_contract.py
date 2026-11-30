@@ -88,8 +88,8 @@ def test_from_output_reference_and_resolution(tmp_path, monkeypatch):
     expected_path = str((tmp_path / "report.txt").resolve())
     assert attempt["job"]["files"]["source"]["producer_uid"] == producer_job.uid
     assert attempt["job"]["files"]["source"]["output_name"] == "report"
-    assert attempt["files"]["source"]["path"] == expected_path
-    assert attempt["files"]["source"]["role"] == "input"
+    assert attempt["resolved_files"]["source"]["path"] == expected_path
+    assert attempt["resolved_files"]["source"]["role"] == "input"
     p.close()
 
 
@@ -247,7 +247,7 @@ def test_success_cleanup_failure_blocks_success_spawn_and_cursor(tmp_path, monke
     assert target.read_text(encoding="utf-8") == "data"
     assert "spawned::s1" not in jobs
     assert p.get_cursor("cur_key") is None
-    assert attempts[0]["files"]["del_file"]["path"] == str(target)
+    assert attempts[0]["resolved_files"]["del_file"]["path"] == str(target)
     p.close()
 
 
@@ -346,11 +346,11 @@ def test_different_output_names_may_share_or_overlap_paths(tmp_path, dynamic):
         p.run(install_signals=False)
     rec = _snapshot_map(p)["work::one"]
     assert rec["status"] == "succeeded"
-    assert rec["files"]["report"]["path"] == str(root / "report")
-    assert rec["files"]["alias"]["path"] == str(root / "report")
-    assert rec["files"]["directory"]["path"] == str(root)
+    assert rec["resolved_files"]["report"]["path"] == str(root / "report")
+    assert rec["resolved_files"]["alias"]["path"] == str(root / "report")
+    assert rec["resolved_files"]["directory"]["path"] == str(root)
     attempt, = _attempts(p, "work::one")
-    assert set(attempt["files"]) == {"report", "alias", "directory"}
+    assert set(attempt["resolved_files"]) == {"report", "alias", "directory"}
     p.close()
 
 
@@ -388,7 +388,7 @@ def test_approved_waiting_declaration_cleanup_error_fails_job(
     assert attempt["outcome"] == "failure"
     assert attempt["result"]["exception"]["type"] == cleanup_error.__name__
     assert "delete_target" in attempt["result"]["exception"]["traceback"]
-    assert attempt["files"]["target"]["path"] == str(target)
+    assert attempt["resolved_files"]["target"]["path"] == str(target)
     assert target.read_text() == "valuable"
     p.close()
 
@@ -424,7 +424,7 @@ def test_pre_dispatch_cleanup_failure_settles_without_starting_worker(
     attempt, = _attempts(p, "work::one")
     assert attempt["outcome"] == "failure"
     assert attempt["attempt_no"] == 1
-    assert attempt["files"]["target"]["path"] == str(target)
+    assert attempt["resolved_files"]["target"]["path"] == str(target)
     p.close()
 
 
@@ -552,7 +552,7 @@ def test_retry_cleanup_failure_settles_once_without_retry(tmp_path, monkeypatch,
     assert rec["result"]["annotations"]["cleanup_exception"]["type"] == cleanup_error.__name__
     attempt, = _attempts(p, "retry::one")
     assert attempt["outcome"] == "failure"
-    assert attempt["files"]["retry_file"]["path"] == str(tmp_path / "retry.txt")
+    assert attempt["resolved_files"]["retry_file"]["path"] == str(tmp_path / "retry.txt")
     assert (tmp_path / "retry.txt").read_text(encoding="utf-8") == "retry data"
     p.close()
 
@@ -711,7 +711,7 @@ def test_output_delete_on_success_allows_worker_rename(tmp_path, monkeypatch, mo
 
         rec = _snapshot_map(pipeline)["worker_task::j1"]
         assert rec["status"] == "succeeded"
-        assert rec["files"]["result_file"]["path"] == str(temp_file)
+        assert rec["resolved_files"]["result_file"]["path"] == str(temp_file)
 
         attempt, = _attempts(pipeline, "worker_task::j1")
         assert attempt["outcome"] == "success"

@@ -104,7 +104,7 @@ def test_user_trigger_exception_keeps_identity_and_traceback(tmp_path, backend, 
         with pytest.raises(error_type) as caught:
             pipeline.run(install_signals=False)
         _assert_original_error(caught, original, "trigger")
-        with StateSnapshot(pipeline) as snapshot:
+        with StateSnapshot.open(pipeline) as snapshot:
             assert snapshot.get_job("t::a")["status"] == "pending"
             assert list(snapshot.iter_attempts()) == []
 
@@ -125,7 +125,7 @@ def test_snapshot_natural_exception_keeps_identity_and_traceback(tmp_path, monke
     else:
         monkeypatch.setattr(sqlite_backend_module, "_check_schema", fail)
     with pytest.raises(error_type) as caught:
-        StateSnapshot(path)
+        StateSnapshot.open(path)
     _assert_original_error(caught, original, "fail")
 
 
@@ -158,13 +158,13 @@ def test_python_binding_path_conversion_and_mapping_errors_remain_natural():
 
 def test_snapshot_active_configuration_rejections_use_public_error(tmp_path):
     with pytest.raises(TaskLiteError):
-        StateSnapshot(tmp_path)
+        StateSnapshot.open(tmp_path)
     with pytest.raises(TaskLiteError):
-        StateSnapshot(tmp_path / "missing.db")
+        StateSnapshot.open(tmp_path / "missing.db")
     empty = tmp_path / "empty.db"
     sqlite3.connect(empty).close()
     with pytest.raises(TaskLiteError):
-        StateSnapshot(empty)
+        StateSnapshot.open(empty)
 
 
 def test_input_declaration_rejection_and_natural_filesystem_error_are_distinct(tmp_path, monkeypatch):

@@ -99,7 +99,7 @@ def test_pre_delete_failure_uses_one_completion(tmp_path, monkeypatch, fault):
                 assert attempt["attempt_no"] == record["attempt_no"] == 1
                 assert attempt["run_id"] == record["run_id"] == completed[0].run_id
                 assert attempt["started_at"] is None
-                assert attempt["files"]["target"]["path"] == str(target)
+                assert attempt["resolved_files"]["target"]["path"] == str(target)
                 assert attempt["result"]["exception"]["type"] == "PermissionError"
                 if fault == "cleanup":
                     assert attempt["result"]["annotations"]["cleanup_error"] == "failure cleanup denied"

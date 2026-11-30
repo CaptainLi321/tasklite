@@ -544,7 +544,7 @@ def test_spawn_uses_persisted_effective_configuration(tmp_path, template_changed
             assert "disk" not in same[0]["job"]["resources"]
             assert same[0]["job"]["payload"] == original_payload
             assert same[0]["job"]["files"] == expected_files
-            assert same[0]["files"] == expected_files
+            assert same[0]["resolved_files"] == expected_files
             if template_changed:
                 assert attempts[0]["outcome"] == "failure"
                 assert state.get_job("child::fresh") is None

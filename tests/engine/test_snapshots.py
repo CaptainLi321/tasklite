@@ -273,9 +273,9 @@ class TestJobRecordStructureAndPriority:
                 "delete_on_failure": False,
                 "delete_on_success": False,
             }
-            assert "result" in rec["files"]
-            assert rec["files"]["result"]["path"] == result_path
-            assert "source" not in rec["files"]
+            assert "result" in rec["resolved_files"]
+            assert rec["resolved_files"]["result"]["path"] == result_path
+            assert "source" not in rec["resolved_files"]
 
     def test_queue_pending_and_running_priority_over_old_terminal_status(self, pipeline_fixture):
         p = pipeline_fixture
@@ -419,7 +419,7 @@ class TestQueriesAndFilters:
             for a in attempts:
                 assert a["job_uid"] == "process::j_retry"
                 assert set(a) == {
-                    "job_uid", "outcome", "job", "files", "result", "run_id",
+                    "job_uid", "outcome", "job", "resolved_files", "result", "run_id",
                     "attempt_no", "started_at", "settled_at",
                 }
                 assert set(a["job"]) == {
@@ -528,7 +528,7 @@ def test_predispatch_failure_owns_current_result_and_configuration(
         assert current["settled_at"] == "2030-01-02T03:04:05Z"
         assert current["job"]["payload"] == {"mode": "current"}
         assert current["job"]["timeout_seconds"] == 7
-        assert current["files"]["input"]["path"] == str(source)
+        assert current["resolved_files"]["input"]["path"] == str(source)
         assert_current_sources(p, "process::one", current, attempts)
         with p.edit(apply=True) as tx:
             assert tx.remove("process::one", scope=("failures",), recursive=False) == 1
@@ -553,7 +553,7 @@ def test_executed_failure_retains_own_facts_after_attempt_cleanup(tmp_path, back
         assert len(attempts) == 1
         attempt = attempts[0]
         assert current["status"] == "failed"
-        for key in ("job", "files", "result", "run_id", "attempt_no", "started_at", "settled_at"):
+        for key in ("job", "resolved_files", "result", "run_id", "attempt_no", "started_at", "settled_at"):
             assert current[key] == attempt[key]
         assert current["result"]["metadata"] == {"mode": mode}
         assert current["attempt_no"] == 1
@@ -637,7 +637,7 @@ def test_running_recovery_current_failure_is_self_contained(tmp_path, backend):
         assert current["started_at"] == attempts[0]["started_at"]
         assert current["settled_at"] is not None
         assert current["job"]["payload"] == job.payload
-        assert current["files"]["out"]["path"] == str(tmp_path / "out")
+        assert current["resolved_files"]["out"]["path"] == str(tmp_path / "out")
         assert current["result"] == attempts[0]["result"]
         assert_current_sources(p, job.uid, current, attempts)
 
@@ -701,9 +701,9 @@ def test_current_terminal_record_ignores_later_authorization_attempt(
             original = snapshot.get_job(uid)
             attempts = list(snapshot.iter_attempts(job_uid=uid))
         assert len(attempts) == 1
-        for key in ("job", "files", "result", "run_id", "attempt_no", "started_at", "settled_at"):
+        for key in ("job", "resolved_files", "result", "run_id", "attempt_no", "started_at", "settled_at"):
             assert original[key] == attempts[0][key]
-        assert original["files"]["output"]["path"] == str(target)
+        assert original["resolved_files"]["output"]["path"] == str(target)
         assert original["result"]["metadata"] == {"business": prior}
 
         def defer_authorization(path, target_type):
@@ -777,7 +777,7 @@ class TestQueueStartedAtProjection:
     """queue.started_at 在 running / pending 态下的投影契约（双后端与双模式对等）。"""
 
     @pytest.mark.parametrize("backend", ["memory", "sqlite"])
-    @pytest.mark.parametrize("mode", ["lazy", "copy"])
+    @pytest.mark.parametrize("mode", ["lazy", "eager"])
     def test_running_projects_started_at_and_pending_is_always_none(self, tmp_path, backend, mode):
         db_path = tmp_path / f"started_{backend}_{mode}.db"
         with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as p:
@@ -829,7 +829,7 @@ class TestQueueStartedAtProjection:
 
 
 class TestStateSnapshotCopyMode:
-    """StateSnapshot mode='copy' 零句柄占用、惰性反序列化、隔离性与双模式同形。"""
+    """StateSnapshot mode='eager' 零句柄占用、惰性反序列化、隔离性与双模式同形。"""
 
     @pytest.mark.parametrize("bad_mode", ["invalid", "", "LAZY", 123, None, True])
     def test_invalid_mode_raises_tasklite_error(self, tmp_path, bad_mode):
@@ -837,7 +837,7 @@ class TestStateSnapshotCopyMode:
         with pytest.raises(TaskLiteError, match="mode must be"):
             StateSnapshot.open(db_path, mode=bad_mode)  # type: ignore[arg-type]
         with pytest.raises(TaskLiteError, match="mode must be"):
-            StateSnapshot(db_path, mode=bad_mode)  # type: ignore[arg-type]
+            StateSnapshot.open(db_path, mode=bad_mode)  # type: ignore[arg-type]
         assert not db_path.exists()
 
     def test_sqlite_copy_mode_closes_connection_immediately_and_releases_file(
@@ -859,7 +859,7 @@ class TestStateSnapshotCopyMode:
                 return conn
 
             monkeypatch.setattr(sqlite3, "connect", tracking_connect)
-            before = StateSnapshot.open(db_path, mode="copy")
+            before = StateSnapshot.open(db_path, mode="eager")
             monkeypatch.setattr(sqlite3, "connect", real_connect)
 
             # 打开返回前即已关闭底层 SQLite 连接
@@ -872,7 +872,7 @@ class TestStateSnapshotCopyMode:
             with in_process_workers(p):
                 p.run(install_signals=False)
 
-            after = StateSnapshot.open(p, mode="copy")
+            after = StateSnapshot.open(p, mode="eager")
 
         # 甚至关闭 pipeline 后立即删除磁盘上的库文件，未关闭的 copy 快照仍可完整读取
         db_path.unlink()
@@ -922,7 +922,7 @@ class TestStateSnapshotCopyMode:
             return real_loads(text)
 
         monkeypatch.setattr(snapshot_mod, "loads", counting_loads)
-        with StateSnapshot.open(db_path, mode="copy") as snap:
+        with StateSnapshot.open(db_path, mode="eager") as snap:
             # open 阶段零反序列化
             assert load_calls == 0
 
@@ -967,7 +967,7 @@ class TestStateSnapshotCopyMode:
             for src in sources:
                 with (
                     StateSnapshot.open(src, mode="lazy") as lazy_snap,
-                    StateSnapshot.open(src, mode="copy") as copy_snap,
+                    StateSnapshot.open(src, mode="eager") as copy_snap,
                 ):
                     for uid in ("process::ok", "generate::bad", "process::pend", "generate::run_item", "process::missing"):
                         assert copy_snap.get_job(uid) == lazy_snap.get_job(uid)
@@ -987,7 +987,7 @@ class TestStateSnapshotCopyMode:
             with in_process_workers(p):
                 p.run(install_signals=False)
 
-            snap = StateSnapshot.open(p, mode="copy")
+            snap = StateSnapshot.open(p, mode="eager")
             try:
                 attempts_first = list(snap.iter_attempts(job_uid="process::j1"))
                 assert len(attempts_first) == 3
@@ -1010,7 +1010,7 @@ class TestStateSnapshotCopyMode:
                 snap.close()
 
     def test_sqlite_copy_mode_survives_source_db_deletion_and_replacement(self, tmp_path):
-        """mode='copy' 打开后立刻释放句柄，删除或覆盖源 DB 文件后快照仍完整可读。"""
+        """mode='eager' 打开后立刻释放句柄，删除或覆盖源 DB 文件后快照仍完整可读。"""
         db_path = tmp_path / "replaceable.db"
         with TaskLite(SQLiteBackend(db_path)) as p:
             p.register_task(Task("process", retry_then_succeed_handler))
@@ -1018,7 +1018,7 @@ class TestStateSnapshotCopyMode:
             with in_process_workers(p):
                 p.run(install_signals=False)
 
-        snap = StateSnapshot.open(db_path, mode="copy")
+        snap = StateSnapshot.open(db_path, mode="eager")
         try:
             # 立刻删除源库及 WAL/SHM 旁路文件，并用全新内容覆盖，验证无文件句柄占用
             for target in (
@@ -1035,7 +1035,7 @@ class TestStateSnapshotCopyMode:
             assert [j["job_uid"] for j in snap.iter_jobs()] == ["process::item"]
             attempts = list(snap.iter_attempts(job_uid="process::item"))
             assert [a["attempt_no"] for a in attempts] == [1, 2, 3]
-            report = StateSnapshot.report(snap)
+            report = snap.report()
             assert "process" in report
         finally:
             snap.close()
@@ -1102,7 +1102,7 @@ class TestStateSnapshotCopyMode:
 
                 sources = [p] + ([db_path] if backend_kind == "sqlite" else [])
                 for src in sources:
-                    for mode in ("lazy", "copy"):
+                    for mode in ("lazy", "eager"):
                         with StateSnapshot.open(src, mode=mode) as snap:
                             all_atts = list(snap.iter_attempts())
                             uid_atts = list(snap.iter_attempts(job_uid=j1.uid))
@@ -1134,18 +1134,20 @@ class TestStateSnapshotReport:
 
     def test_report_validation_rejects_invalid_and_closed_snapshots(self, tmp_path):
         with TaskLite(MemoryBackend()) as p:
-            open_snap = StateSnapshot.open(p, mode="copy")
-            closed_snap = StateSnapshot.open(p, mode="copy")
+            open_snap = StateSnapshot.open(p, mode="eager")
+            closed_snap = StateSnapshot.open(p, mode="eager")
             closed_snap.close()
             try:
-                with pytest.raises(TaskLiteError, match="first must be a StateSnapshot"):
-                    StateSnapshot.report("not_a_snapshot")  # type: ignore[arg-type]
                 with pytest.raises(TaskLiteError, match="closed"):
-                    StateSnapshot.report(closed_snap)
-                with pytest.raises(TaskLiteError, match="second must be a StateSnapshot"):
-                    StateSnapshot.report(open_snap, "bad")  # type: ignore[arg-type]
+                    closed_snap.report()
+                with pytest.raises(TaskLiteError, match="baseline must be a StateSnapshot"):
+                    open_snap.report(baseline="bad")  # type: ignore[arg-type]
                 with pytest.raises(TaskLiteError, match="closed"):
-                    StateSnapshot.report(open_snap, closed_snap)
+                    open_snap.report(baseline=closed_snap)
+                with pytest.raises(TaskLiteError, match="closed"):
+                    closed_snap.report(baseline=open_snap)
+                with pytest.raises(TypeError):
+                    open_snap.report(open_snap)  # type: ignore[misc]
             finally:
                 open_snap.close()
 
@@ -1153,8 +1155,8 @@ class TestStateSnapshotReport:
     def test_report_empty_database_renders_safely(self, tmp_path, backend):
         db_path = tmp_path / f"empty_{backend}.db"
         with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as p:
-            with StateSnapshot.open(p, mode="copy") as snap:
-                text = StateSnapshot.report(snap)
+            with StateSnapshot.open(p, mode="eager") as snap:
+                text = snap.report()
                 assert "Summary (total: 0):" in text
                 assert "pending:   0" in text
                 assert "running:   0" in text
@@ -1292,8 +1294,8 @@ class TestStateSnapshotReport:
             # 固定报告当前时钟为 2026-08-01T01:00:05Z
             monkeypatch.setattr(report_mod, "utc_now_iso", lambda: "2026-08-01T01:00:05Z")
 
-            with StateSnapshot.open(db_path, mode="copy") as snap:
-                report = StateSnapshot.report(snap)
+            with StateSnapshot.open(db_path, mode="eager") as snap:
+                report = snap.report()
 
             assert "Summary (total: 10):" in report
             assert "pending:   1" in report
@@ -1338,8 +1340,8 @@ class TestStateSnapshotReport:
             p.enqueue(Job("process", "will_retry_ok", max_retries_per_run=5))
             p.enqueue(Job("worker", "will_fail", payload={"mode": "failure"}))
 
-            # 运行前使用 mode="copy" 拍快照（不持锁不占句柄）
-            before = StateSnapshot.open(p, mode="copy")
+            # 运行前使用 mode="eager" 拍快照（不持锁不占句柄）
+            before = StateSnapshot.open(p, mode="eager")
             try:
                 # 区间变更：新增 1 个 pending，移除 to_remove，并执行 run()
                 with p.edit(apply=True) as tx:
@@ -1350,9 +1352,9 @@ class TestStateSnapshotReport:
                 # 再新增 1 个留队 pending
                 p.enqueue(Job("worker", "new_pending", payload={"mode": "success"}))
 
-                after = StateSnapshot.open(p, mode="copy")
+                after = StateSnapshot.open(p, mode="eager")
                 try:
-                    diff_report = StateSnapshot.report(before, after)
+                    diff_report = after.report(baseline=before)
 
                     assert "Comparison: before -> after" in diff_report
                     # before: total=4 (pending=2, running=0, succeeded=1, failed=1)
@@ -1387,7 +1389,7 @@ class TestStateSnapshotReport:
                     assert "Pending Jobs (1):\n  - worker::new_pending (task_type=worker)" in diff_report
 
                     # 自对比报告应全为零增量
-                    same_report = StateSnapshot.report(after, after)
+                    same_report = after.report(baseline=after)
                     assert "Summary (total: 5, +0):" in same_report
                     assert "(no state transitions)" in same_report
                     assert "New Attempts (0): success=0, failure=0, retry=0 | success duration: N/A" in same_report
@@ -1456,8 +1458,8 @@ class TestStateSnapshotReport:
                 started_at="2026-08-01T01:00:00Z",
             )
 
-            with StateSnapshot.open(db_all, mode="copy") as snap:
-                report_all = StateSnapshot.report(snap)
+            with StateSnapshot.open(db_all, mode="eager") as snap:
+                report_all = snap.report()
 
             assert (
                 "train::over_run (task_type=train, attempt=1): elapsed=30.0s, "
@@ -1473,8 +1475,8 @@ class TestStateSnapshotReport:
             p.register_task(Task("fresh", dummy_handler))
             p.enqueue(Job("fresh", "j1"))
             p.enqueue(Job("fresh", "j2"))
-            with StateSnapshot.open(db_none, mode="copy") as snap:
-                report_none = StateSnapshot.report(snap)
+            with StateSnapshot.open(db_none, mode="eager") as snap:
+                report_none = snap.report()
             assert "estimated remaining: N/A (no history for 2 remaining jobs)" in report_none
 
         # 场景 C：仅终态作业（无 running / pending）
@@ -1484,8 +1486,8 @@ class TestStateSnapshotReport:
             p.enqueue(Job("worker", "done_item"))
             with in_process_workers(p):
                 p.run(install_signals=False)
-            with StateSnapshot.open(db_done, mode="copy") as snap:
-                report_done = StateSnapshot.report(snap)
+            with StateSnapshot.open(db_done, mode="eager") as snap:
+                report_done = snap.report()
             assert "estimated remaining: 0.00s" in report_done
             assert "Pending Jobs (0):\n  (none)" in report_done
 
@@ -1501,8 +1503,8 @@ class TestStateSnapshotReport:
             for idx in range(total_pending):
                 p.enqueue(Job("batch", f"item_{idx:03d}"))
 
-            with StateSnapshot.open(db_path, mode="copy") as snap:
-                report = StateSnapshot.report(snap)
+            with StateSnapshot.open(db_path, mode="eager") as snap:
+                report = snap.report()
 
         pending_section = report.split(f"Pending Jobs ({total_pending}):\n")[1].split(
             "\n\nFailed Jobs ("
@@ -1513,4 +1515,106 @@ class TestStateSnapshotReport:
         assert pending_lines[limit - 1] == f"  - batch::item_{limit - 1:03d} (task_type=batch)"
         assert pending_lines[-1] == "  ... and 5 more pending jobs"
         assert f"batch::item_{limit:03d}" not in pending_section
+
+
+class TestStateSnapshotDirectInstantiationFiltersAndCursor:
+    """StateSnapshot 禁止直接构造、mode='eager'、iter_attempts 过滤与 get_cursor 验收。"""
+
+    def test_direct_instantiation_and_removed_copy_mode_rejected(self, tmp_path):
+        with TaskLite(MemoryBackend()) as p:
+            with pytest.raises(TaskLiteError, match="cannot be instantiated directly"):
+                StateSnapshot(p)  # type: ignore[misc]
+            with pytest.raises(TaskLiteError, match="cannot be instantiated directly"):
+                StateSnapshot()
+            with pytest.raises(TaskLiteError, match="'lazy' or 'eager'"):
+                StateSnapshot.open(p, mode="copy")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("backend", ["memory", "sqlite"])
+    @pytest.mark.parametrize("mode", ["lazy", "eager"])
+    def test_iter_attempts_outcome_and_run_id_filters(self, tmp_path, backend, mode):
+        db_path = tmp_path / f"attempts_{backend}_{mode}.db"
+        with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as p:
+            p.register_task(Task("retry_then_ok", _retry_then_ok_handler, max_retries_per_run=2))
+            p.register_task(Task("always_fail", _always_fail_handler, max_retries_per_run=0))
+
+            # Run 1
+            p.enqueue(Job("retry_then_ok", "j1"))
+            with in_process_workers(p):
+                p.run(install_signals=False)
+
+            # Run 2
+            p.enqueue(Job("always_fail", "j2"))
+            with in_process_workers(p):
+                p.run(install_signals=False)
+
+            src = db_path if backend == "sqlite" else p
+            with StateSnapshot.open(src, mode=mode) as snap:
+                all_attempts = list(snap.iter_attempts())
+                assert len(all_attempts) == 3
+                assert all("resolved_files" in a and "files" not in a for a in all_attempts)
+
+                retries = list(snap.iter_attempts(outcome="retry"))
+                successes = list(snap.iter_attempts(outcome="success"))
+                failures = list(snap.iter_attempts(outcome="failure"))
+                assert len(retries) == 1 and retries[0]["job_uid"] == "retry_then_ok::j1"
+                assert len(successes) == 1 and successes[0]["job_uid"] == "retry_then_ok::j1"
+                assert len(failures) == 1 and failures[0]["job_uid"] == "always_fail::j2"
+
+                run1_id = successes[0]["run_id"]
+                run2_id = failures[0]["run_id"]
+                assert run1_id != run2_id
+                assert len(list(snap.iter_attempts(run_id=run1_id))) == 2
+                assert len(list(snap.iter_attempts(run_id=run2_id))) == 1
+                assert len(list(snap.iter_attempts(run_id=run1_id, outcome="retry"))) == 1
+                assert list(snap.iter_attempts(run_id="nonexistent-run")) == []
+
+                with pytest.raises(TaskLiteError, match="outcome"):
+                    list(snap.iter_attempts(outcome="invalid"))  # type: ignore[arg-type]
+                with pytest.raises(TaskLiteError, match="run_id"):
+                    list(snap.iter_attempts(run_id=123))  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("backend", ["memory", "sqlite"])
+    @pytest.mark.parametrize("mode", ["lazy", "eager"])
+    def test_snapshot_get_cursor_and_edit_snapshots(self, tmp_path, backend, mode):
+        db_path = tmp_path / f"cursor_{backend}_{mode}.db"
+        with TaskLite(SQLiteBackend(db_path) if backend == "sqlite" else MemoryBackend()) as p:
+            p.set_cursor("watermark", "2026-01-01")
+            p.set_cursor("tasklite.discovery.seen.v1:scope", "seen-data")
+
+            src = db_path if backend == "sqlite" else p
+            with StateSnapshot.open(src, mode=mode) as snap:
+                assert snap.get_cursor("watermark") == "2026-01-01"
+                assert snap.get_cursor("tasklite.discovery.seen.v1:scope") == "seen-data"
+                assert snap.get_cursor("missing") is None
+                with pytest.raises(TaskLiteError, match="reserved"):
+                    snap.get_cursor("__internal__")
+                with pytest.raises(TaskLiteError, match="non-empty str"):
+                    snap.get_cursor("")
+                with pytest.raises(TypeError):
+                    snap.get_cursor(key="watermark")  # type: ignore[call-arg]
+
+            # EditTransaction.before / after 也支持 get_cursor
+            with p.edit(apply=False) as tx:
+                assert tx.before.get_cursor("watermark") == "2026-01-01"
+                assert tx.after.get_cursor("watermark") == "2026-01-01"
+                assert tx.before.get_cursor("missing") is None
+                with pytest.raises(TaskLiteError, match="reserved"):
+                    tx.before.get_cursor("__internal__")
+
+            # 关闭后拒绝 get_cursor
+            snap_closed = StateSnapshot.open(src, mode=mode)
+            snap_closed.close()
+            with pytest.raises(TaskLiteError, match="closed"):
+                snap_closed.get_cursor("watermark")
+
+
+def _retry_then_ok_handler(job: Job, ctx) -> TaskResult:
+    if ctx.attempt_no == 1:
+        return TaskResult.retry(message="first attempt")
+    return TaskResult.success()
+
+
+def _always_fail_handler(job: Job, ctx) -> TaskResult:
+    return TaskResult.failure(message="boom")
+
 

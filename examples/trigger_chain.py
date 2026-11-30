@@ -6,7 +6,7 @@
        并在 handler 中经 ``ctx.file_path(...)`` 获取规范绝对路径；
     3. 在 Run 外显式调用 ``pipeline.grant_authorization(out_dir, target_type="directory")``，
        使 ``delete_existing=True`` 在非交互模式下安全清理既有旧文件；
-    4. 使用 ``StateSnapshot.open(..., mode="copy")`` 零句柄验收最终状态与业务元数据。
+    4. 使用 ``StateSnapshot.open(..., mode="eager")`` 零句柄验收最终状态与业务元数据。
 
 运行方式：
     1. 零参数开箱自演示（在临时目录运行并自动校验）：
@@ -113,8 +113,8 @@ def run_demo(root: Path) -> int:
         pipeline.enqueue(job_consume)
         pipeline.run(install_signals=False)
 
-    # 使用 mode="copy" 只读快照验收终态与产物，不长期占用 SQLite 连接
-    with StateSnapshot.open(state_file, mode="copy") as snap:
+    # 使用 mode="eager" 只读快照验收终态与产物，不长期占用 SQLite 连接
+    with StateSnapshot.open(state_file, mode="eager") as snap:
         prod_rec = snap.get_job(job_produce.uid)
         cons_rec = snap.get_job(job_consume.uid)
         assert prod_rec is not None and prod_rec["status"] == "succeeded"

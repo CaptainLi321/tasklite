@@ -208,7 +208,7 @@ def run_demo() -> int:
         assert round1_pages == [1, 2, 3], round1_pages
         assert round2_pages == [1, 2], round2_pages
 
-        with StateSnapshot.open(state_file, mode="copy") as snap:
+        with StateSnapshot.open(state_file, mode="eager") as snap:
             orders = list(snap.iter_jobs(task_type="process_order"))
             posts = list(snap.iter_jobs(task_type="process_post"))
             assert len(orders) == 3 and all(j["status"] == "succeeded" for j in orders)

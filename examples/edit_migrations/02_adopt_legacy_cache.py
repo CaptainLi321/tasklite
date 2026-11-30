@@ -104,7 +104,7 @@ def migrate_adopt_legacy_cache(
 
         if apply:
             print("\n=== 纳管前后快照报告 ===")
-            print(StateSnapshot.report(tx.before, tx.after))
+            print(tx.after.report(baseline=tx.before))
         return 0
     except TaskLiteError as exc:
         print(f"\n纳管被拒绝并已回滚：\n{exc}")
@@ -161,7 +161,7 @@ def _run_self_demo() -> int:
         finally:
             p.close()
 
-        with StateSnapshot.open(state_path, mode="copy") as snap:
+        with StateSnapshot.open(state_path, mode="eager") as snap:
             pre_s1 = snap.get_job("preprocess::s001")
             eval_s1 = snap.get_job("evaluate::s001")
             assert pre_s1 is not None and pre_s1["status"] == "succeeded"

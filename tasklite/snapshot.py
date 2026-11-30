@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from ._report import render_snapshot_report
 from .backend.sqlite_backend import open_existing_sqlite_readonly
 from .exceptions import TaskLiteError
+from .models.context import validate_cursor_key
 from .models.records import (
     extract_archive_result,
     extract_effective_job_config,
@@ -31,7 +32,9 @@ from .utils.jsonutil import loads
 if TYPE_CHECKING:
     from .pipeline import TaskLite
 
-_VALID_SNAPSHOT_MODES = ("lazy", "copy")
+_SNAPSHOT_CONSTRUCT_TOKEN = object()
+_VALID_SNAPSHOT_MODES = ("lazy", "eager")
+_VALID_ATTEMPT_OUTCOMES = ("success", "failure", "retry")
 
 
 def _format_iso_z(ts: str | None) -> str | None:
@@ -57,7 +60,7 @@ def _project_queued_job(
         "job_uid": uid,
         "status": status,
         "job": extract_effective_job_config(job_snap),
-        "files": normalize_outer_files(job_snap.get("files")),
+        "resolved_files": normalize_outer_files(job_snap.get("files")),
         "result": None,
         "run_id": run_id if is_running else None,
         "attempt_no": attempt_no if is_running else None,
@@ -79,7 +82,7 @@ def _project_succeeded_job(
         "job_uid": uid,
         "status": "succeeded",
         "job": extract_effective_job_config(job_snap),
-        "files": outer_files,
+        "resolved_files": outer_files,
         "result": extract_archive_result(succ_meta, is_failure=False),
         "run_id": succ_meta.get("run_id"),
         "attempt_no": succ_meta.get("attempt_no"),
@@ -104,7 +107,7 @@ def _project_failed_job(
         "job_uid": uid,
         "status": "failed",
         "job": extract_effective_job_config(job_snap),
-        "files": outer_files,
+        "resolved_files": outer_files,
         "result": extract_archive_result(fail_meta, is_failure=True),
         "run_id": fail_meta.get("run_id"),
         "attempt_no": fail_meta.get("attempt_no"),
@@ -129,7 +132,7 @@ def _project_attempt(
         "job_uid": uid,
         "outcome": outcome,
         "job": extract_effective_job_config(job_snap),
-        "files": normalize_outer_files(files_data),
+        "resolved_files": normalize_outer_files(files_data),
         "result": normalize_result_record(result_data),
         "run_id": run_id,
         "attempt_no": attempt_no,
@@ -198,7 +201,12 @@ class _SnapshotAdapter(Protocol):
         self, *, task_type: str | None = None
     ) -> Iterator[tuple[str, Mapping[str, Any], Mapping[str, Any] | None]]: ...
     def iter_attempts(
-        self, *, job_uid: str | None = None, task_type: str | None = None
+        self,
+        *,
+        job_uid: str | None = None,
+        task_type: str | None = None,
+        outcome: str | None = None,
+        run_id: str | None = None,
     ) -> Iterator[
         tuple[
             str,
@@ -212,6 +220,7 @@ class _SnapshotAdapter(Protocol):
             Any,
         ]
     ]: ...
+    def get_cursor(self, key: str) -> str | None: ...
     def close(self) -> None: ...
 
 
@@ -299,7 +308,12 @@ class _SqliteStreamingAdapter:
             yield uid, _decode_json_dict(r[1]), _decode_json_optional_dict(r[2])
 
     def iter_attempts(
-        self, *, job_uid: str | None = None, task_type: str | None = None
+        self,
+        *,
+        job_uid: str | None = None,
+        task_type: str | None = None,
+        outcome: str | None = None,
+        run_id: str | None = None,
     ) -> Iterator[
         tuple[
             str,
@@ -318,10 +332,21 @@ class _SqliteStreamingAdapter:
             "job_snapshot, files, result, error_message, job_uid "
             "FROM attempts"
         )
+        clauses: list[str] = []
         params: list[Any] = []
         if job_uid is not None:
-            sql += " WHERE job_uid = ? ORDER BY attempt_no ASC"
+            clauses.append("job_uid = ?")
             params.append(job_uid)
+        if outcome is not None:
+            clauses.append("outcome = ?")
+            params.append(outcome)
+        if run_id is not None:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        if job_uid is not None:
+            sql += " ORDER BY attempt_no ASC"
         else:
             sql += " ORDER BY attempt_id ASC"
 
@@ -342,6 +367,14 @@ class _SqliteStreamingAdapter:
                 _decode_attempt_result(row[7], row[8]),
             )
 
+    def get_cursor(self, key: str) -> str | None:
+        row = self._conn.execute(
+            "SELECT value FROM cursors WHERE key = ?", (key,)
+        ).fetchone()
+        if not row:
+            return None
+        return str(row[0]) if row[0] is not None else None
+
     def close(self) -> None:
         if not self._closed:
             try:
@@ -356,9 +389,9 @@ class _SqliteStreamingAdapter:
 
 
 class _MemoryTableAdapter:
-    """统一内存表视图适配器：同时服务 InMemoryStateBackend、SQLite copy 与 EditTransaction。
+    """统一内存表视图适配器：同时服务 InMemoryStateBackend、SQLite eager 与 EditTransaction。
 
-    大字段 JSON 列在 SQLite copy 模式下保持原始 str，仅在命中且通过过滤条件后
+    大字段 JSON 列在 SQLite eager 模式下保持原始 str，仅在命中且通过过滤条件后
     惰性解码，避免无谓全量反序列化并保证零数据库文件句柄占用。
     """
 
@@ -369,17 +402,19 @@ class _MemoryTableAdapter:
         successes: dict[str, Any],
         failed: dict[str, tuple[Any, Any]],
         attempts: list[tuple[str, int, str, str, str | None, str | None, Any, Any, Any, str | None]],
+        cursors: dict[str, str] | None = None,
     ) -> None:
         self._queue_rows = queue_rows
         self._queue_by_uid = {row[0]: row for row in queue_rows}
         self._successes = successes
         self._failed = failed
         self._attempts = attempts
+        self._cursors: dict[str, str] = dict(cursors) if cursors else {}
         self._closed = False
 
     @classmethod
-    def from_sqlite_copy(cls, db_path: Path) -> _MemoryTableAdapter:
-        """在单一只读事务内读取原始行并立即释放连接（mode='copy'）。"""
+    def from_sqlite_eager(cls, db_path: Path) -> _MemoryTableAdapter:
+        """在单一只读事务内读取原始行并立即释放连接（mode='eager'）。"""
         conn = open_existing_sqlite_readonly(db_path, begin_transaction=True)
         try:
             q_raw = conn.execute(
@@ -393,6 +428,7 @@ class _MemoryTableAdapter:
                 "job_snapshot, files, result, error_message "
                 "FROM attempts ORDER BY attempt_id ASC"
             ).fetchall()
+            c_raw = conn.execute("SELECT key, value FROM cursors").fetchall()
         finally:
             try:
                 conn.execute("ROLLBACK")
@@ -413,11 +449,13 @@ class _MemoryTableAdapter:
             (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9])
             for r in a_raw
         ]
+        cursors = {str(r[0]): str(r[1]) for r in c_raw if r[1] is not None}
         return cls(
             queue_rows=queue_rows,
             successes=successes,
             failed=failed,
             attempts=attempts,
+            cursors=cursors,
         )
 
     @classmethod
@@ -433,6 +471,7 @@ class _MemoryTableAdapter:
             successes=snapshot["successes"],
             failed=failed,
             attempts=snapshot["attempts"],
+            cursors=snapshot.get("cursors"),
         )
 
     @classmethod
@@ -443,6 +482,7 @@ class _MemoryTableAdapter:
         successes: Mapping[str, Mapping[str, Any]],
         failed: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any] | None]],
         attempts: Sequence[Mapping[str, Any]],
+        cursors: Mapping[str, str] | None = None,
     ) -> _MemoryTableAdapter:
         """从内存字典表视图（load_consistent_snapshot 与 EditTransaction 共用）构建适配器。"""
         q_list = [
@@ -477,6 +517,7 @@ class _MemoryTableAdapter:
             successes=dict(successes),
             failed=dict(failed),
             attempts=a_list,
+            cursors=dict(cursors) if cursors else None,
         )
 
     def get_queued(
@@ -531,7 +572,12 @@ class _MemoryTableAdapter:
             yield uid, _decode_json_dict(raw_meta), _decode_json_optional_dict(raw_payload)
 
     def iter_attempts(
-        self, *, job_uid: str | None = None, task_type: str | None = None
+        self,
+        *,
+        job_uid: str | None = None,
+        task_type: str | None = None,
+        outcome: str | None = None,
+        run_id: str | None = None,
     ) -> Iterator[
         tuple[
             str,
@@ -553,6 +599,10 @@ class _MemoryTableAdapter:
 
         for row in rows:
             uid = row[0]
+            if outcome is not None and row[3] != outcome:
+                continue
+            if run_id is not None and row[2] != run_id:
+                continue
             if not _matches_task_type(uid, task_type):
                 continue
             yield (
@@ -567,6 +617,9 @@ class _MemoryTableAdapter:
                 _decode_attempt_result(row[8], row[9]),
             )
 
+    def get_cursor(self, key: str) -> str | None:
+        return self._cursors.get(key)
+
     def close(self) -> None:
         if not self._closed:
             self._queue_rows.clear()
@@ -574,6 +627,7 @@ class _MemoryTableAdapter:
             self._successes.clear()
             self._failed.clear()
             self._attempts.clear()
+            self._cursors.clear()
             self._closed = True
 
 
@@ -581,27 +635,46 @@ class _MemoryTableAdapter:
 
 
 class StateSnapshot:
-    """一致只读状态快照（JSON 兼容字典查询与可读报告）。"""
+    """一致只读状态快照（JSON 兼容字典查询与可读报告）。
+
+    禁止直接调用 ``StateSnapshot(...)`` 构造；请通过 ``StateSnapshot.open(source, mode=...)`` 打开。
+    """
 
     def __init__(
         self,
-        source: str | Path | TaskLite,
-        /,
+        _token: object = None,
         *,
-        mode: Literal["lazy", "copy"] = "lazy",
+        source: Any = None,
+        adapter: _SnapshotAdapter | None = None,
     ) -> None:
-        if not isinstance(mode, str) or mode not in _VALID_SNAPSHOT_MODES:
+        if _token is not _SNAPSHOT_CONSTRUCT_TOKEN or adapter is None:
             raise TaskLiteError(
-                f"mode must be 'lazy' or 'copy', got {mode!r}"
+                "StateSnapshot cannot be instantiated directly; "
+                "use StateSnapshot.open(source, mode=...)"
             )
         self._source = source
         self._closed = False
+        self._adapter: _SnapshotAdapter = adapter
+
+    @classmethod
+    def open(
+        cls,
+        source: str | Path | TaskLite,
+        /,
+        *,
+        mode: Literal["lazy", "eager"] = "lazy",
+    ) -> StateSnapshot:
+        """打开只读快照（支持数据库路径或 TaskLite 实例；mode='lazy'|'eager'）。"""
+        if not isinstance(mode, str) or mode not in _VALID_SNAPSHOT_MODES:
+            raise TaskLiteError(
+                f"mode must be 'lazy' or 'eager', got {mode!r}"
+            )
         adapter: _SnapshotAdapter
         if isinstance(source, (str, Path)):
             db_path = Path(source)
             adapter = (
-                _MemoryTableAdapter.from_sqlite_copy(db_path)
-                if mode == "copy"
+                _MemoryTableAdapter.from_sqlite_eager(db_path)
+                if mode == "eager"
                 else _SqliteStreamingAdapter(db_path)
             )
         else:
@@ -616,25 +689,14 @@ class StateSnapshot:
             if kind == "sqlite":
                 assert isinstance(payload, Path)
                 adapter = (
-                    _MemoryTableAdapter.from_sqlite_copy(payload)
-                    if mode == "copy"
+                    _MemoryTableAdapter.from_sqlite_eager(payload)
+                    if mode == "eager"
                     else _SqliteStreamingAdapter(payload)
                 )
             else:
                 assert isinstance(payload, Mapping)
                 adapter = _MemoryTableAdapter.from_consistent_snapshot(payload)
-        self._adapter: _SnapshotAdapter = adapter
-
-    @classmethod
-    def open(
-        cls,
-        source: str | Path | TaskLite,
-        /,
-        *,
-        mode: Literal["lazy", "copy"] = "lazy",
-    ) -> StateSnapshot:
-        """打开只读快照（支持数据库路径或 TaskLite 实例；mode='lazy'|'copy'）。"""
-        return cls(source, mode=mode)
+        return cls(_SNAPSHOT_CONSTRUCT_TOKEN, source=source, adapter=adapter)
 
     @classmethod
     def _from_tables(
@@ -644,41 +706,44 @@ class StateSnapshot:
         successes: Mapping[str, Mapping[str, Any]],
         failed: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any] | None]],
         attempts: Sequence[Mapping[str, Any]],
+        cursors: Mapping[str, str] | None = None,
         source: Any = None,
     ) -> StateSnapshot:
-        """包内受控表投影入口：将三表工作图与尝试轨迹副本封装为只读 StateSnapshot。"""
-        instance = cls.__new__(cls)
-        instance._source = source
-        instance._closed = False
-        instance._adapter = _MemoryTableAdapter.from_edit_tables(
+        """包内受控表投影入口：将三表工作图、游标与尝试轨迹副本封装为只读 StateSnapshot。"""
+        adapter = _MemoryTableAdapter.from_edit_tables(
             queue_rows=queue_rows,
             successes=successes,
             failed=failed,
             attempts=attempts,
+            cursors=cursors,
         )
-        return instance
+        return cls(_SNAPSHOT_CONSTRUCT_TOKEN, source=source, adapter=adapter)
 
-    @staticmethod
     def report(
-        first: StateSnapshot,
-        second: StateSnapshot | None = None,
+        self,
+        *,
+        baseline: StateSnapshot | None = None,
     ) -> str:
-        """生成面向人类阅读的单快照状态报告或双快照增量对比报告。"""
-        if not isinstance(first, StateSnapshot):
-            raise TaskLiteError(
-                f"first must be a StateSnapshot instance, got {type(first).__name__}"
-            )
-        if first.closed:
+        """生成面向人类阅读的单快照状态报告，或以 baseline 为基准的双快照增量对比报告。"""
+        if self._closed:
             raise TaskLiteError("Cannot generate report from a closed StateSnapshot")
-        if second is not None:
-            if not isinstance(second, StateSnapshot):
+        if baseline is not None:
+            if not isinstance(baseline, StateSnapshot):
                 raise TaskLiteError(
-                    "second must be a StateSnapshot instance or None, "
-                    f"got {type(second).__name__}"
+                    "baseline must be a StateSnapshot instance or None, "
+                    f"got {type(baseline).__name__}"
                 )
-            if second.closed:
+            if baseline.closed:
                 raise TaskLiteError("Cannot generate report from a closed StateSnapshot")
-        return render_snapshot_report(first, second)
+            return render_snapshot_report(baseline, self)
+        return render_snapshot_report(self, None)
+
+    def get_cursor(self, key: str, /) -> str | None:
+        """读取快照一致视图中指定游标键的值（不存在返回 None；拒绝框架保留的 __ 前缀）。"""
+        if self._closed:
+            raise TaskLiteError("StateSnapshot is closed")
+        validate_cursor_key(key)
+        return self._adapter.get_cursor(key)
 
     def get_job(self, job_uid: str, /) -> dict[str, Any] | None:
         """查询指定 Job 的当前状态与配置/结果投影（不存在返回 None）。"""
@@ -712,7 +777,7 @@ class StateSnapshot:
     def iter_jobs(
         self,
         *,
-        status: str | None = None,
+        status: Literal["pending", "running", "succeeded", "failed"] | None = None,
         task_type: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         """按当前状态与 task_type 遍历 Job 记录（status=None 包含四态；不承诺顺序）。"""
@@ -752,6 +817,8 @@ class StateSnapshot:
         *,
         job_uid: str | None = None,
         task_type: str | None = None,
+        outcome: Literal["success", "failure", "retry"] | None = None,
+        run_id: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         """遍历物理 Attempt 历史记录（指定 job_uid 时按 attempt_no 升序）。"""
         if self._closed:
@@ -760,25 +827,38 @@ class StateSnapshot:
             raise TaskLiteError(f"job_uid must be a str or None, got {type(job_uid).__name__}")
         if task_type is not None and not isinstance(task_type, str):
             raise TaskLiteError(f"task_type must be a str or None, got {type(task_type).__name__}")
+        if outcome is not None and (
+            type(outcome) is not str or outcome not in _VALID_ATTEMPT_OUTCOMES
+        ):
+            raise TaskLiteError(
+                f"outcome must be one of 'success', 'failure', 'retry', or None; got {outcome!r}"
+            )
+        if run_id is not None and not isinstance(run_id, str):
+            raise TaskLiteError(f"run_id must be a str or None, got {type(run_id).__name__}")
 
         for (
             uid,
             attempt_no,
-            run_id,
-            outcome,
+            att_run_id,
+            att_outcome,
             started_at,
             settled_at,
             job_snap,
             files_data,
             result_data,
-        ) in self._adapter.iter_attempts(job_uid=job_uid, task_type=task_type):
+        ) in self._adapter.iter_attempts(
+            job_uid=job_uid,
+            task_type=task_type,
+            outcome=outcome,
+            run_id=run_id,
+        ):
             if self._closed:
                 raise TaskLiteError("StateSnapshot is closed")
             yield _project_attempt(
                 uid,
                 attempt_no,
-                run_id,
-                outcome,
+                att_run_id,
+                att_outcome,
                 started_at,
                 settled_at,
                 job_snap,

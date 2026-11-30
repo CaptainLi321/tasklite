@@ -340,7 +340,7 @@ class TestStrictJsonValidationMatrix:
                 assert row["run_id"] and row["run_id"] != "业务运行"
                 assert row["attempt_no"] == 1
                 assert row["started_at"] and row["settled_at"]
-                assert row["files"] == {}
+                assert row["resolved_files"] == {}
                 assert row["job"]["payload"] == job.payload
                 assert row["result"]["metadata"] == expected
                 assert row["result"]["message"] == message

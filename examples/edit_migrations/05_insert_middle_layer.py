@@ -142,7 +142,7 @@ def migrate_insert_middle_layer(
 
         if apply:
             print("\n=== 4 层扩 5 层前后快照报告 ===")
-            print(StateSnapshot.report(tx.before, tx.after))
+            print(tx.after.report(baseline=tx.before))
         return 0
     except TaskLiteError as exc:
         print(f"\n插层迁移被拒绝并已回滚：\n{exc}")
@@ -229,7 +229,7 @@ def _run_self_demo() -> int:
         finally:
             p.close()
 
-        with StateSnapshot.open(state_path, mode="copy") as snap:
+        with StateSnapshot.open(state_path, mode="eager") as snap:
             all_jobs = {j["job_uid"]: j for j in snap.iter_jobs()}
             assert len(all_jobs) == 5
             assert all(j["status"] == "succeeded" for j in all_jobs.values())
