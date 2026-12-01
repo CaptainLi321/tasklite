@@ -551,23 +551,13 @@ class DispatchMachine:
         files: Mapping[str, FileSpec] | None = None,
         attempt_no: int = 1,
     ) -> JobContext:
-        """组装执行上下文（已完成状态快照随 ctx 下发子进程）。"""
-        # 不变式：successes/failed 活索引在快照边界冻结为 frozenset——
-        # JobContext 持有的必须是派发时刻快照，绝不引用活集合。
+        """组装执行上下文（仅下发游标快照与直接依赖产物描述，不向子进程广播全量 UID 集合）。"""
         return JobContext._create(
             job,
-            frozenset(state.success_uids),
-            frozenset(state.failed_uids),
             dict(state.cursors),
             attempt_no=attempt_no,
             protected_roots=self._store.path_policy.protected_paths,
             base_dir=self._store.base_dir,
-            known_job_uids=frozenset(
-                state.queue_uids
-                | state.in_flight_uids
-                | state.success_uids
-                | state.failed_uids
-            ),
             artifact_descriptions={
                 uid: state.successes[uid].get("artifacts", {})
                 for uid in job.depends_on

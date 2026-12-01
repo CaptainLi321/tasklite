@@ -63,11 +63,6 @@ class RunSession:
         """当前 Run 是否启用了用户排除规则或运行期临时排除。"""
         return self.exclude is not None or bool(self.temporary_excluded_uids)
 
-    def clear_exclusions(self, exclude: Exclude | None = None) -> None:
-        """重置本 Run 的排除规则并清空临时排除集合。"""
-        self.exclude = exclude
-        self.temporary_excluded_uids.clear()
-
     def is_excluded(self, job_uid: str, task_type: str) -> bool:
         """判断作业是否被排除（用户 exclude 规则或运行期临时排除）。"""
         if job_uid in self.temporary_excluded_uids:

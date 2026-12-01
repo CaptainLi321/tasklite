@@ -52,7 +52,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 def make_ctx(job: Job) -> JobContext:
     """最小 JobContext 装配（声明默认空）。"""
-    return JobContext._create(job, set(), set(), {})
+    return JobContext._create(job, {})
 
 
 def make_spec(
@@ -72,6 +72,16 @@ def make_spec(
         timeout_seconds=timeout_seconds,
         pipe_sender=pipe_sender,
     )
+
+
+def _spawn(channel: ExecutionChannel, spec: WorkerLaunchSpec) -> JobHandle:
+    """测试辅助：按两阶段协议完成 prepare_spawn -> release_spawn，异常时自动 abort_spawn。"""
+    prepared = channel.prepare_spawn(spec)
+    try:
+        return channel.release_spawn(prepared)
+    except BaseException:
+        channel.abort_spawn(prepared)
+        raise
 
 
 class _ControlledWorkerHandle:
@@ -269,7 +279,7 @@ class TestExecutionChannelBasics:
 
         channel = ExecutionChannel(launcher=_ScriptedLauncher(on_release=send_two))
         try:
-            handle = channel.spawn(make_spec(Job("t", "duplicate"), lambda j, c: TaskResult.success()))
+            handle = _spawn(channel, make_spec(Job("t", "duplicate"), lambda j, c: TaskResult.success()))
             completed = _wait_for_reap(channel, [handle])
             assert len(completed) == 1
             assert completed[0][1].success is True
@@ -298,7 +308,7 @@ class TestWorkerWrapper:
                 execution_id=execution_id,
                 job_context=job_context,
             )
-            handle = channel.spawn(spec)
+            handle = _spawn(channel, spec)
             completed = _wait_for_reap(channel, [handle])
             return completed[0][1]
         finally:
@@ -333,12 +343,13 @@ class TestWorkerWrapper:
         called: list[bool] = []
         channel = ExecutionChannel(launcher=InProcessWorkerLauncher())
         try:
-            handle = channel.spawn(
+            handle = _spawn(
+                channel,
                 make_spec(
                     Job("t", "x"),
                     lambda j, c: called.append(True) or TaskResult.success(),
                     execution_id=None,
-                )
+                ),
             )
             completed = _wait_for_reap(channel, [handle])
             assert len(completed) == 1
@@ -407,7 +418,7 @@ class TestSpawnFailureAndTwoPhaseContract:
         channel = ExecutionChannel(launcher=_ExplodingLauncher())
         job = Job("t", "j1")
         with pytest.raises(RuntimeError, match="process start failed"):
-            channel.spawn(make_spec(job, lambda j, c: TaskResult.success()))
+            channel.prepare_spawn(make_spec(job, lambda j, c: TaskResult.success()))
         assert not channel.has_active_workers
         assert channel.active_handles() == []
 
@@ -472,7 +483,7 @@ class TestSpawnFailureAndTwoPhaseContract:
         channel = ExecutionChannel(launcher=launcher)
         job = Job("t", "j1")
         try:
-            handle = channel.spawn(make_spec(job, lambda j, c: TaskResult.success()))
+            handle = _spawn(channel, make_spec(job, lambda j, c: TaskResult.success()))
             assert handle is not None
             assert started == [True]
             assert channel.active_handles() == [handle]
@@ -512,7 +523,7 @@ _BASE_OK = {
 
 
 def _decode(res: dict[str, Any]) -> ExecutionResult:
-    """通过真实 Pipe + ExecutionChannel.spawn/reap_completed 契约解码单条结果负载。"""
+    """通过真实 Pipe + ExecutionChannel 两阶段启动与 reap_completed 契约解码单条结果负载。"""
     job = Job("t", "a")
     launcher = _ScriptedLauncher(
         on_release=lambda _spec, sender, _handle: sender.send_result(res),
@@ -521,7 +532,7 @@ def _decode(res: dict[str, Any]) -> ExecutionResult:
     )
     channel = ExecutionChannel(launcher=launcher)
     try:
-        handle = channel.spawn(make_spec(job, lambda j, c: TaskResult.success()))
+        handle = _spawn(channel, make_spec(job, lambda j, c: TaskResult.success()))
         completed = _wait_for_reap(channel, [handle])
         assert len(completed) == 1
         assert not channel.has_active_workers
@@ -657,7 +668,7 @@ class TestDecodeConvergencePaths:
         )
         channel = ExecutionChannel(launcher=launcher)
         try:
-            handle = channel.spawn(make_spec(job, lambda j, c: TaskResult.success()))
+            handle = _spawn(channel, make_spec(job, lambda j, c: TaskResult.success()))
             completed = _wait_for_reap(channel, [handle])
             assert len(completed) == 1, "损坏任务必须被收割而非打断收割循环"
             result = completed[0][1]
@@ -735,8 +746,9 @@ class TestWatchdogReap:
         launcher = _ScriptedLauncher(alive=True, exitcode=None, close_sender_on_release=False)
         channel = ExecutionChannel(launcher=launcher)
         try:
-            handle = channel.spawn(
-                make_spec(job, lambda j, c: TaskResult.success(), timeout_seconds=-1.0)
+            handle = _spawn(
+                channel,
+                make_spec(job, lambda j, c: TaskResult.success(), timeout_seconds=-1.0),
             )
             completed = channel.reap_completed([handle])
             assert len(completed) == 1
@@ -757,8 +769,9 @@ class TestWatchdogReap:
         )
         channel = ExecutionChannel(launcher=launcher)
         try:
-            handle = channel.spawn(
-                make_spec(job, lambda j, c: TaskResult.success(), timeout_seconds=-1.0)
+            handle = _spawn(
+                channel,
+                make_spec(job, lambda j, c: TaskResult.success(), timeout_seconds=-1.0),
             )
             completed = channel.reap_completed([handle])
             result = completed[0][1]
@@ -778,8 +791,9 @@ class TestWatchdogReap:
         )
         channel = ExecutionChannel(launcher=launcher)
         try:
-            handle = channel.spawn(
-                make_spec(job, lambda j, c: TaskResult.success(), timeout_seconds=-1.0)
+            handle = _spawn(
+                channel,
+                make_spec(job, lambda j, c: TaskResult.success(), timeout_seconds=-1.0),
             )
             completed = channel.reap_completed([handle])
             result = completed[0][1]
@@ -801,8 +815,9 @@ class TestWatchdogReap:
         )
         channel = ExecutionChannel(launcher=launcher)
         try:
-            handle = channel.spawn(
-                make_spec(job, lambda j, c: TaskResult.success(), timeout_seconds=60.0)
+            handle = _spawn(
+                channel,
+                make_spec(job, lambda j, c: TaskResult.success(), timeout_seconds=60.0),
             )
             completed = _wait_for_reap(channel, [handle])
             assert [(h.job_uid, r.success) for h, r in completed] == [("t::fast", True)]
@@ -853,7 +868,7 @@ class TestCleanupInFlight:
         )
         channel = ExecutionChannel(launcher=launcher)
         try:
-            handle = channel.spawn(make_spec(job, lambda j, c: TaskResult.success()))
+            handle = _spawn(channel, make_spec(job, lambda j, c: TaskResult.success()))
             channel.cleanup_in_flight([handle])
             assert not channel.has_received_result(_EXECUTION_ID)
             assert channel.active_handles() == []
@@ -919,8 +934,9 @@ def test_result_releases_reply_pipe_before_worker_exit(status, alive):
     )
     channel = ExecutionChannel(launcher=launcher)
     try:
-        handle = channel.spawn(
-            make_spec(Job("task", "reply"), lambda j, c: TaskResult.success(), timeout_seconds=60.0)
+        handle = _spawn(
+            channel,
+            make_spec(Job("task", "reply"), lambda j, c: TaskResult.success(), timeout_seconds=60.0),
         )
         reply_sender = channel.get_reply_sender(_EXECUTION_ID)
         assert reply_sender is not None
@@ -964,12 +980,13 @@ def test_terminal_paths_release_reply_pipe_and_session(route):
     )
     channel = ExecutionChannel(launcher=launcher)
     try:
-        handle = channel.spawn(
+        handle = _spawn(
+            channel,
             make_spec(
                 Job("task", "terminal"),
                 lambda j, c: TaskResult.success(),
                 timeout_seconds=-1.0 if route == "timeout" else 60.0,
-            )
+            ),
         )
         reply_sender = channel.get_reply_sender(_EXECUTION_ID)
         assert reply_sender is not None
@@ -1008,7 +1025,7 @@ def test_collect_outcome_authorization_clears_active_session():
     launcher = _ScriptedLauncher(alive=True, exitcode=None, close_sender_on_release=False)
     channel = ExecutionChannel(launcher=launcher)
     try:
-        handle = channel.spawn(make_spec(Job("task", "auth_collect"), lambda j, c: TaskResult.success()))
+        handle = _spawn(channel, make_spec(Job("task", "auth_collect"), lambda j, c: TaskResult.success()))
         channel.set_authorization_queries(
             is_aborted=lambda h: h is handle
         )
@@ -1122,7 +1139,7 @@ def test_cancel_pending_launches_wakes_handshake_and_cleans_up():
 
     def do_spawn() -> None:
         try:
-            channel.spawn(make_spec(Job("t", "pending"), lambda j, c: TaskResult.success()))
+            channel.prepare_spawn(make_spec(Job("t", "pending"), lambda j, c: TaskResult.success()))
         except BaseException as exc:
             errors.append(exc)
 

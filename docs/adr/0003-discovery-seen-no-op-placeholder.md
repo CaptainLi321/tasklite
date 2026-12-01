@@ -1,6 +1,6 @@
 # 0003 Discovery 已见语义维持现状:不引入 mark_seen,以占位任务表达「已见不处理」
 
-> **后续演进说明**：本记录反映早期复用 `wall/failed` 快照作为已见集合时的裁决。后续演进（[ADR-0011](0011-stable-interface-baseline.md)）已将 `wrappers/discovery.py` 的已见集合改为通过公开游标（`get_cursor` / `set_cursor`）独立持久化，不再读取框架成败集合，也不再存在 `clear_history`。下文保留历史裁决原文。
+> **后续演进说明**：本记录反映早期复用 `wall/failed` 快照作为已见集合时的裁决。[ADR-0011](0011-stable-interface-baseline.md) 曾将 `wrappers/discovery.py` 的已见集合改为通过公开游标（`get_cursor` / `set_cursor`）独立持久化；[ADR-0014](0014-discovery-archive-seen-and-dispatch-cleanup.md) 进一步抽出 `SeenIndex` 协议，在 SQLite 管线中通过公开只读 `StateSnapshot` 恢复档案推导式已见集合（`ArchiveSeenIndex`，覆盖 `pending | running | succeeded | failed` 四态），同时保留 `CursorSeenIndex` 供内存后端与无状态库路径宿主使用。本记录中关于「已见不处理优先前置过滤、否则以占位任务表达」及「避免双源割裂」的原则在 `ArchiveSeenIndex` 下继续适用；不再存在 `clear_history`。下文保留历史裁决原文。
 
 ## 上下文与决策动因
 

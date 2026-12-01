@@ -1,4 +1,4 @@
-"""v2 完成机器：结果提交、输出清理、资源释放与在飞结算。
+"""完成机器：结果提交、输出清理、资源释放与在飞结算。
 
 ``complete_job`` 是已进入 running 的执行结果的唯一收尾入口，``apply_result`` 承载
 retry/success/failure 三态事务提交。重试预算只统计本 Run 中显式
@@ -334,7 +334,6 @@ class CompletionMachine:
                 )
                 if authorization_outcome.status is AuthorizationStatus.DENIED:
                     self._session.temporarily_exclude_chain(uid, store.state)
-                result.will_retry = False
                 return True
 
             spawned_job_snapshots = ready.spawned_job_snapshots
@@ -458,7 +457,6 @@ class CompletionMachine:
                     failure_record_override=failure_metadata,
                     active_files=active_files,
                 )
-                result.will_retry = False
                 return
             self._session.record_retry(uid)
 
@@ -486,7 +484,6 @@ class CompletionMachine:
                 annotations=result.annotations,
             ),
         )
-        result.will_retry = True
         self._session.mark_retry_candidate(uid)
 
     def _apply_success(
@@ -539,7 +536,6 @@ class CompletionMachine:
                 annotations=result.annotations,
             ),
         )
-        result.will_retry = False
         self._session.clear_retry_candidate(uid)
 
     def _collect_spawned_job_snapshots(
@@ -651,7 +647,6 @@ class CompletionMachine:
                 annotations=result.annotations,
             ),
         )
-        result.will_retry = False
         self._session.clear_retry_candidate(uid)
 
     # ── 批量结算与异常清扫 ────────────────────────────────────────────

@@ -56,7 +56,7 @@ HTTP 工具返回 `HttpResponse`，4xx／5xx 响应保留状态、响应头和�
 | 资源名 | 以 `__` 开头的名字保留给框架；`register_resource` 一律拒绝，`Task`/`Job` 的 `resources` 中只放行 `"__workers__"` |
 | `__workers__` | 框架隐式注册 `CapacityResource("__workers__", capacity=max_workers)`，每个 Job 默认占 1 个槽位；写 `resources={"__workers__": n}` 表示占用 n 个 worker 槽位（单任务内部自带多进程/多线程时使用），`n` 必须是 ≥ 1 的整数值 |
 | 触发器名 | 不带点号的标识符属于内置触发器；自定义触发器名必须包含 `.`（如 `"myapp.business_hours"`） |
-| 游标键 | 以 `__` 开头的键保留给框架，读写均抛出 `TaskLiteError`；官方 wrappers 约定使用 `tasklite.` 前缀（如 discovery 的已见集合游标前缀 `tasklite.discovery.seen.v1:`），第三方库建议使用 `<包名>.` 前缀 |
+| 游标键 | 以 `__` 开头的键保留给框架，读写均抛出 `TaskLiteError`；官方 wrappers 约定使用 `tasklite.` 前缀（如 `CursorSeenIndex` 使用 `tasklite.discovery.seen.v1:`，SQLite 管线推荐改用 `state_path` / `ArchiveSeenIndex` 零游标推导），第三方库建议使用 `<包名>.` 前缀 |
 | CLI 与环境变量 | `tasklite <子命令>` 名称与 `TASKLITE_*` 环境变量保留给框架 |
 
 ### 架构红线与分层依赖

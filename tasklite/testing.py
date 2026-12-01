@@ -506,14 +506,20 @@ def fake_ctx(
     """
     if tmp_root is not None and base_dir is None:
         base_dir = Path(tempfile.mkdtemp(dir=str(tmp_root)))
+    effective_known_uids = (
+        frozenset(known_job_uids)
+        if known_job_uids is not None
+        else (
+            (frozenset(successes) if successes is not None else frozenset())
+            | (frozenset(failures) if failures is not None else frozenset())
+        )
+    )
     return JobContext._create(
         job,
-        set(successes) if successes is not None else set(),
-        set(failures) if failures is not None else set(),
         dict(cursors) if cursors is not None else {},
         attempt_no=attempt_no,
         protected_roots=protected_roots,
         base_dir=base_dir,
-        known_job_uids=frozenset(known_job_uids) if known_job_uids is not None else None,
+        known_job_uids=effective_known_uids,
         files=files,
     )

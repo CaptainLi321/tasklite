@@ -23,6 +23,8 @@ class TestContextCursorsAndSurface:
             "declare_cache",
             "suspend_resource",
             "resource_suspensions",
+            "_success_job_uids",
+            "_failed_job_uids",
         ):
             assert not hasattr(ctx, removed)
         assert ctx.get_cursor("any") is None

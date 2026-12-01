@@ -641,7 +641,7 @@ clear_history 必须显式指定 records，返回删除记录数，不存在返�
 
 清理 Job 终态档案或 Attempt 历史均属于显式、破坏性的运维操作，清理范围及后果由用户自行负责。清理允许使依赖这些记录的查询信息、可信执行基线、Trigger 与依赖判断发生变化，不承诺清理后仍保持清理前的判断结果。例如，清除 Attempt 后失去可信成功基线，on_input_change 可以重新执行，即使输入没有变化。框架按清理后剩余的可信记录判断，不为维持原判断增加清理前置条件、依赖拦截或历史保留保护，不保留已删除历史的隐式副本，也不补造执行证据。
 
-删除 handler 的 has_succeeded、has_failed、succeeded_or_failed_job_uids，handler 不读取任务成败集合，调度依赖判断由主进程负责；可选工具适配这一边界。
+删除 handler 的 has_succeeded、has_failed、succeeded_or_failed_job_uids，handler 不读取任务成败集合，调度依赖判断由主进程负责；可选工具适配这一边界。（**后续澄清见 [ADR-0014](0014-discovery-archive-seen-and-dispatch-cleanup.md)**：本边界管辖调度与依赖决策；内容去重类可选工具如 `tasklite.wrappers.discovery` 可通过核心公开只读 `StateSnapshot` 查询档案成员，保持单向依赖、零核心反向耦合。）
 
 游标只是用户自定义的便捷状态记录，不承担框架进度语义。TaskLite 在 Run 外提供 get_cursor(key: str) -> str | None 和 set_cursor(key: str, value: str | None) -> None；JobContext 提供同名同形入口。键属于状态库全局空间，不自动加前缀；None 表示删除，空字符串是合法值。删除 seed_cursor，不提供 iter_cursors。
 

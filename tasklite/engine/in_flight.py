@@ -1,9 +1,9 @@
-"""v2 在途作业与生命周期跟踪深模块。
+"""在途作业与生命周期跟踪深模块。
 
 统一内敛：
 1. 在途任务条目管理与 PipelineState 状态同步（原子登记/注销/清空，防身份真空）；
 2. 活动子进程句柄批量提取；
-3. 异常/停机时的统一资源安全释放；
+3. 单条目资源幂等释放（InFlightJob.release_resources）；
 4. 只读 Mapping 视图（禁止绕过 PipelineState 同步的裸写入口）。
 """
 from __future__ import annotations
@@ -73,11 +73,6 @@ class InFlightTracker(Mapping[str, InFlightJob]):
     def get(self, job_uid: str, default: InFlightJob | None = None) -> InFlightJob | None:  # type: ignore[override]
         return self._entries.get(job_uid, default)
 
-    @property
-    def uids(self) -> frozenset[str]:
-        """当前在途作业 UID 集合的不可变快照（单一真相源）。"""
-        return frozenset(self._entries.keys())
-
     def clear_all(self, *, state: "PipelineState") -> None:
         """清空全部在途条目并同步注销内存状态中的在途索引。"""
         for uid in list(self._entries.keys()):
@@ -122,18 +117,6 @@ class InFlightTracker(Mapping[str, InFlightJob]):
             entry.handle for entry in self._entries.values()
             if entry.handle is not None
         ]
-
-    def active_uids(self) -> list[str]:
-        """收集所有在途任务的 uid 列表。"""
-        return list(self._entries.keys())
-
-    def release_all_resources(
-        self,
-        resource_mgr: ResourceManager | None = None,
-    ) -> None:
-        """释放所有在途任务已占用的资源（防泄漏并清空 acquired 列表以防二次释放）。"""
-        for entry in self._entries.values():
-            entry.release_resources(resource_mgr)
 
 
 __all__ = [

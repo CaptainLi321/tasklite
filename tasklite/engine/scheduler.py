@@ -47,10 +47,6 @@ class JobFacts:
             depends_on=tuple(job.depends_on),
         )
 
-    def resource_map(self) -> dict[str, float]:
-        """解冻 resources 供资源评估使用（只读消费）。"""
-        return dict(self.resources)
-
 
 @dataclass(frozen=True)
 class DeadlockAttribution:

@@ -228,7 +228,7 @@ def _make_launch_spec(job: Job) -> WorkerLaunchSpec:
     return WorkerLaunchSpec(
         handler=lambda j, c: TaskResult.success(),
         job=job,
-        job_context=JobContext._create(job, frozenset(), frozenset(), {}),
+        job_context=JobContext._create(job, {}),
         execution_id=_EXECUTION_ID,
         timeout_seconds=60.0,
         run_id=_RUN_ID,
@@ -302,7 +302,7 @@ class TestAbortInFlight:
         capacity = resource_mgr["api"]
         capacity.acquire(1.0)
         try:
-            handle = channel.spawn(_make_launch_spec(job))
+            handle = channel.release_spawn(channel.prepare_spawn(_make_launch_spec(job)))
             process = launcher.handles[0]
             if mode == "done":
                 deadline = time.monotonic() + 2.0

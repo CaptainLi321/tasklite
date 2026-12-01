@@ -255,7 +255,6 @@ class TestRetryBudget:
         )
         env.completion.complete_job(entry, result)
 
-        assert result.will_retry is True
         assert env.store.state.queue[0]["attempt_no"] == 1
         attempt, = env.settled_attempts("t::j1")
         assert attempt["outcome"] == "retry"
@@ -297,7 +296,6 @@ class TestRetryBudget:
         result = ExecutionResult(retry_requested=True, message="second")
         env.completion.complete_job(entry, result)
 
-        assert result.will_retry is False
         assert "t::j1" in env.store.state.failed
         assert env.store.state.failed["t::j1"]["error_message"] == 'Retry budget exhausted'
         attempts = env.settled_attempts("t::j1")
@@ -328,7 +326,6 @@ class TestRetryBudget:
         )
         env.completion.complete_job(entry, result)
 
-        assert result.will_retry is True
         assert "t::j1" not in env.store.state.failed
         assert env.store.state.queue[0]["attempt_no"] == 5
         assert env.session.get_retry_count(job.uid) == 0
@@ -785,7 +782,6 @@ def test_retry_cleanup_failure_settles_failure_without_retry(tmp_path, monkeypat
         env.authorization, lambda *_args: True
     ):
         env.completion.complete_job(entry, result)
-    assert result.will_retry is False
     assert env.store.state.queue == []
     assert job.uid in env.backend.load_failed()
     assert "Retry cleanup failed" in env.backend.load_failed()[job.uid]["error_message"]

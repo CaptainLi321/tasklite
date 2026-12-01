@@ -185,7 +185,6 @@ class ResourceEvaluation:
     is_unknown: bool = False
     is_impossible: bool = False
     unknown_name: str | None = None
-    impossible_name: str | None = None
     reason: str | None = None
 
 
@@ -364,7 +363,6 @@ class ResourceManager(MutableMapping[str, ResourceRuntime]):
                     is_unknown=True,
                     is_impossible=True,
                     unknown_name=res_name,
-                    impossible_name=res_name,
                     reason=f"Resource '{res_name}' is not registered",
                 )
             query = res.can_acquire(amount)
@@ -373,7 +371,6 @@ class ResourceManager(MutableMapping[str, ResourceRuntime]):
                     is_available=False,
                     wait_time=float("inf"),
                     is_impossible=True,
-                    impossible_name=res_name,
                     reason=query.reason or f"Resource '{res_name}' impossible",
                 )
             if not query.is_available:

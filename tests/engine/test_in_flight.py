@@ -71,13 +71,11 @@ class TestInFlightTrackerLifecycleAndStateSync:
         tracked = tracker.track(entry, state=state)
         assert tracked is entry
         assert "t::j1" in tracker
-        assert "t::j1" in tracker.uids
         assert "t::j1" in state.in_flight_uids
 
         settled = tracker.settle("t::j1", state=state)
         assert settled is entry
         assert "t::j1" not in tracker
-        assert "t::j1" not in tracker.uids
         assert "t::j1" not in state.in_flight_uids
 
     def test_single_source_of_truth_without_state_param(self):
@@ -87,12 +85,12 @@ class TestInFlightTrackerLifecycleAndStateSync:
         entry = InFlightJob("t::j1", job.to_dict(), job, [], None, None)
 
         tracker.track(entry)
-        assert tracker.uids == frozenset(["t::j1"])
+        assert frozenset(tracker) == frozenset(["t::j1"])
         assert "t::j1" in tracker
 
         settled = tracker.settle("t::j1")
         assert settled is entry
-        assert tracker.uids == frozenset()
+        assert frozenset(tracker) == frozenset()
         assert "t::j1" not in tracker
 
     def test_settle_unknown_uid_is_noop(self):
@@ -111,7 +109,7 @@ class TestInFlightTrackerLifecycleAndStateSync:
         assert state.in_flight_uids == frozenset({"t::ja", "t::jb"})
 
         tracker.clear_all(state=state)
-        assert tracker.uids == frozenset()
+        assert frozenset(tracker) == frozenset()
         assert tracker.active_handles() == []
         assert state.in_flight_uids == frozenset()
 
@@ -137,7 +135,7 @@ class TestInFlightTrackerHandles:
         tracker.track(entry_no_worker)
 
         assert tracker.active_handles() == [handle]
-        assert set(tracker.active_uids()) == {"t::j1", "t::j2"}
+        assert set(tracker) == {"t::j1", "t::j2"}
 
     def test_watchdog_fields_carried_on_handle(self):
         """看门狗字段（timeout_at_monotonic/timeout/started_monotonic）随条目透传。"""
@@ -156,24 +154,6 @@ class TestInFlightTrackerHandles:
 
 
 class TestInFlightTrackerResourceRelease:
-    def test_release_all_resources_clears_used(self):
-        gpu = CapacityLimiter("gpu", capacity=10.0)
-        gpu.acquire(4.0)
-        rm = ResourceManager({"gpu": gpu})
-
-        tracker = InFlightTracker()
-        job_a = Job("t", "ja")
-        entry_a = InFlightJob("t::ja", job_a.to_dict(), job_a, [("gpu", 2.0)], None, None)
-        job_b = Job("t", "jb")
-        entry_b = InFlightJob("t::jb", job_b.to_dict(), job_b, [("gpu", 2.0)], None, None)
-
-        tracker.track(entry_a)
-        tracker.track(entry_b)
-
-        assert gpu.used == 4.0
-        tracker.release_all_resources(rm)
-        assert gpu.used == 0.0
-
     def test_entry_self_release_with_lease(self):
         gpu = CapacityLimiter("gpu", capacity=10.0)
         rm = ResourceManager({"gpu": gpu})

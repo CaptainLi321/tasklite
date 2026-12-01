@@ -8,6 +8,7 @@
 5. list_authorizations / revoke_authorization 限 Run 外调用，规范路径精确撤销。
 """
 
+import logging
 import os
 import threading
 import time
@@ -181,7 +182,7 @@ def _wait_for_gate_then_quick_handler(job, ctx):
 def test_worker_declaration_wakes_main_loop_wait(tmp_path, monkeypatch, caplog):
     """主循环等待在途事件时，worker 动态声明必须立即推进授权与日志。"""
     monkeypatch.chdir(tmp_path)
-    caplog.set_level("INFO", logger="tasklite")
+    caplog.set_level("DEBUG", logger="tasklite")
     target = tmp_path / "waiting-declare.txt"
     target.write_text("old", encoding="utf-8")
     entered = tmp_path / "worker-entered"
@@ -235,8 +236,22 @@ def test_worker_declaration_wakes_main_loop_wait(tmp_path, monkeypatch, caplog):
     assert any(timeout is None or timeout > 5.0 for timeout in wait_timeouts)
     assert target.read_text(encoding="utf-8") == "new"
     assert {"declared::d1", "follow::f1"} <= _jobs_by_status(p, "succeeded")
-    assert any("FILE DECLARATION:" in record.message for record in caplog.records)
-    assert any("FILE AUTHORIZATION APPROVED:" in record.message for record in caplog.records)
+    assert any(
+        record.levelname == "DEBUG" and "FILE DECLARATION:" in record.message
+        for record in caplog.records
+    )
+    assert not any(
+        record.levelno >= logging.INFO and "FILE DECLARATION:" in record.message
+        for record in caplog.records
+    )
+    assert any(
+        record.levelname == "INFO" and "FILE AUTHORIZATION WAIT:" in record.message
+        for record in caplog.records
+    )
+    assert any(
+        record.levelname == "INFO" and "FILE AUTHORIZATION APPROVED:" in record.message
+        for record in caplog.records
+    )
     p.close()
 
 
@@ -368,7 +383,7 @@ def test_authorization_wait_does_not_consume_execution_timeout(tmp_path, monkeyp
                 h for h in p._runtime.in_flight.active_handles()
                 if p._runtime.authorization.is_waiting_declaration(h)
             )
-            assert p._runtime.authorization.get_paused_remaining(handle) is not None
+            assert p._runtime.authorization.is_timeout_paused(handle)
             handle.timeout_at_monotonic = time.monotonic() - 1.0
             deadline_passed = True
             auth.release.set()
@@ -1698,4 +1713,515 @@ def test_cross_thread_stop_during_declaration_pre_delete_does_not_overwrite_stop
         assert attempt["outcome"] == "failure"
         assert attempt["result"]["annotations"]["authorization_status"] == "stopped"
         assert not target.exists()
+
+
+# ── 授权与声明日志级别及去噪语义验收用例集 ──────────────────────────────────
+
+
+def _declare_plain_output_handler(job, ctx):
+    path = Path(ctx.declare_file(
+        "plain_output",
+        FileSpec(job.payload["path"], role="output"),
+    ))
+    path.write_text("plain", encoding="utf-8")
+    return TaskResult.success()
+
+
+def _declare_delete_on_failure_handler(job, ctx):
+    path = Path(ctx.declare_file(
+        "failure_clean",
+        FileSpec(job.payload["path"], role="output", delete_on_failure=True),
+    ))
+    path.write_text("written", encoding="utf-8")
+    return TaskResult.success()
+
+
+def _auth_log_records(caplog, *, min_level: int | None = None, level: str | None = None):
+    records = []
+    for record in caplog.records:
+        if "FILE DECLARATION" not in record.message and "FILE AUTHORIZATION" not in record.message:
+            continue
+        if min_level is not None and record.levelno < min_level:
+            continue
+        if level is not None and record.levelname != level:
+            continue
+        records.append(record)
+    return records
+
+
+def test_preauthorized_directory_dynamic_declarations_emit_no_info_wait_logs(
+    tmp_path, monkeypatch, caplog,
+):
+    """已预授权目录下的动态声明不输出 INFO/WARNING 级等待或审批日志，仅在 DEBUG 留痕。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
+    caplog.set_level("DEBUG", logger="tasklite")
+
+    managed_dir = tmp_path / "managed_outputs"
+    managed_dir.mkdir()
+    on_failure_target = managed_dir / "artifact_on_fail.txt"
+    existing_target = managed_dir / "artifact_existing.txt"
+    existing_target.write_text("stale", encoding="utf-8")
+
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
+        p.grant_authorization(managed_dir, target_type="directory")
+        p.register_task(Task("fail_clean", _declare_delete_on_failure_handler))
+        p.register_task(Task("pre_delete", _declare_then_write_handler))
+        p.enqueue(Job("fail_clean", "one", payload={"path": str(on_failure_target)}))
+        p.enqueue(Job(
+            "pre_delete",
+            "two",
+            payload={"path": str(existing_target), "content": "fresh"},
+        ))
+
+        with in_process_workers(p), inject_authorizer(p, None):
+            p.run(install_signals=False)
+
+        assert _jobs_by_status(p, "succeeded") == {"fail_clean::one", "pre_delete::two"}
+        assert on_failure_target.read_text(encoding="utf-8") == "written"
+        assert existing_target.read_text(encoding="utf-8") == "fresh"
+
+    assert _auth_log_records(caplog, min_level=logging.INFO) == []
+    assert not any("FILE AUTHORIZATION WAIT:" in r.message for r in caplog.records)
+
+    debug_messages = [r.message for r in _auth_log_records(caplog, level="DEBUG")]
+    assert any(
+        "FILE DECLARATION:" in msg and str(on_failure_target.resolve()) in msg
+        for msg in debug_messages
+    )
+    assert any(
+        "FILE AUTHORIZATION APPROVED:" in msg and str(on_failure_target.resolve()) in msg
+        for msg in debug_messages
+    )
+    assert any(
+        "FILE DECLARATION:" in msg and str(existing_target.resolve()) in msg
+        for msg in debug_messages
+    )
+    assert any(
+        "FILE AUTHORIZATION APPROVED:" in msg and str(existing_target.resolve()) in msg
+        for msg in debug_messages
+    )
+
+
+def test_preauthorized_directory_stop_during_pre_delete_logs_stopped_without_wait(
+    tmp_path, monkeypatch, caplog,
+):
+    """已预授权路径在 delete_existing 前删期间遇跨线程停机，保持 STOPPED 且不输出误导 WAIT。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
+    caplog.set_level("DEBUG", logger="tasklite")
+
+    managed_dir = tmp_path / "managed_stop"
+    managed_dir.mkdir()
+    target = managed_dir / "race_preauth.txt"
+    target.write_text("old", encoding="utf-8")
+
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
+        p.grant_authorization(managed_dir, target_type="directory")
+        p.register_task(Task("work", _declare_then_write_handler))
+        p.enqueue(Job(
+            "work",
+            "one",
+            payload={"path": str(target), "content": "overwritten"},
+        ))
+
+        delete_entered = threading.Event()
+        stop_completed = threading.Event()
+        errors: list[BaseException] = []
+
+        def tracked_delete(original_delete, path, **kwargs):
+            delete_entered.set()
+            assert stop_completed.wait(10.0)
+            return original_delete(path, **kwargs)
+
+        def run_pipeline() -> None:
+            try:
+                p.run(install_signals=False)
+            except BaseException as exc:
+                errors.append(exc)
+
+        with patch_cleanup(p, tracked_delete), inject_authorizer(p, None):
+            runner = threading.Thread(target=run_pipeline)
+            runner.start()
+            try:
+                assert delete_entered.wait(10.0)
+                p.stop()
+                stop_completed.set()
+                runner.join(timeout=20.0)
+                assert not runner.is_alive()
+                assert errors == []
+            finally:
+                stop_completed.set()
+                p.stop()
+                runner.join(timeout=5.0)
+
+        assert not p._runtime.authorization.has_pending_authorization
+        assert _jobs_by_status(p, "pending") == {"work::one"}
+        assert _jobs_by_status(p, "succeeded") == set()
+        attempt, = _attempts_for(p, "work::one")
+        assert attempt["outcome"] == "failure"
+        assert attempt["result"]["annotations"]["authorization_status"] == "stopped"
+        assert not target.exists()
+
+    assert not any("FILE AUTHORIZATION WAIT:" in r.message for r in caplog.records)
+    assert not any("FILE AUTHORIZATION APPROVED:" in r.message for r in caplog.records)
+    stopped_logs = [
+        r for r in _auth_log_records(caplog, level="INFO")
+        if "FILE AUTHORIZATION STOPPED:" in r.message
+    ]
+    assert len(stopped_logs) == 1
+
+
+def test_dynamic_declaration_without_delete_flags_logs_only_at_debug(
+    tmp_path, monkeypatch, caplog,
+):
+    """无需授权的普通动态输出声明不产生 INFO 日志，仅在 DEBUG 记录声明与批准。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
+    caplog.set_level("DEBUG", logger="tasklite")
+    target = tmp_path / "plain_out.txt"
+
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
+        p.register_task(Task("plain", _declare_plain_output_handler))
+        p.enqueue(Job("plain", "one", payload={"path": str(target)}))
+        with in_process_workers(p), inject_authorizer(p, None):
+            p.run(install_signals=False)
+        assert _jobs_by_status(p, "succeeded") == {"plain::one"}
+        assert target.read_text(encoding="utf-8") == "plain"
+
+    assert _auth_log_records(caplog, min_level=logging.INFO) == []
+    debug_messages = [r.message for r in _auth_log_records(caplog, level="DEBUG")]
+    assert any("FILE DECLARATION:" in msg for msg in debug_messages)
+    assert any("FILE DECLARATION APPROVED:" in msg for msg in debug_messages)
+
+
+def test_unauthorized_dynamic_declaration_without_authorizer_logs_warning_without_wait(
+    tmp_path, monkeypatch, caplog,
+):
+    """无 authorizer 的未授权动态声明直接拒绝，记录 WARNING 且绝不输出 WAIT 日志。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
+    caplog.set_level("DEBUG", logger="tasklite")
+    target = tmp_path / "unauth_no_cb.txt"
+    target.write_text("keep", encoding="utf-8")
+
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
+        p.register_task(Task("work", _declare_then_write_handler))
+        p.enqueue(Job(
+            "work",
+            "one",
+            payload={"path": str(target), "content": "new"},
+        ))
+        with inject_authorizer(p, None):
+            p.run(install_signals=False)
+
+        assert _jobs_by_status(p, "pending") == {"work::one"}
+        assert target.read_text(encoding="utf-8") == "keep"
+        attempt, = _attempts_for(p, "work::one")
+        assert attempt["result"]["annotations"]["authorization_status"] == "denied"
+
+    assert not any("FILE AUTHORIZATION WAIT:" in r.message for r in caplog.records)
+    denied_logs = [
+        r for r in _auth_log_records(caplog, level="WARNING")
+        if "FILE AUTHORIZATION DENIED:" in r.message
+    ]
+    assert len(denied_logs) == 1
+
+
+@pytest.mark.parametrize("resolution", ["approve", "deny", "stop"])
+def test_dynamic_declaration_async_authorizer_single_wait_log_and_timeout_pause(
+    tmp_path, monkeypatch, caplog, resolution,
+):
+    """真实异步 authorizer 仅在首次等待输出一次 INFO WAIT，保持超时暂停，按终态记 INFO/WARNING。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
+    caplog.set_level("DEBUG", logger="tasklite")
+    target = tmp_path / f"async_decl_{resolution}.txt"
+    target.write_text("old", encoding="utf-8")
+
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
+        auth = _ControlledAuthorizer(decision=None)
+        p.register_task(Task("work", _declare_then_write_handler, timeout_seconds=30))
+        p.enqueue(Job(
+            "work",
+            "one",
+            payload={"path": str(target), "content": "updated"},
+        ))
+
+        errors: list[BaseException] = []
+
+        def run_pipeline() -> None:
+            try:
+                p.run(install_signals=False)
+            except BaseException as exc:
+                errors.append(exc)
+
+        with inject_authorizer(p, auth):
+            runner = threading.Thread(target=run_pipeline)
+            runner.start()
+            try:
+                assert auth.first_call.wait(10.0)
+                _wait_for(lambda: auth.calls >= 3)
+                _wait_for(lambda: any(
+                    p._runtime.authorization.is_waiting_declaration(h)
+                    for h in p._runtime.in_flight.active_handles()
+                ))
+                handle = next(
+                    h for h in p._runtime.in_flight.active_handles()
+                    if p._runtime.authorization.is_waiting_declaration(h)
+                )
+                assert p._runtime.authorization.is_timeout_paused(handle)
+
+                if resolution == "approve":
+                    auth.decision = True
+                elif resolution == "deny":
+                    auth.decision = False
+                else:
+                    p.stop()
+
+                runner.join(timeout=20.0)
+                assert not runner.is_alive()
+                assert errors == []
+            finally:
+                p.stop()
+                runner.join(timeout=5.0)
+
+        if resolution == "approve":
+            assert _jobs_by_status(p, "succeeded") == {"work::one"}
+            assert target.read_text(encoding="utf-8") == "updated"
+        else:
+            assert _jobs_by_status(p, "pending") == {"work::one"}
+            assert target.read_text(encoding="utf-8") == "old"
+            attempt, = _attempts_for(p, "work::one")
+            expected_status = "denied" if resolution == "deny" else "stopped"
+            assert attempt["result"]["annotations"]["authorization_status"] == expected_status
+
+    wait_logs = [
+        r for r in _auth_log_records(caplog, level="INFO")
+        if "FILE AUTHORIZATION WAIT:" in r.message
+    ]
+    assert len(wait_logs) == 1
+
+    if resolution == "approve":
+        approved_logs = [
+            r for r in _auth_log_records(caplog, level="INFO")
+            if "FILE AUTHORIZATION APPROVED:" in r.message
+        ]
+        assert len(approved_logs) == 1
+    elif resolution == "deny":
+        denied_logs = [
+            r for r in _auth_log_records(caplog, level="WARNING")
+            if "FILE AUTHORIZATION DENIED:" in r.message
+        ]
+        assert len(denied_logs) == 1
+    else:
+        stopped_logs = [
+            r for r in _auth_log_records(caplog, level="INFO")
+            if "FILE AUTHORIZATION STOPPED:" in r.message
+        ]
+        assert len(stopped_logs) == 1
+
+
+@pytest.mark.parametrize("mode", ["preauthorized", "no_authorizer", "wait_approve", "wait_stop"])
+def test_dispatch_authorization_logging_consistency(tmp_path, monkeypatch, caplog, mode):
+    """派发前静态文件授权日志：预授权零 INFO 噪音，真实等待仅记一次 WAIT，拒绝记 WARNING。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
+    caplog.set_level("DEBUG", logger="tasklite")
+
+    managed_dir = tmp_path / f"dispatch_{mode}"
+    managed_dir.mkdir()
+    target = managed_dir / "item.txt"
+    target.write_text("stale", encoding="utf-8")
+
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
+        if mode == "preauthorized":
+            p.grant_authorization(managed_dir, target_type="directory")
+        p.register_task(Task("work", _quick_handler))
+        p.enqueue(Job(
+            "work",
+            "one",
+            files={"target": FileSpec(target, role="cache", delete_existing=True)},
+        ))
+
+        if mode in ("preauthorized", "no_authorizer"):
+            with in_process_workers(p), inject_authorizer(p, None):
+                p.run(install_signals=False)
+        else:
+            auth = _ControlledAuthorizer(decision=None)
+            errors: list[BaseException] = []
+
+            def run_pipeline() -> None:
+                try:
+                    p.run(install_signals=False)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            with in_process_workers(p), inject_authorizer(p, auth):
+                runner = threading.Thread(target=run_pipeline)
+                runner.start()
+                try:
+                    assert auth.first_call.wait(10.0)
+                    _wait_for(lambda: auth.calls >= 3)
+                    if mode == "wait_approve":
+                        auth.decision = True
+                    else:
+                        p.stop()
+                    runner.join(timeout=15.0)
+                    assert not runner.is_alive()
+                    assert errors == []
+                finally:
+                    p.stop()
+                    runner.join(timeout=5.0)
+
+        if mode in ("preauthorized", "wait_approve"):
+            assert _jobs_by_status(p, "succeeded") == {"work::one"}
+            assert not target.exists()
+        else:
+            assert _jobs_by_status(p, "pending") == {"work::one"}
+            assert target.exists()
+
+    wait_logs = [
+        r for r in _auth_log_records(caplog, level="INFO")
+        if "FILE AUTHORIZATION WAIT:" in r.message
+    ]
+    approved_logs = [
+        r for r in _auth_log_records(caplog, level="INFO")
+        if "FILE AUTHORIZATION APPROVED:" in r.message
+    ]
+    denied_logs = [
+        r for r in _auth_log_records(caplog, level="WARNING")
+        if "FILE AUTHORIZATION DENIED:" in r.message
+    ]
+    stopped_logs = [
+        r for r in _auth_log_records(caplog, level="INFO")
+        if "FILE AUTHORIZATION STOPPED:" in r.message
+    ]
+
+    if mode == "preauthorized":
+        assert _auth_log_records(caplog, min_level=logging.INFO) == []
+    elif mode == "no_authorizer":
+        assert wait_logs == []
+        assert len(denied_logs) == 1
+    elif mode == "wait_approve":
+        assert len(wait_logs) == 1
+        assert len(approved_logs) == 1
+    else:
+        assert len(wait_logs) == 1
+        assert len(stopped_logs) == 1
+
+
+@pytest.mark.parametrize("mode", ["preauthorized", "wait_approve", "wait_deny", "wait_stop"])
+def test_cleanup_authorization_logging_consistency(tmp_path, monkeypatch, caplog, mode):
+    """收尾清理授权日志：预授权零 INFO 噪音，范围扩大等待仅记一次 WAIT，终态一致记 INFO/WARNING。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
+    caplog.set_level("DEBUG", logger="tasklite")
+
+    managed_dir = tmp_path / f"cleanup_{mode}"
+    managed_dir.mkdir()
+    target = managed_dir / "target"
+    target.write_text("initial", encoding="utf-8")
+
+    with TaskLite(MemoryBackend(), max_workers=1) as p:
+        if mode == "preauthorized":
+            p.grant_authorization(managed_dir, target_type="directory")
+            p.register_task(Task("work", _quick_handler))
+            p.enqueue(Job(
+                "work",
+                "one",
+                files={"target": FileSpec(target, role="cache", delete_on_success=True)},
+            ))
+            with in_process_workers(p), inject_authorizer(p, None):
+                p.run(install_signals=False)
+            assert _jobs_by_status(p, "succeeded") == {"work::one"}
+            assert not target.exists()
+            assert _auth_log_records(caplog, min_level=logging.INFO) == []
+            return
+
+        dir_calls = 0
+        dir_waiting = threading.Event()
+        dir_decision: list[bool | None] = [None]
+
+        def authorize(path: str, kind: str) -> bool | None:
+            nonlocal dir_calls
+            if kind == "file":
+                return True
+            dir_calls += 1
+            dir_waiting.set()
+            return dir_decision[0]
+
+        p.register_task(Task("replace", _replace_file_with_tree_handler))
+        p.enqueue(Job(
+            "replace",
+            "one",
+            payload={"outcome": "success"},
+            files={"target": FileSpec(target, role="cache", delete_on_success=True)},
+        ))
+        errors: list[BaseException] = []
+
+        def run_pipeline() -> None:
+            try:
+                p.run(install_signals=False)
+            except BaseException as exc:
+                errors.append(exc)
+
+        with in_process_workers(p), inject_authorizer(p, authorize):
+            runner = threading.Thread(target=run_pipeline)
+            runner.start()
+            try:
+                assert dir_waiting.wait(10.0)
+                _wait_for(lambda: dir_calls >= 3)
+                if mode == "wait_approve":
+                    dir_decision[0] = True
+                elif mode == "wait_deny":
+                    dir_decision[0] = False
+                else:
+                    p.stop()
+                runner.join(timeout=15.0)
+                assert not runner.is_alive()
+                assert errors == []
+            finally:
+                p.stop()
+                runner.join(timeout=5.0)
+
+        if mode == "wait_approve":
+            assert _jobs_by_status(p, "succeeded") == {"replace::one"}
+            assert not target.exists()
+        else:
+            assert _jobs_by_status(p, "pending") == {"replace::one"}
+            assert target.exists()
+
+    # 派发阶段（file 范围）记 1 次 WAIT + 1 次 APPROVED；收尾清理阶段（directory 范围）记 1 次 WAIT + 终态日志。
+    wait_logs = [
+        r for r in _auth_log_records(caplog, level="INFO")
+        if "FILE AUTHORIZATION WAIT:" in r.message
+    ]
+    approved_logs = [
+        r for r in _auth_log_records(caplog, level="INFO")
+        if "FILE AUTHORIZATION APPROVED:" in r.message
+    ]
+    denied_logs = [
+        r for r in _auth_log_records(caplog, level="WARNING")
+        if "FILE AUTHORIZATION DENIED:" in r.message
+    ]
+    stopped_logs = [
+        r for r in _auth_log_records(caplog, level="INFO")
+        if "FILE AUTHORIZATION STOPPED:" in r.message
+    ]
+
+    assert len(wait_logs) == 2
+    if mode == "wait_approve":
+        assert len(approved_logs) == 2
+        assert denied_logs == []
+        assert stopped_logs == []
+    elif mode == "wait_deny":
+        assert len(approved_logs) == 1
+        assert len(denied_logs) == 1
+        assert stopped_logs == []
+    else:
+        assert len(approved_logs) == 1
+        assert denied_logs == []
+        assert len(stopped_logs) == 1
+
 

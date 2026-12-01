@@ -238,9 +238,9 @@ class DeadlockGovernor:
         评估停摆事实：
         0. 若当前会话启用排除且无已知死锁成因，先做 Kahn 拓扑消减；
            若判定为「仅因 Exclude 阻塞」，闭环返回 action="selection_blocked"；
-        1. 若 min_wait == inf，直接触发 resolve_deadlock 进行细粒度归因与批量熔断；
+        1. 若 min_wait == inf，直接触发细粒度死锁归因与批量熔断；
         2. 若 min_wait 为有限值，但处于 waiting_for_dependency 且存在拓扑成环
-           （find_dependency_cycles），自动识别隐式死锁并触发 resolve_deadlock；
+           （find_dependency_cycles），自动识别隐式死锁并执行死锁归因与批量熔断；
         3. 否则认定为正常等待或背压，返回 action="none"。
         """
         if facts is None:
@@ -313,22 +313,6 @@ class DeadlockGovernor:
         # 缺口升级只统计连续轮次，非连续缺口从零计数
         self.deadlock_gap_rounds = 0
         return DeadlockDecision(action="none", should_terminate=False, wait_time=0.0)
-
-    def resolve_deadlock(
-        self,
-        facts: StandstillFacts,
-        store: "StateStore",
-    ) -> DeadlockDecision:
-        """直接执行死锁归因，并在入口读取当前选择停摆事实。"""
-        session = store.session
-        selection_standstill = (
-            partition_standstill(store.state, session) if session.has_exclusions else None
-        )
-        return self._resolve_deadlock(
-            facts,
-            store=store,
-            selection_standstill=selection_standstill,
-        )
 
     def _resolve_deadlock(
         self,

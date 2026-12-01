@@ -278,7 +278,7 @@ class TestApplySkip:
         outcome = store.apply_skip("t::1")
 
         assert isinstance(outcome, SkipOutcome)
-        assert outcome.was_known is True
+        assert outcome.job_uid == "t::1"
         assert store.state.is_empty
         assert backend.load_queue_jobs(status="pending") == []
 
@@ -594,16 +594,13 @@ class TestSnapshotAndMembership:
         assert "q::1" in snapshot
         assert "q::1" not in store.state.queue_uids
 
-    def test_set_state_and_backend_reset(self):
+    def test_set_state_reset(self):
         store, _, _ = _make_store()
         fresh = PipelineState({}, {}, {}, [])
         store.set_state(fresh)
         assert store.state is fresh
         store.set_state(None)
         assert store.state.is_empty
-        new_backend = InMemoryStateBackend()
-        store.set_backend(new_backend)
-        assert store.backend is new_backend
 
 
 # ── successes/failed 互斥性质（hypothesis 任意操作序列）─────────────────────

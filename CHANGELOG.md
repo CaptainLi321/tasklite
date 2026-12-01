@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **Discovery 档案推导式已见索引（[ADR-0014](docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)）**：`tasklite.wrappers.discovery` 新增公开导出 `SeenIndex`、`SeenSession`、`ArchiveSeenIndex(source, /, *, process_task_type)` 与 `CursorSeenIndex()`；`DiscoveryHandler` 与 `register_discovery` 新增互斥关键字参数 `state_path` 与 `seen_index`。传入 `state_path`（SQLite 管线推荐）时，每次扫描通过核心公开只读 `StateSnapshot.open(source, mode="lazy")` 短开短关推导四态（`pending`/`running`/`succeeded`/`failed`）已见集合，彻底消除游标写放大、IPC 广播放大、并发丢更新及与 `TaskLite.edit()` 的双源割裂，且多发现入口共享同一 `process_task_type` 时自动共享已见事实；未传入时默认保持 `CursorSeenIndex()` 向后兼容。
+
+### 变更与优化
+
+- **清理 `JobContext` 与派发上下文死字段及全量 UID 广播（[ADR-0014](docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)）**：彻底删除 `JobContext._success_job_uids` / `JobContext._failed_job_uids` 死字段与 `DispatchMachine._build_context` 中对应的全量 `frozenset` 构造，并停止在真实运行时派发向子进程 `JobContext` 广播全量 `known_job_uids`（依赖闭合由主进程 `CompletionMachine` 依据 `InFlightJob.known_job_uids` 统一裁决；`tasklite.testing.fake_ctx` 公开签名与隔离单测校验保持不变）。
+
 ## [3.0.0.dev4] - 2026-12-01
 
 3.0.0 的第五个开发预览版：完成 3.0.0 发布前公开 API 命名与预留终审落地（[ADR-0013](docs/adr/0013-pre-3.0-api-naming-finalization.md)），零数据库 Schema 变更（保持 Schema 6）。

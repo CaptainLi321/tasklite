@@ -94,12 +94,21 @@ class PendingDeclaration:
 
 
 @dataclass(frozen=True)
+class _AuthorizationCheckResult:
+    """一次授权查询与询问的结构化结论。"""
+
+    decision: bool | None
+    newly_granted: bool = False
+
+
+@dataclass(frozen=True)
 class _PendingDispatchAuthorization:
     """一次派发前待决授权的追踪键。"""
 
     run_id: str | None
     job_uid: str
     file_name: str
+    path: str = ""
 
 
 @dataclass
@@ -147,32 +156,60 @@ class AuthorizationCoordinator:
             "traceback": traceback.format_exc(),
         }
 
-    def check_or_request_authorization(self, path: str | Path) -> bool | None:
+    def _evaluate_authorization(
+        self,
+        path: str | Path,
+        *,
+        on_authorizer_call: Callable[[str, str], None] | None = None,
+    ) -> _AuthorizationCheckResult:
         """按实际目标范围查询、询问并持久化授权；None 表示等待决策。
 
         不变式：不得在持有 ``self._lock`` 期间调用，避免外部 ``authorizer`` 回调阻塞停机。
+        仅在真正调用外部 ``self.authorizer`` 之前触发 ``on_authorizer_call``（按
+        ``(canonical_path, target_type)`` 去重），已预授权、受保护、自动同意与无 authorizer
+        路径均不触发等待回调。
         """
         if self._store.is_path_protected(path):
-            return False
+            return _AuthorizationCheckResult(decision=False)
+        newly_granted = False
+        notified: set[tuple[str, str]] = set()
         while True:
             inspected = self._store.inspect_lookup(path)
             norm_path = inspected.canonical_path
             effective_type = inspected.target_type
             if self._store.is_path_authorized(norm_path, effective_type, canonical=True):
-                return True
+                return _AuthorizationCheckResult(
+                    decision=True,
+                    newly_granted=newly_granted,
+                )
             if os.environ.get("TASKLITE_DANGEROUS_AUTO_APPROVE") == "1":
                 decision: bool | None = True
             elif self.authorizer is not None:
+                scope = (norm_path, effective_type)
+                if on_authorizer_call is not None and scope not in notified:
+                    notified.add(scope)
+                    on_authorizer_call(norm_path, effective_type)
                 decision = self.authorizer(norm_path, effective_type)
             else:
-                return False
+                return _AuthorizationCheckResult(decision=False)
             if decision is not True:
-                return None if decision is None else False
+                return _AuthorizationCheckResult(
+                    decision=None if decision is None else False,
+                    newly_granted=newly_granted,
+                )
             self._store.record_authorization(norm_path, effective_type, canonical=True)
+            newly_granted = True
             # 询问期间文件可能变成目录，保存的文件授权不能扩大为目录树。
             after = self._store.inspect_lookup(path)
             if effective_type == "directory" or after.target_type != "directory":
-                return True
+                return _AuthorizationCheckResult(decision=True, newly_granted=True)
+
+    def check_or_request_authorization(self, path: str | Path) -> bool | None:
+        """按实际目标范围查询、询问并持久化授权；None 表示等待决策。
+
+        不变式：不得在持有 ``self._lock`` 期间调用，避免外部 ``authorizer`` 回调阻塞停机。
+        """
+        return self._evaluate_authorization(path).decision
 
     def resolve_job_files(self, job: Job) -> dict[str, FileSpec]:
         """按统一 PathPolicy 单次原子解析作业的全部预声明文件。"""
@@ -250,11 +287,6 @@ class AuthorizationCoordinator:
         with self._lock:
             return self._execution_key(handle) in self._paused_remaining
 
-    def get_paused_remaining(self, handle: JobHandle) -> float | None:
-        """查询指定在途句柄暂停时保存的剩余执行超时秒数。"""
-        with self._lock:
-            return self._paused_remaining.get(self._execution_key(handle))
-
     def effective_timeout_at(self, handle: JobHandle) -> float:
         """查询指定句柄扣除授权暂停补偿后的有效超时截止时刻（不原地篡改 JobHandle）。"""
         with self._lock:
@@ -305,7 +337,9 @@ class AuthorizationCoordinator:
     def notify_stop(self) -> list[JobHandle]:
         """停机请求到达时在短锁内原子清零派发前等待并收敛动态声明为 STOPPED，返回待终止句柄列表。"""
         to_terminate: list[tuple[JobHandle, str, str]] = []
+        stopped_dispatch: _PendingDispatchAuthorization | None = None
         with self._lock:
+            stopped_dispatch = self._dispatch_pending
             self._dispatch_pending = None
             for _key, (handle, request) in list(self._pending_declarations.items()):
                 entry = self._in_flight.get(handle.job_uid)
@@ -320,6 +354,13 @@ class AuthorizationCoordinator:
                     message,
                 ):
                     to_terminate.append((handle, request.resolved_path, message))
+        if stopped_dispatch is not None:
+            dispatch_path = stopped_dispatch.path or stopped_dispatch.file_name
+            dispatch_msg = self._stopped_message(dispatch_path)
+            logger.info(
+                f"FILE AUTHORIZATION STOPPED: "
+                f"{stopped_dispatch.job_uid} {dispatch_path} ({dispatch_msg})"
+            )
         handles: list[JobHandle] = []
         for handle, path, message in to_terminate:
             logger.info(
@@ -386,15 +427,31 @@ class AuthorizationCoordinator:
         - ``PREPARATION_FAILED``：重校验失败，携带 ``job_uid`` 与结构化 ``error`` 供派发器出队提交失败；
         - ``STOPPED``：已进入停机态，结束派发。
         """
+        stopped_pending: _PendingDispatchAuthorization | None = None
+        pending: _PendingDispatchAuthorization | None = None
         with self._lock:
             if self._is_stopping():
+                stopped_pending = self._dispatch_pending
                 self._dispatch_pending = None
-                return DispatchAuthorizationPoll(status=AuthorizationStatus.STOPPED)
-            pending = self._dispatch_pending
-            if pending is None:
-                return DispatchAuthorizationPoll(status=AuthorizationStatus.APPROVED)
-            self._dispatch_pending = None
+                stopping = True
+            else:
+                stopping = False
+                pending = self._dispatch_pending
+                if pending is None:
+                    return DispatchAuthorizationPoll(status=AuthorizationStatus.APPROVED)
+                self._dispatch_pending = None
 
+        if stopping:
+            if stopped_pending is not None:
+                dispatch_path = stopped_pending.path or stopped_pending.file_name
+                logger.info(
+                    f"FILE AUTHORIZATION STOPPED: "
+                    f"{stopped_pending.job_uid} {dispatch_path} "
+                    f"({self._stopped_message(dispatch_path)})"
+                )
+            return DispatchAuthorizationPoll(status=AuthorizationStatus.STOPPED)
+
+        assert pending is not None
         if pending.run_id != self._session.run_id:
             return DispatchAuthorizationPoll(status=AuthorizationStatus.APPROVED)
 
@@ -413,18 +470,37 @@ class AuthorizationCoordinator:
                 error=self.format_error(exc),
             )
 
-        authorized = self.check_or_request_authorization(path)
-        if authorized is None:
-            if self._set_dispatch_pending_if_allowed(pending):
+        check = self._evaluate_authorization(path)
+        if check.decision is None:
+            refreshed = _PendingDispatchAuthorization(
+                run_id=pending.run_id,
+                job_uid=pending.job_uid,
+                file_name=pending.file_name,
+                path=path,
+            )
+            if self._set_dispatch_pending_if_allowed(refreshed):
                 return DispatchAuthorizationPoll(status=AuthorizationStatus.PENDING)
+            logger.info(
+                f"FILE AUTHORIZATION STOPPED: {pending.job_uid} {path} "
+                f"({self._stopped_message(path)})"
+            )
             return DispatchAuthorizationPoll(status=AuthorizationStatus.STOPPED)
         if self._is_stopping():
+            logger.info(
+                f"FILE AUTHORIZATION STOPPED: {pending.job_uid} {path} "
+                f"({self._stopped_message(path)})"
+            )
             return DispatchAuthorizationPoll(status=AuthorizationStatus.STOPPED)
-        if authorized is False:
+        if check.decision is False:
+            logger.warning(
+                f"FILE AUTHORIZATION DENIED: {pending.job_uid} {path} "
+                f"({self._denied_message(path)})"
+            )
             return DispatchAuthorizationPoll(
                 status=AuthorizationStatus.DENIED,
                 job_uid=pending.job_uid,
             )
+        logger.info(f"FILE AUTHORIZATION APPROVED: {pending.job_uid} {path}")
         return DispatchAuthorizationPoll(status=AuthorizationStatus.APPROVED)
 
     def authorize_dispatch_files(
@@ -433,24 +509,45 @@ class AuthorizationCoordinator:
         resolved_files: Mapping[str, FileSpec],
     ) -> AuthorizationStatus:
         """派发前逐项检查预声明文件的删除授权，未决则在短锁停机复核后登记等待槽。"""
+        def _log_wait(path: str, _target_type: str) -> None:
+            logger.info(f"FILE AUTHORIZATION WAIT: {job_uid} {path}")
+
         for fname, fspec in resolved_files.items():
             if not (fspec.delete_existing or fspec.delete_on_success or fspec.delete_on_failure):
                 continue
             assert fspec.path is not None
-            authorized = self.check_or_request_authorization(fspec.path)
-            if authorized is None:
+            check = self._evaluate_authorization(
+                fspec.path,
+                on_authorizer_call=_log_wait,
+            )
+            if check.decision is None:
                 pending = _PendingDispatchAuthorization(
                     run_id=self._session.run_id,
                     job_uid=job_uid,
                     file_name=fname,
+                    path=fspec.path,
                 )
                 if self._set_dispatch_pending_if_allowed(pending):
                     return AuthorizationStatus.PENDING
+                logger.info(
+                    f"FILE AUTHORIZATION STOPPED: {job_uid} {fspec.path} "
+                    f"({self._stopped_message(fspec.path)})"
+                )
                 return AuthorizationStatus.STOPPED
             if self._is_stopping():
+                logger.info(
+                    f"FILE AUTHORIZATION STOPPED: {job_uid} {fspec.path} "
+                    f"({self._stopped_message(fspec.path)})"
+                )
                 return AuthorizationStatus.STOPPED
-            if authorized is False:
+            if check.decision is False:
+                logger.warning(
+                    f"FILE AUTHORIZATION DENIED: {job_uid} {fspec.path} "
+                    f"({self._denied_message(fspec.path)})"
+                )
                 return AuthorizationStatus.DENIED
+            if check.newly_granted:
+                logger.info(f"FILE AUTHORIZATION APPROVED: {job_uid} {fspec.path}")
         return AuthorizationStatus.APPROVED
 
     # ── 类型 2：运行期动态文件声明授权 ────────────────────────────────
@@ -576,7 +673,7 @@ class AuthorizationCoordinator:
                 )
             assert bound_spec.path is not None
             resolved_path = bound_spec.path
-            logger.info(
+            logger.debug(
                 f"FILE DECLARATION: {handle.job_uid} requested "
                 f"{validated_name!r} at {resolved_path}"
             )
@@ -590,7 +687,7 @@ class AuthorizationCoordinator:
             )
             with self._lock:
                 self._record_declaration(entry, request)
-            logger.info(
+            logger.debug(
                 f"FILE DECLARATION APPROVED: {handle.job_uid} {resolved_path}"
             )
             return DeclarationAction(handle=handle, reply=self._declaration_reply(request))
@@ -637,7 +734,7 @@ class AuthorizationCoordinator:
 
         assert bound_spec.path is not None
         validated_path = bound_spec.path
-        logger.info(
+        logger.debug(
             f"FILE DECLARATION: {handle.job_uid} requested "
             f"{validated_name!r} at {validated_path}"
         )
@@ -663,11 +760,15 @@ class AuthorizationCoordinator:
                 self._stopped_message(validated_path),
             )
             return DeclarationAction(handle=handle, terminate=terminated)
-        logger.info(
-            f"FILE AUTHORIZATION WAIT: {handle.job_uid} {validated_path}"
+
+        def _log_wait(path: str, _target_type: str) -> None:
+            logger.info(f"FILE AUTHORIZATION WAIT: {handle.job_uid} {path}")
+
+        check = self._evaluate_authorization(
+            validated_path,
+            on_authorizer_call=_log_wait,
         )
-        authorized = self.check_or_request_authorization(validated_path)
-        if authorized is None:
+        if check.decision is None:
             if self._is_stopping():
                 terminated = self._finish_declaration(
                     handle,
@@ -678,7 +779,13 @@ class AuthorizationCoordinator:
                 )
                 return DeclarationAction(handle=handle, terminate=terminated)
             return DeclarationAction(handle=handle)
-        return self._apply_declaration_decision(handle, entry, request, authorized)
+        return self._apply_declaration_decision(
+            handle,
+            entry,
+            request,
+            check.decision,
+            log_approval_at_info=check.newly_granted,
+        )
 
     def poll_pending_declarations(self) -> list[DeclarationAction]:
         """轮询处于等待中的动态文件声明授权，返回需由通道执行的指令列表。"""
@@ -740,10 +847,14 @@ class AuthorizationCoordinator:
                     request.bound = rebound
                     request.resolved_path = validated_path
 
-            authorized = self.check_or_request_authorization(validated_path)
-            if authorized is not None:
+            check = self._evaluate_authorization(validated_path)
+            if check.decision is not None:
                 action = self._apply_declaration_decision(
-                    handle, entry, request, authorized
+                    handle,
+                    entry,
+                    request,
+                    check.decision,
+                    log_approval_at_info=True,
                 )
                 if action.terminate or action.reply is not None:
                     actions.append(action)
@@ -827,6 +938,8 @@ class AuthorizationCoordinator:
         entry: InFlightJob,
         request: PendingDeclaration,
         authorized: bool,
+        *,
+        log_approval_at_info: bool = True,
     ) -> DeclarationAction:
         exec_key = self._execution_key(handle)
         with self._lock:
@@ -924,7 +1037,8 @@ class AuthorizationCoordinator:
                 approved_reply = self._declaration_reply(request)
 
         if approved_reply is not None:
-            logger.info(
+            log_fn = logger.info if log_approval_at_info else logger.debug
+            log_fn(
                 f"FILE AUTHORIZATION APPROVED: {handle.job_uid} {approved_path}"
             )
             return DeclarationAction(handle=handle, reply=approved_reply)
@@ -983,7 +1097,12 @@ class AuthorizationCoordinator:
             resolved_path = request.resolved_path
         if not transitioned:
             return False
-        logger.info(
+        log_fn = (
+            logger.info
+            if status is AuthorizationStatus.STOPPED
+            else logger.warning
+        )
+        log_fn(
             f"FILE AUTHORIZATION {status.value.upper()}: "
             f"{handle.job_uid} {resolved_path} ({message})"
         )
@@ -1027,6 +1146,13 @@ class AuthorizationCoordinator:
                 outcome=existing_outcome,
             )
 
+        job_uid = entry.job_uid if entry is not None else "<unknown>"
+
+        def _log_wait(path: str, _target_type: str) -> None:
+            logger.info(f"FILE AUTHORIZATION WAIT: {job_uid} {path}")
+
+        on_wait: Callable[[str, str], None] | None = None if waiting else _log_wait
+
         policy = self._store.path_policy
         for spec in active_files.values():
             requested = spec.delete_on_success if result_success else spec.delete_on_failure
@@ -1041,16 +1167,31 @@ class AuthorizationCoordinator:
             if self._is_stopping() and waiting:
                 outcome = self._stopped_outcome(spec.path)
             else:
-                decision = self.check_or_request_authorization(spec.path)
-                if self._is_stopping() and (waiting or decision is None):
+                check = self._evaluate_authorization(
+                    spec.path,
+                    on_authorizer_call=on_wait,
+                )
+                if self._is_stopping() and (waiting or check.decision is None):
                     outcome = self._stopped_outcome(spec.path)
-                elif decision is True:
+                elif check.decision is True:
+                    if check.newly_granted:
+                        logger.info(
+                            f"FILE AUTHORIZATION APPROVED: {job_uid} {spec.path}"
+                        )
                     continue
-                elif decision is None:
+                elif check.decision is None:
                     return CleanupEvaluation(decision=CleanupAuthorizationDecision.PENDING)
                 else:
                     outcome = self._denied_outcome(spec.path)
 
+            if outcome.status is AuthorizationStatus.STOPPED:
+                logger.info(
+                    f"FILE AUTHORIZATION STOPPED: {job_uid} {spec.path} ({outcome.message})"
+                )
+            else:
+                logger.warning(
+                    f"FILE AUTHORIZATION DENIED: {job_uid} {spec.path} ({outcome.message})"
+                )
             return CleanupEvaluation(
                 decision=CleanupAuthorizationDecision.READY,
                 outcome=outcome,

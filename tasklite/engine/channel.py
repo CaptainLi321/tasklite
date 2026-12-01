@@ -260,7 +260,6 @@ class ExecutionResult:
     retry_requested: bool = False
     spawned_jobs: list[Job] = field(default_factory=list)
     cursor_updates: dict[str, str | None] = field(default_factory=dict)
-    will_retry: bool = False
     artifact_error: str | None = None
     annotations: dict[str, Any] = field(default_factory=dict)
 
@@ -551,7 +550,7 @@ class ExecutionChannel:
         """阶段一：冷启动 worker 并完成握手与进程树绑定，停在放行门前。"""
         if is_importing_mp_main():
             raise RuntimeError(
-                "ExecutionChannel.spawn() cannot be called while bootstrapping a worker process. "
+                "ExecutionChannel.prepare_spawn() cannot be called while bootstrapping a worker process. "
                 "Guard top-level execution with `if __name__ == '__main__':`."
             )
 
@@ -660,15 +659,6 @@ class ExecutionChannel:
             self._sessions.pop(prepared.session_key, None)
         if prepared_worker is not None:
             prepared_worker.abort()
-
-    def spawn(self, spec: WorkerLaunchSpec) -> JobHandle:
-        """单步便捷启动接口：连续执行 prepare_spawn 与 release_spawn。"""
-        prepared = self.prepare_spawn(spec)
-        try:
-            return self.release_spawn(prepared)
-        except BaseException:
-            self.abort_spawn(prepared)
-            raise
 
     def _watch_process_health(self, session: _ExecutionSession) -> None:
         """独立探测 worker 存活，仅在状态变化时唤醒主循环。"""

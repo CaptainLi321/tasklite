@@ -34,7 +34,6 @@ class TestJobFactsProjection:
         assert facts.task_type == "t"
         assert facts.resources == (("a", 1.0), ("b", 2.0))
         assert facts.depends_on == ("t::x",)
-        assert facts.resource_map() == {"a": 1.0, "b": 2.0}
 
     def test_frozen_projection_is_immutable(self):
         facts = JobFacts.from_job_snapshot(Job("t", "j").to_dict())
@@ -103,7 +102,7 @@ class TestCachedJobContentKey:
         jd_changed["resources"] = {"nosuch": 1.0}
         second = scheduler.cached_job(jd_changed)
         assert second is not first
-        assert second.resource_map() == {"nosuch": 1.0}
+        assert second.resources == (("nosuch", 1.0),)
 
     def test_begin_round_clears_cache(self):
         scheduler = JobScheduler(resources={})
@@ -261,7 +260,7 @@ class TestScanAttribution:
 
     def test_excluded_missing_dependency_remains_queued(self):
         scheduler = JobScheduler(resources={})
-        scheduler.session.clear_exclusions(Exclude(task_type="t"))
+        scheduler.session.begin(exclude=Exclude(task_type="t"))
         state = _state([
             Job("t", "a", depends_on=["t::missing"]).to_dict(),
             Job("other", "downstream", depends_on=["t::a"]).to_dict(),

@@ -1,7 +1,7 @@
 # TaskLite 公开 API 参考手册
 
 > 本文档是 TaskLite 3.0.0.dev4（Schema 6 稳定接口基线版本）的权威公开 API 参考手册。系统定义所有公开类、构造器、方法、属性、参数约束、默认值、状态转移规则、精确异常边界、命令行运维契约以及数据字典结构。  
-> 概念架构、核心模型与使用指南参见 [`docs/GUIDE.md`](GUIDE.md)，架构决策背景参见 [`docs/adr/0011-stable-interface-baseline.md`](adr/0011-stable-interface-baseline.md)、[`docs/adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md`](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md) 与 [`docs/adr/0013-pre-3.0-api-naming-finalization.md`](adr/0013-pre-3.0-api-naming-finalization.md)，领域术语规范参见 [`CONTEXT.md`](../CONTEXT.md)。
+> 概念架构、核心模型与使用指南参见 [`docs/GUIDE.md`](GUIDE.md)，架构决策背景参见 [`docs/adr/0011-stable-interface-baseline.md`](adr/0011-stable-interface-baseline.md)、[`docs/adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md`](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md)、[`docs/adr/0013-pre-3.0-api-naming-finalization.md`](adr/0013-pre-3.0-api-naming-finalization.md) 与 [`docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md`](adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)，领域术语规范参见 [`CONTEXT.md`](../CONTEXT.md)。
 
 ---
 
@@ -115,7 +115,7 @@ from tasklite.models import AuthorizationRecord, FileRole, JobStatus, Outcome
 以下模块为特定业务场景封装、测试工具或扩展接缝，扩展协议与方法签名可能随小版本演化：
 - `pipeline.register_trigger` 与 `TriggerContext`：自定义触发器扩展接口与判定回调上下文对象；
 - `tasklite.wrappers.http`：HTTP 请求、响应与响应存储（`ResponseStore` 族）工具；
-- `tasklite.wrappers.discovery`：基于游标去重的增量分页扫描器；
+- `tasklite.wrappers.discovery`：基于 `SeenIndex`（`ArchiveSeenIndex` 只读快照推导 / `CursorSeenIndex` 游标回退）去重的增量分页扫描器；
 - `tasklite.testing`：单元测试辅助工具，`__all__` 恰为以下 11 项（与 [§9.1](#91-tasklitetesting-单元测试工具) 逐项一致）：`FakeClock`、`InProcessWorkerLauncher`、`cursor_updates`、`fake_ctx`、`in_process_workers`、`monotonic_clock`、`observe_wait`、`patch_authorizer`、`patch_cleanup`、`running`、`spawned_jobs`。
 
 #### 保留命名空间
@@ -1187,7 +1187,18 @@ HttpExecutor(
 位于 [`tasklite/wrappers/discovery.py`](../tasklite/wrappers/discovery.py)。
 
 ```python
-from tasklite.wrappers.discovery import register_discovery
+from tasklite.wrappers.discovery import (
+    ArchiveSeenIndex,
+    CursorSeenIndex,
+    DiscoveryContext,
+    DiscoveryHandler,
+    DiscoveryHost,
+    DiscoveryJob,
+    SeenIndex,
+    SeenSession,
+    encode_content_id,
+    register_discovery,
+)
 ```
 
 ```text
@@ -1206,9 +1217,13 @@ register_discovery(
     trigger: str = "always",
     scan_mode: Literal["incremental", "full"] = "incremental",
     on_missing: Callable[[DiscoveryJob, DiscoveryContext, list[str]], None] | None = None,
+    state_path: str | Path | None = None,
+    seen_index: SeenIndex | None = None,
 ) -> None
 ```
-- **核心职责**：注册纯任务模型的增量分页扫描器。通过公开游标自主持久化已见集合（seen IDs，游标键前缀遵循官方 wrappers 约定 `tasklite.discovery.seen.v1:`）；
+- **核心职责**：注册纯任务模型的增量分页扫描器。已见集合由 `SeenIndex` 策略提供：
+  - **推荐（SQLite 管线）**：传入 `state_path`（或显式传入 `ArchiveSeenIndex(path, process_task_type=...)`），每次扫描以 `with StateSnapshot.open(source, mode="lazy")` 短开短关只读快照，通过 `snap.get_job(make_job_uid(process_task_type, content_id)) is not None` 直接从核心状态库推导已见集合（覆盖 `pending` / `running` / `succeeded` / `failed` 全部四态）。零游标写放大、零 IPC 广播放大、无并发丢更新、与 `TaskLite.edit()` 删除/重置保持单一真相源，且共享同一 `process_task_type` 的多发现入口自动共享已见集合；
+  - **兼容回退（内存后端 / 自定义宿主）**：省略 `state_path` 与 `seen_index` 时默认使用 `CursorSeenIndex()`，通过公开游标（前缀 `tasklite.discovery.seen.v1:`）持久化完整已见集合并在发现父任务成功时原子提交；
 - **终止条件**：从第 1 页推进至空页（T1a）或某页内容全部命中已见集合（整页命中，T1b）；
 - **参数说明**：
   - `host`（仅位置参数）：实现 `DiscoveryHost` 协议的宿主管线（如 `TaskLite`）；
@@ -1216,14 +1231,19 @@ register_discovery(
   - `fetch(job, ctx, page) -> list[Any]`：分页抓取回调，`page` 从 1 开始；
   - `item_id(item) -> str`：从单项数据提取唯一业务 ID；
   - `process_item(job, ctx, item, content_id) -> None`：单项处理或派生子作业回调；
-  - `process_task_type`：下游处理子任务类型名称，用于游标命名空间与依赖隔离；
-  - `group_key`：可选分组函数，提取游标隔离键；
+  - `process_task_type`：下游处理子任务类型名称，在 `ArchiveSeenIndex` 下决定推导目标，在 `CursorSeenIndex` 下与 `task_type`、分组共同确定游标范围；
+  - `group_key`：可选分组函数，提取 `job_id` 命名空间前缀并隔离不同分组的已见归属与缺失报告；
   - `resources`：发现任务运行所需资源声明；
   - `max_pages`：活性保障硬上限（默认 `1000`）；
   - `trigger`：发现任务跨会话重跑策略（默认 `"always"`）；
   - `scan_mode`：`"incremental"`（默认，整页命中终止）或 `"full"`（全量扫到底）；
-  - `on_missing`：仅在 `full` 模式下有效，扫描结束后接收源端缺失 ID 差集回调。
-- **协议与辅助工具**：
+  - `on_missing`：仅在 `full` 模式下有效，扫描结束后接收源端缺失 ID 差集回调。**多分组警示**：若同一发现 handler 的作业扫描多个独立分组，启用 `on_missing` 必须配合非空 `group_key`，否则单分组全量扫描会把其他分组的历史已见项误报为缺失；
+  - `state_path`：可选 SQLite 状态库路径（与 `seen_index` 互斥；同时传入抛 `TaskLiteError`）。传入时自动构造 `ArchiveSeenIndex(state_path, process_task_type=process_task_type)`；
+  - `seen_index`：可选自定义 `SeenIndex` 实现（与 `state_path` 互斥），必须可 pickle。
+- **已见索引与协议**：
+  - `SeenIndex` / `SeenSession` 协议：`SeenIndex.open(*, ctx, discovery_task_type, process_task_type, prefix)` 返回上下文管理的 `SeenSession`（提供 `contains_many`、`record_many`、`iter_seen`）；
+  - `ArchiveSeenIndex(source: str | Path, /, *, process_task_type: str)`（`@final`，可 pickle）：基于只读 `StateSnapshot` 推导四态已见成员；公开只读属性 `.source: Path` 与 `.process_task_type: str`；
+  - `CursorSeenIndex()`（`@final`，可 pickle）：基于 `tasklite.discovery.seen.v1:` 公开游标的兼容实现；
   - `DiscoveryHost` 协议：要求提供单形态 `register_task(task: Task, /) -> None`；
-  - `DiscoveryHandler(*, fetch, item_id, process_item, process_task_type, group_key=None, max_pages=1000, scan_mode="incremental", on_missing=None, discovery_task_type="discovery")`：扫描核心 handler 类（全仅关键字参数，框架无关）；
+  - `DiscoveryHandler(*, fetch, item_id, process_item, process_task_type, group_key=None, max_pages=1000, scan_mode="incremental", on_missing=None, discovery_task_type="discovery", state_path=None, seen_index=None)`：扫描核心 handler 类（全仅关键字参数，框架无关）；
   - `encode_content_id(content_id: str | None, *, max_len: int = 120) -> str`：内容 ID 确定性单射编码工具。

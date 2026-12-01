@@ -613,6 +613,8 @@ class TestDefenseAndValidation:
             "trigger",
             "scan_mode",
             "on_missing",
+            "state_path",
+            "seen_index",
         ):
             assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
 

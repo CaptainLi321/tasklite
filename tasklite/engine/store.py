@@ -75,7 +75,6 @@ class RetryOutcome:
 class SkipOutcome:
     """apply_skip 原子转移结果。"""
     job_uid: str
-    was_known: bool
 
 
 @dataclass(frozen=True)
@@ -365,16 +364,12 @@ class StateStore:
 
     @property
     def backend(self) -> AbstractStateBackend:
-        """底层持久化后端引用（所有权唯一锚点，换库经 set_backend 单点）。"""
+        """底层持久化后端引用（所有权唯一锚点）。"""
         return self._backend
 
     def set_state(self, state: PipelineState | None) -> None:
         """重新设置内存状态（run 启动加载期使用）。"""
         self._state = state if state is not None else PipelineState({}, {}, {}, [])
-
-    def set_backend(self, backend: AbstractStateBackend) -> None:
-        """换库唯一锚点：backend 所有权归 StateStore 单持。"""
-        self._backend = backend
 
     # ── 路径授权记录持久化存取 ───────────────────────────────────────
 
@@ -635,7 +630,7 @@ class StateStore:
         self._backend.commit_skip(job_uid)
         self._state.remove_queued_uid(job_uid)
         self._state.unregister_in_flight(job_uid)
-        return SkipOutcome(job_uid=job_uid, was_known=True)
+        return SkipOutcome(job_uid=job_uid)
 
     def apply_bulk_failure(
         self,

@@ -469,8 +469,6 @@ def test_spawn_dependency_order_contract(tmp_path):
     parent = Job("gen", "root")
     ctx = JobContext._create(
         parent,
-        frozenset(),
-        frozenset(),
         {},
         known_job_uids=frozenset({"known::k1"}),
     )
@@ -499,8 +497,6 @@ def test_cross_worker_future_spawn_not_valid_dependency(tmp_path):
     # worker 派发时，known_job_uids 确定
     ctx = JobContext._create(
         parent,
-        frozenset(),
-        frozenset(),
         {},
         known_job_uids=frozenset({"worker1::done"}),
     )
@@ -589,8 +585,8 @@ def test_temporary_exclude_and_check_contract():
     assert session.is_excluded("t::2", "t") is True
     assert session.is_excluded("other::1", "other") is False
 
-    # clear_exclusions 清理临时排除并重置规则
-    session.clear_exclusions()
+    # begin() 清理临时排除并重置规则
+    session.begin()
     assert session.is_excluded_by_uid("t::1") is False
 
 
@@ -598,7 +594,7 @@ def test_temporary_exclude_and_check_contract():
 def test_is_job_excluded_by_uid_decodes_colon_and_percent_task_type(special_task_type):
     """task_type 含 ':' 或 '%' 时，is_excluded_by_uid 须经 parse_job_uid 解码后匹配。"""
     session = RunSession()
-    session.clear_exclusions(Exclude(task_type=special_task_type))
+    session.begin(exclude=Exclude(task_type=special_task_type))
     uid = Job(special_task_type, "j1").uid
     assert session.is_excluded_by_uid(uid) is True
     assert session.is_excluded_by_uid(Job("other:type%1", "j1").uid) is False
@@ -616,7 +612,7 @@ def test_partition_standstill_kahn_analysis(tmp_path):
     assert partition_standstill(store.state, session) is None
 
     # 有 Exclude 规则
-    session.clear_exclusions(Exclude(task_type="blocked_type"))
+    session.begin(exclude=Exclude(task_type="blocked_type"))
     assert session.has_exclusions is True
 
     store.state.replace_queue([

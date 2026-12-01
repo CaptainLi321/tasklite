@@ -43,7 +43,7 @@ class FakeProcess:
 class DispatchEnv:
     """派发机器窄依赖装配（字段即依赖清单）。"""
 
-    def __init__(self, tmp_path, *, capacity: float = 2.0, extra_resources=None):
+    def __init__(self, tmp_path, *, capacity: float = 2.0, extra_resources=None, backend=None):
 
         resources_map = {
             "__workers__": CapacityLimiter("__workers__", capacity=capacity),
@@ -51,7 +51,7 @@ class DispatchEnv:
         if extra_resources:
             resources_map.update(extra_resources)
         self.resources = ResourceManager(resources_map)
-        self.backend = InMemoryStateBackend()
+        self.backend = backend if backend is not None else InMemoryStateBackend()
         self.store = StateStore(
             self.backend,
             PipelineState({}, {}, {}, []),
@@ -228,6 +228,37 @@ class TestDispatchOutcomeKind:
         assert row["run_id"] == env.session.run_id
         assert row["attempt_no"] == 1
         assert spawned_specs[0].execution_id == row["execution_id"]
+        dispatched_ctx = spawned_specs[0].job_context
+        assert not hasattr(dispatched_ctx, "_success_job_uids")
+        assert not hasattr(dispatched_ctx, "_failed_job_uids")
+        assert dispatched_ctx._known_job_uids is None
+
+    def test_dispatch_keeps_known_uids_on_master_without_broadcasting_to_worker(
+        self, tmp_path, monkeypatch
+    ):
+        env = DispatchEnv(tmp_path)
+        env.register("t")
+        env.store.state.mark_success("other::done", {})
+        env.store.state.mark_failed("other::bad", {"error_message": "boom"})
+        env.store.state.spawn_jobs([Job("t", "j1").to_dict(), Job("t", "j2").to_dict()])
+
+        spawned_specs: list[WorkerLaunchSpec] = []
+        env.stub_channel_spawn(
+            monkeypatch,
+            on_spawn=lambda spec: spawned_specs.append(spec)
+            or env.spawn_handle(spec.job.uid, spec.execution_id),
+        )
+
+        outcome = env.dispatch.dispatch_next()
+        assert outcome.kind is DispatchKind.SPAWNED
+        assert outcome.entry is not None
+        assert outcome.entry.known_job_uids == frozenset(
+            {"other::done", "other::bad", "t::j2"}
+        )
+        dispatched_ctx = spawned_specs[0].job_context
+        assert not hasattr(dispatched_ctx, "_success_job_uids")
+        assert not hasattr(dispatched_ctx, "_failed_job_uids")
+        assert dispatched_ctx._known_job_uids is None
 
 
 class TestDedupGate:
@@ -475,9 +506,11 @@ def test_dispatch_and_settlement_use_current_protocol_only(tmp_path, monkeypatch
     from tasklite.backend.sqlite_backend import SQLiteStateBackend
     from tasklite.engine.channel import ExecutionResult
 
-    env = DispatchEnv(tmp_path)
-    if backend_kind == "sqlite":
-        env.backend = SQLiteStateBackend(tmp_path / "state.db")
+    raw_backend = (
+        SQLiteStateBackend(tmp_path / "state.db")
+        if backend_kind == "sqlite"
+        else InMemoryStateBackend()
+    )
 
     class CurrentBackend:
         def __getattr__(self, name):
@@ -486,9 +519,9 @@ def test_dispatch_and_settlement_use_current_protocol_only(tmp_path, monkeypatch
                 "commit_job_success", "commit_retry",
             }:
                 raise AssertionError(f"引擎访问已删除的执行协议：{name}")
-            return getattr(env.backend, name)
+            return getattr(raw_backend, name)
 
-    env.store.set_backend(CurrentBackend())
+    env = DispatchEnv(tmp_path, backend=CurrentBackend())
     env.register("t")
     env.store.state.spawn_jobs([Job("t", "one", max_retries_per_run=1).to_dict()])
     env.stub_channel_spawn(monkeypatch)

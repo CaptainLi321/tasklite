@@ -36,7 +36,7 @@ def _make_store(
         backend.enqueue_jobs(rows)
     session = RunSession()
     if exclude is not None:
-        session.clear_exclusions(exclude)
+        session.begin(exclude=exclude)
     state = PipelineState(
         successes=successes or {},
         failed=failed or {},
@@ -149,7 +149,7 @@ class TestArbitrateFacade:
         assert store.backend.load_failed() == {}
 
     def test_finite_wait_with_cycle_resolves(self):
-        """有限等待但拓扑成环（掩盖死锁）→ 触发 resolve_deadlock 熔断环成员。"""
+        """有限等待但拓扑成环（掩盖死锁）→ 触发死锁归因熔断环成员。"""
         gov = DeadlockGovernor()
         store = _make_store(
             [
@@ -184,7 +184,7 @@ class TestResolveDeadlockAttribution:
             min_wait=INF,
             attribution=DeadlockAttribution(malformed_uids=(malformed_uid,)),
         )
-        decision = gov.resolve_deadlock(facts, store=store)
+        decision = gov.arbitrate(facts, store=store)
         assert decision.action == "resolved"
         assert store.state.failed[malformed_uid]["error_message"] == "Queued job configuration is invalid"
         assert store.state.failed[malformed_uid]["root_cause"] is True
@@ -197,7 +197,7 @@ class TestResolveDeadlockAttribution:
             min_wait=INF,
             attribution=DeadlockAttribution(unknown_resource_uids=("t::x",)),
         )
-        decision = gov.resolve_deadlock(facts, store=store)
+        decision = gov.arbitrate(facts, store=store)
         assert decision.action == "resolved"
         assert store.state.failed["t::x"]["error_message"] == "Resource requirements cannot be satisfied"
         assert "t::x" in store.backend.load_failed()
@@ -209,7 +209,7 @@ class TestResolveDeadlockAttribution:
             min_wait=INF,
             attribution=DeadlockAttribution(impossible_resource_uids=("t::x",)),
         )
-        decision = gov.resolve_deadlock(facts, store=store)
+        decision = gov.arbitrate(facts, store=store)
         assert decision.action == "resolved"
         assert store.state.failed["t::x"]["error_message"] == "Resource requirements cannot be satisfied"
         assert "t::x" in store.backend.load_failed()
@@ -224,7 +224,7 @@ class TestResolveDeadlockAttribution:
             ]
         )
         facts = StandstillFacts(min_wait=INF, waiting_for_dependency=True)
-        decision = gov.resolve_deadlock(facts, store=store)
+        decision = gov.arbitrate(facts, store=store)
         assert decision.action == "resolved"
         assert set(store.state.failed) == {"t::a", "t::b"}
         assert store.state.failed["t::a"]["error_message"] == "Dependency cycle prevents execution"
@@ -236,8 +236,8 @@ class TestResolveDeadlockAttribution:
         gov = DeadlockGovernor(deadlock_gap_max_rounds=2)
         store = _make_store([Job("t", "a").to_dict(), Job("t", "b").to_dict()])
         facts = StandstillFacts(min_wait=INF)
-        assert gov.resolve_deadlock(facts, store=store).action == "gap_retrying"
-        decision = gov.resolve_deadlock(facts, store=store)
+        assert gov.arbitrate(facts, store=store).action == "gap_retrying"
+        decision = gov.arbitrate(facts, store=store)
         assert decision.action == "resolved"
         assert decision.should_terminate is True
         assert set(store.state.failed) == {"t::a", "t::b"}
@@ -258,7 +258,7 @@ class TestResolveDeadlockAttribution:
             min_wait=INF,
             attribution=DeadlockAttribution(impossible_resource_uids=("t::a",)),
         )
-        decision = gov.resolve_deadlock(facts, store=store)
+        decision = gov.arbitrate(facts, store=store)
         assert decision.action == "resolved"
         assert decision.should_terminate is False
         assert set(store.state.failed) == {"t::a"}

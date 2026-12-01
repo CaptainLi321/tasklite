@@ -1,9 +1,8 @@
-"""v2 JobContext：handler 执行上下文（属于一次 job 执行）。
+"""JobContext：handler 执行上下文（属于一次 job 执行）。
 
-提供 spawn、产物/输入声明与游标 API。快照语义：每个 job
-派发时构造一次，successes/failed 键集合为该时刻快照——同一 run 内后派发
-的 job 能看到先前完成的任务，不反映构造之后其他并发 in-flight job
-的完成/失败。
+提供 spawn、产物/输入声明与游标 API。游标快照在派发时捕获；依赖闭合在真实
+运行时由主进程完成机器依据派发时刻的已知作业集合统一裁决，避免向子进程
+IPC 广播全量 UID 集合（隔离单测可经 ``known_job_uids`` 在本地预检）。
 """
 from __future__ import annotations
 
@@ -69,8 +68,6 @@ class JobContext:
         _token: object = None,
         *,
         job: Job | None = None,
-        success_job_uids: set[str] | frozenset[str] = frozenset(),
-        failed_job_uids: set[str] | frozenset[str] = frozenset(),
         cursors: dict[str, str] | None = None,
         attempt_no: int = 1,
         artifact_descriptions: dict[str, dict[str, dict[str, str]]] | None = None,
@@ -115,12 +112,8 @@ class JobContext:
             )
             self._file_sources[name] = source
             self._files[name] = resolved
-        self._success_job_uids = success_job_uids
-        self._failed_job_uids = failed_job_uids
-        self._known_job_uids: frozenset[str] = (
-            frozenset(known_job_uids)
-            if known_job_uids is not None
-            else (frozenset(success_job_uids) | frozenset(failed_job_uids))
+        self._known_job_uids: frozenset[str] | None = (
+            frozenset(known_job_uids) if known_job_uids is not None else None
         )
         self._cursors = cursors if cursors is not None else {}
         self._cursor_updates: dict[str, str | None] = {}
@@ -129,9 +122,7 @@ class JobContext:
     def _create(
         cls,
         job: Job,
-        success_job_uids: set[str] | frozenset[str],
-        failed_job_uids: set[str] | frozenset[str],
-        cursors: dict[str, str],
+        cursors: dict[str, str] | None = None,
         *,
         attempt_no: int = 1,
         artifact_descriptions: dict[str, dict[str, dict[str, str]]] | None = None,
@@ -144,8 +135,6 @@ class JobContext:
         return cls(
             _CONTEXT_CONSTRUCT_TOKEN,
             job=job,
-            success_job_uids=success_job_uids,
-            failed_job_uids=failed_job_uids,
             cursors=cursors,
             attempt_no=attempt_no,
             artifact_descriptions=artifact_descriptions,
@@ -275,13 +264,19 @@ class JobContext:
             raise TaskLiteError(
                 f"spawn() expects a Job, got {type(job).__name__}"
             )
-        # 依赖闭合：只能引用派发时已知的 Job、当前父 Job，以及本次先前声明的 Job
-        allowed_uids = self._known_job_uids | {self.job.uid} | {j.uid for j in self._spawned_jobs}
-        for dep in job.depends_on:
-            if dep not in allowed_uids:
-                raise TaskLiteError(
-                    f"Spawned job {job.uid!r} references non-existent, future, or cross-worker dependency {dep!r}"
-                )
+        if self._known_job_uids is not None:
+            # 依赖闭合（隔离测试显式注入 known_job_uids 时即刻预检；真实运行时由
+            # 主进程完成机器依据派发快照 entry.known_job_uids 统一裁决）
+            allowed_uids = (
+                self._known_job_uids
+                | {self.job.uid}
+                | {j.uid for j in self._spawned_jobs}
+            )
+            for dep in job.depends_on:
+                if dep not in allowed_uids:
+                    raise TaskLiteError(
+                        f"Spawned job {job.uid!r} references non-existent, future, or cross-worker dependency {dep!r}"
+                    )
         job_dict = job.to_dict()
         job_dict["files"] = resolve_job_files_config(
             job_dict.get("files"),

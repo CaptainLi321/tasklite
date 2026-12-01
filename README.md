@@ -66,8 +66,8 @@ flowchart TD
 - 已提交终态不会因之后异常退出被改写；遗留 `running` 以“上次执行未完成结算，实际结果未知”登记失败，不根据残留产物或迟到结果补造成功。
 
 ### 3. 🔍 函数式增量探索 (Functional Discovery)
-- 面向时间倒序、非单调 ID 分页源的增量扫描工具（`tasklite.wrappers.discovery`），通过独立公开游标维护完整已见集合并在发现任务成功时原子提交；
-- 不依赖单调高水位游标，也不窥视框架成败档案；整页命中自动刹车，天然免疫上游记录删除、插入导致的分页漂移。
+- 面向时间倒序、非单调 ID 分页源的增量扫描工具（`tasklite.wrappers.discovery`），支持通过 `state_path` / `ArchiveSeenIndex`（基于公开只读 `StateSnapshot` 推导四态已见集合，SQLite 管线推荐）或 `CursorSeenIndex`（公开游标持久化，内存/轻量宿主回退）维护完整已见集合；
+- 不依赖单调高水位游标，与 `pipeline.edit()` 删改保持单一真相源；整页命中自动刹车，天然免疫上游记录删除、插入导致的分页漂移。
 
 ### 4. ⏸️ 内置容量与限速控制 (Resource Control)
 - 内置 `IntervalResource`（调用间隔限速）与 `CapacityResource`（并发量限制）；
@@ -127,28 +127,29 @@ if __name__ == "__main__":
 
 ### Recipe 1: 增量分页扫描器 (Discovery)
 
-由 `register_discovery` 通过独立公开游标持久化已见集合，增量同步时只要发现整页内容均已见过，自动刹车停止扫描：
+由 `register_discovery` 维护完整已见集合（SQLite 管线传入 `state_path` 即可通过公开只读 `StateSnapshot` 直接推导，零额外游标写放大），增量同步时只要发现整页内容均已见过，自动刹车停止扫描：
 
 ```python
 from tasklite import Job, TaskResult
 from tasklite.wrappers.discovery import register_discovery
 
 def fetch_page(job, ctx, page: int):
-    return api.get_author_posts(author_id=job.payload["author_id"], page=page)
+    return api.get_source_items(group_id=job.payload["group_id"], page=page)
 
-def item_id(post) -> str:
-    return str(post["id"])
+def item_id(item) -> str:
+    return str(item["id"])
 
-def process_item(job, ctx, post, content_id: str):
-    ctx.spawn(Job("download", content_id, payload={"url": post["url"]}))
+def process_item(job, ctx, item, content_id: str):
+    ctx.spawn(Job("process", content_id, payload={"url": item["url"]}))
 
 register_discovery(
     pipeline,
-    "discover_author",
+    "discover_source",
     fetch=fetch_page,
     item_id=item_id,
     process_item=process_item,
-    process_task_type="download",
+    process_task_type="process",
+    state_path="state.db",
     resources={"api": 1.0},
 )
 ```
