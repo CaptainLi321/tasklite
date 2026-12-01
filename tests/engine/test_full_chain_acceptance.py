@@ -79,7 +79,7 @@ def test_stop_and_retry_lifecycle(tmp_path):
     db_path = tmp_path / "stop_retry.db"
     ready = tmp_path / "slow.ready"
     release = tmp_path / "slow.release"
-    app = TaskLite(SQLiteBackend(db_path))
+    app = TaskLite(SQLiteBackend(db_path), max_workers=1)
     app.register_task(Task("slow", _barrier_slow_handler))
     app.register_task(Task("flaky", _retry_then_succeed_handler, max_retries_per_run=3))
 
