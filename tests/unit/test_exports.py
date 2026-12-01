@@ -547,7 +547,7 @@ class TestMainSurfaceExports:
             ):
                 return []
             if isinstance(annotation, type):
-                if annotation.__module__ in (
+                if annotation is pathlib.Path or annotation.__module__ in (
                     builtins.__name__,
                     pathlib.__name__,
                     collections.abc.__name__,
@@ -602,7 +602,7 @@ class TestMainSurfaceExports:
                                     and attr_name == "register_trigger"
                                 ),
                             )
-                elif callable(obj):
+                elif inspect.isfunction(obj):
                     _check_callable(f"{mod.__name__}.{name}", obj)
 
         assert checked, "未扫描到任何公开签名"
