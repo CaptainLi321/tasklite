@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/CaptainLi321/tasklite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CaptainLi321/tasklite/actions/workflows/ci.yml)
 
-当前开发版本为 **3.0.0.dev3**（3.0.0 公开接口已定稿：`TaskLite(SQLiteBackend(...))`、`register_task(Task(...))` 单一形态，3.x 预留项见 [ADR-0013](docs/adr/0013-pre-3.0-api-naming-finalization.md)），公开接口与兼容性说明见 [API 参考手册](docs/API.md)。
+当前开发版本为 **3.0.0.dev4**（3.0.0 公开接口已定稿：`TaskLite(SQLiteBackend(...))`、`register_task(Task(...))` 单一形态，3.x 预留项见 [ADR-0013](docs/adr/0013-pre-3.0-api-naming-finalization.md)），公开接口与兼容性说明见 [API 参考手册](docs/API.md)。
 
 ---
 

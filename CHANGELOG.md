@@ -6,7 +6,9 @@
 
 ## [Unreleased]
 
-3.0.0 发布前公开 API 命名与预留终审落地（[ADR-0013](docs/adr/0013-pre-3.0-api-naming-finalization.md)），零数据库 Schema 变更（保持 Schema 6）。
+## [3.0.0.dev4] - 2026-12-01
+
+3.0.0 的第五个开发预览版：完成 3.0.0 发布前公开 API 命名与预留终审落地（[ADR-0013](docs/adr/0013-pre-3.0-api-naming-finalization.md)），零数据库 Schema 变更（保持 Schema 6）。
 
 ### 新增
 
