@@ -124,6 +124,7 @@ def test_doc_minimal_example_runs_with_real_spawn(
     script.write_text(_minimal_example(doc, heading), encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT)
+    env["PYTHONUTF8"] = "1"
 
     result = subprocess.run(
         [sys.executable, str(script)],
@@ -131,6 +132,7 @@ def test_doc_minimal_example_runs_with_real_spawn(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=120,
     )
 

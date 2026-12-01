@@ -489,7 +489,7 @@ def test_predispatch_failure_owns_current_result_and_configuration(
     tmp_path, monkeypatch, backend, prior, authorization_pending,
 ):
     source = tmp_path / "input"
-    source.write_text("输入")
+    source.write_text("输入", encoding="utf-8")
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
         p.register_task(Task("process", terminal_result_handler, trigger="always"))
         attempts = []
@@ -688,7 +688,7 @@ def test_current_terminal_record_ignores_later_authorization_attempt(
 ):
     monkeypatch.delenv("TASKLITE_DANGEROUS_AUTO_APPROVE", raising=False)
     target = tmp_path / "business"
-    target.write_text("业务数据")
+    target.write_text("业务数据", encoding="utf-8")
     with TaskLite(SQLiteBackend(tmp_path / "state.db") if backend == "sqlite" else MemoryBackend()) as p:
         gate = [True]
         p.register_trigger("test.gate", lambda ctx: gate[0])

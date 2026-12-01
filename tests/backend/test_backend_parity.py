@@ -1179,9 +1179,14 @@ class TestAuthorizationParity:
         lower_path = str((tmp_path / "case_dir" / "item.txt").resolve())
         upper_path = str((tmp_path / "CASE_DIR" / "ITEM.TXT").resolve())
 
-        b.grant_authorization(lower_path, "file", authorized_at="2026-11-20T00:00:00Z")
+        first = b.grant_authorization(lower_path, "file", authorized_at="2026-11-20T00:00:00Z")
+        # 同键同类型在 Windows 大小写差异下幂等返回既有记录，不新增重复行
+        same = b.grant_authorization(upper_path, "file", authorized_at="2026-11-20T00:30:00Z")
+        assert same == first
+        assert len(b.list_authorizations()) == 1
+        # 同键异类型在 Windows 大小写差异下仍报冲突
         with pytest.raises(TaskLiteError, match="already exists"):
-            b.grant_authorization(upper_path, "file")
+            b.grant_authorization(upper_path, "directory")
         assert b.is_path_authorized(upper_path, "file") is True
 
         # 运行期 record_authorization 大小写差异原地升级，不留双行

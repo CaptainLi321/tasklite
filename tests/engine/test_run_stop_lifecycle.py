@@ -1034,8 +1034,8 @@ def queued_handler(job, ctx):
 
 def main():
     pipeline = TaskLite(SQLiteBackend({str(state_path)!r}), max_workers=1)
-    pipeline.register_task("active", active_with_grandchild)
-    pipeline.register_task("queued", queued_handler)
+    pipeline.register_task(Task("active", active_with_grandchild))
+    pipeline.register_task(Task("queued", queued_handler))
     pipeline.enqueue(Job("active", "item_active", timeout_seconds=60.0))
     pipeline.enqueue(Job("queued", "item_queued"))
     pipeline.run(install_signals=True)
