@@ -725,7 +725,7 @@ def test_current_terminal_record_ignores_later_authorization_attempt(
         assert later[1]["result"]["annotations"]["authorization_status"] == "stopped"
         assert later[1]["run_id"] != original["run_id"]
         assert p.get_cursor("stopped") is None
-        assert target.read_text() == "业务数据"
+        assert target.read_text(encoding="utf-8") == "业务数据"
         gate[0] = False
         with in_process_workers(p):
             p.run(install_signals=False)
