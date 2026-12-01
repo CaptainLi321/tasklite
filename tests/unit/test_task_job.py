@@ -399,6 +399,8 @@ class TestJobSerializationAndWorkerResource:
         )
         consumer.files["extra"] = FileSpec("results/extra.csv", role="cache")
         consumer.depends_on.append("other::1")
+        assert "extra" not in consumer.files
+        assert consumer.depends_on == ["generate::report-001"]
 
         assert snapshot["files"] == {
             "source": {
@@ -437,3 +439,70 @@ class TestJobSerializationAndWorkerResource:
         job = Job("t", "id")
         inject_worker_resource(job.to_dict())
         assert job.resources is None
+
+    def test_config_fields_are_read_only_and_return_defensive_copies(self):
+        out_spec = FileSpec("results/out.csv", role="output")
+        job = Job(
+            "fetch",
+            "j1",
+            payload={"nested": {"items": [1, 2]}},
+            depends_on=["parent::p1"],
+            files={"out": out_spec},
+            resources={"gpu": 1.0},
+            max_retries_per_run=3,
+            timeout_seconds=60.0,
+            trigger="once",
+        )
+
+        # 所有配置字段均只读，直接赋值必须抛 AttributeError
+        for field_name, value in (
+            ("payload", {}),
+            ("depends_on", []),
+            ("files", {}),
+            ("resources", {"gpu": 2.0}),
+            ("max_retries_per_run", -1),
+            ("timeout_seconds", -1.0),
+            ("trigger", "always"),
+        ):
+            with pytest.raises(AttributeError):
+                setattr(job, field_name, value)
+
+        # 容器属性保持原生 dict/list 类型并返回独立副本，外部就地变异不污染内部状态
+        payload_copy = job.payload
+        assert isinstance(payload_copy, dict)
+        payload_copy["x"] = 1
+        payload_copy["nested"]["items"].append(99)
+        assert job.payload == {"nested": {"items": [1, 2]}}
+
+        deps_copy = job.depends_on
+        assert isinstance(deps_copy, list)
+        deps_copy.append("other::2")
+        assert job.depends_on == ["parent::p1"]
+
+        files_copy = job.files
+        assert isinstance(files_copy, dict)
+        files_copy["extra"] = FileSpec("extra.txt", role="cache")
+        assert job.files == {"out": out_spec}
+
+        res_copy = job.resources
+        assert isinstance(res_copy, dict)
+        res_copy["gpu"] = 99.0
+        assert job.resources == {"gpu": 1.0}
+
+    def test_intake_snapshot_defense_in_depth_validates_corrupted_fields(self, tmp_path):
+        from tasklite.models.records import normalize_job_intake_snapshot
+
+        base_snapshot = Job("t", "j1").to_dict()
+        for field_name, bad_value in (
+            ("resources", {"gpu": -1.0}),
+            ("resources", "bad"),
+            ("max_retries_per_run", -1),
+            ("timeout_seconds", -5.0),
+            ("trigger", ""),
+            ("depends_on", "parent::1"),
+            ("depends_on", [123]),
+        ):
+            corrupted = dict(base_snapshot)
+            corrupted[field_name] = bad_value
+            with pytest.raises(TaskLiteError):
+                normalize_job_intake_snapshot(corrupted, task=None, base_dir=tmp_path)

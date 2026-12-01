@@ -188,6 +188,14 @@ GUIDE 须有 Trigger 行为表、结果与提交效果表、文件类型与清�
 
 后续若开放自定义持久化后端扩展，按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留公开配置基类 `Backend`（提供 `open(base_dir)` 与 `protected_paths()`）与运行时协议 `StateBackend`（由内部 `AbstractStateBackend` 演进），`SQLiteBackend` 与 `MemoryBackend` 成为 `Backend` 子类，`TaskLite` 构造注解加宽为 `Backend`；有状态运行时实例始终由 `TaskLite` 创建并关闭。另预留 `SQLiteBackend(path, /, *, timeout_seconds=30.0)` 作为数据库专属配置位、`TaskLite.enqueue_many(jobs, /) -> int` 批量入队入口及 `run()` 返回值 `RunReport`（当前为 `None`，调用方不应依赖）。
 
+## 9. 3.1.0 运行时与存储演进候选 — 后续候选
+
+1. **Worker 按需只读游标查询（替代全量游标广播）**：当前派发向子进程传递全量游标字典；后续在 SQLite 后端下可改为由 Worker 内 `ctx.get_cursor` 惰性打开只读 SQLite URI（`?mode=ro`）按需读取最新已提交游标值（保留当前 Worker 内 `set_cursor` 后的写后即读语义），消除主进程派发全量游标广播开销。
+2. **`utils/artifact.py` 目录清理原语简化**：评估基于 Python 3.12+ 标准库 `shutil.rmtree(..., dir_fd=...)` / `shutil.rmtree.avoids_symlink_attacks` 简化自定义安全目录删除路径，并在保证受保护路径、挂载点及重解析点防护语义不降级的前提下，评估移除 Windows `kernel32` 父目录钉锁实现的复杂度。
+3. **调度、入队与内存后端热路径扩展性及 `attempts` 保留策略**：
+   - 优化调度循环、`enqueue` 批量/重复查重与 `MemoryBackend` 在大规模任务图下的热路径开销（包括消除派发期全集合传递与重复反序列化）；
+   - 在维持 `edit()` / CLI 永不删除 `attempts` 不变式的基础上，单独评估面向长期运行库的 `attempts` 归档与保留/清理（retention / pruning）显式策略与 API。
+
 ---
 
 *本路线图由库主裁决驱动增删；条目实施时以对应 ADR 为准，本文件只保留方向与决策要点索引。*

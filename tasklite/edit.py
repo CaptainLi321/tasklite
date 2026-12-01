@@ -40,7 +40,7 @@ SettableStatus: TypeAlias = Literal["pending", "failed"]
 _EDIT_CONSTRUCT_TOKEN = object()
 _VALID_ADD_STATUSES = frozenset({"pending", "succeeded", "failed"})
 _VALID_SET_STATUSES = frozenset({"pending", "failed"})
-_VALID_REMOVE_SCOPE = frozenset({"queue", "successes", "failures"})
+_VALID_REMOVE_SCOPE = frozenset({"queue", "successes", "failed"})
 _STATUS_ORDER = ("pending", "running", "succeeded", "failed")
 
 
@@ -703,10 +703,10 @@ class EditTransaction:
         job_uid: str,
         /,
         *,
-        scope: Collection[Literal["queue", "successes", "failures"]] = (
+        scope: Collection[Literal["queue", "successes", "failed"]] = (
             "queue",
             "successes",
-            "failures",
+            "failed",
         ),
         recursive: bool,
     ) -> int:
@@ -717,7 +717,7 @@ class EditTransaction:
             raise TaskLiteError(f"recursive must be a bool, got {type(recursive).__name__}")
         if not isinstance(scope, Collection) or isinstance(scope, (str, bytes)):
             raise TaskLiteError(
-                "scope must be a collection of 'queue', 'successes', 'failures', "
+                "scope must be a collection of 'queue', 'successes', 'failed', "
                 f"got {type(scope).__name__}"
             )
         scope_set = set(scope)
@@ -755,7 +755,7 @@ class EditTransaction:
                 del self._work.successes[t_uid]
                 self._written_succeeded_uids.discard(t_uid)
                 removed_any = True
-            if "failures" in scope_set and t_uid in self._work.failed:
+            if "failed" in scope_set and t_uid in self._work.failed:
                 del self._work.failed[t_uid]
                 removed_any = True
 
@@ -1272,7 +1272,7 @@ class EditTransaction:
             if uid in self._work.successes:
                 remaining_parts.append("successes")
             if uid in self._work.failed:
-                remaining_parts.append("failures")
+                remaining_parts.append("failed")
             if remaining_parts:
                 warnings.append(
                     f"Job {uid!r} was removed from selected partition(s) but still remains in "
@@ -1286,7 +1286,7 @@ class EditTransaction:
             if uid in self._work.successes:
                 archives.append("successes")
             if uid in self._work.failed:
-                archives.append("failures")
+                archives.append("failed")
             if archives:
                 warnings.append(
                     f"Pending job {uid!r} also has historical {archives} archive "

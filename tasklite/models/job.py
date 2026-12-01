@@ -137,19 +137,21 @@ class Job:
         self._job_id = job_id
         self._uid = make_job_uid(task_type, job_id)
 
-        self.payload = _normalize_payload(payload)
-        self.depends_on = _normalize_depends_on(depends_on)
-        self.files = _normalize_files(files, allow_dict=False)
-        self.resources = None if resources is None else _normalize_resources(resources)
+        self._payload: dict[str, Any] = _normalize_payload(payload)
+        self._depends_on: list[str] = _normalize_depends_on(depends_on)
+        self._files: dict[str, FileSpec] = _normalize_files(files, allow_dict=False)
+        self._resources: dict[str, float] | None = (
+            None if resources is None else _normalize_resources(resources)
+        )
         if max_retries_per_run is not None:
             validate_retry_budget(max_retries_per_run)
-        self.max_retries_per_run = max_retries_per_run
-        self.timeout_seconds: float | None = (
+        self._max_retries_per_run: int | None = max_retries_per_run
+        self._timeout_seconds: float | None = (
             None if timeout_seconds is None else validate_timeout_seconds(timeout_seconds)
         )
         if trigger is not None:
             validate_trigger(trigger)
-        self.trigger = trigger
+        self._trigger: str | None = trigger
 
     @classmethod
     def _restore(
@@ -182,31 +184,31 @@ class Job:
     def to_dict(self) -> dict[str, Any]:
         """捕获独立配置快照。"""
         return {
-            "task_type": self.task_type,
-            "job_id": self.job_id,
-            "payload": copy.deepcopy(self.payload),
-            "depends_on": list(self.depends_on),
+            "task_type": self._task_type,
+            "job_id": self._job_id,
+            "payload": copy.deepcopy(self._payload),
+            "depends_on": list(self._depends_on),
             "files": {
                 name: coerce_file_spec(spec, allow_dict=True).to_dict()
-                for name, spec in _normalize_files(self.files, allow_dict=True).items()
+                for name, spec in _normalize_files(self._files, allow_dict=True).items()
             },
-            "resources": None if self.resources is None else dict(self.resources),
-            "max_retries_per_run": self.max_retries_per_run,
-            "timeout_seconds": self.timeout_seconds,
-            "trigger": self.trigger,
+            "resources": None if self._resources is None else dict(self._resources),
+            "max_retries_per_run": self._max_retries_per_run,
+            "timeout_seconds": self._timeout_seconds,
+            "trigger": self._trigger,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Job:
         """反序列化 job（缺键回默认值；trigger 缺键/None = 未指定哨兵）。"""
         if "rerun" in data:
-            raise TaskLiteError("Job 快照不接受旧字段 rerun；请使用 trigger")
+            raise TaskLiteError("Job snapshot does not accept legacy field 'rerun'; use 'trigger'")
         if "timeout" in data:
-            raise TaskLiteError("Job 快照不接受旧字段 timeout；请使用 timeout_seconds")
+            raise TaskLiteError("Job snapshot does not accept legacy field 'timeout'; use 'timeout_seconds'")
         if "max_retries" in data:
-            raise TaskLiteError("Job 快照不接受旧字段 max_retries；请使用 max_retries_per_run")
+            raise TaskLiteError("Job snapshot does not accept legacy field 'max_retries'; use 'max_retries_per_run'")
         if "timeout_is_transient" in data:
-            raise TaskLiteError("Job 快照不接受已移除字段 timeout_is_transient")
+            raise TaskLiteError("Job snapshot does not accept removed field 'timeout_is_transient'")
         return cls._restore(
             data["task_type"],
             data["job_id"],
@@ -233,6 +235,41 @@ class Job:
     def uid(self) -> str:
         """唯一标识：make_job_uid(task_type, job_id)。"""
         return self._uid
+
+    @property
+    def payload(self) -> dict[str, Any]:
+        """业务数据字典（构造后只读，返回深拷贝防止外部就地变异）。"""
+        return copy.deepcopy(self._payload)
+
+    @property
+    def depends_on(self) -> list[str]:
+        """上游 job uid 列表（构造后只读，返回独立列表副本）。"""
+        return list(self._depends_on)
+
+    @property
+    def files(self) -> dict[str, FileSpec]:
+        """文件角色映射（构造后只读，返回独立字典副本）。"""
+        return dict(self._files)
+
+    @property
+    def resources(self) -> dict[str, float] | None:
+        """资源需求覆盖映射（构造后只读，非 None 时返回独立字典副本）。"""
+        return None if self._resources is None else dict(self._resources)
+
+    @property
+    def max_retries_per_run(self) -> int | None:
+        """单 Run 重试预算覆盖值（构造后只读）。"""
+        return self._max_retries_per_run
+
+    @property
+    def timeout_seconds(self) -> float | None:
+        """单次尝试超时秒数覆盖值（构造后只读）。"""
+        return self._timeout_seconds
+
+    @property
+    def trigger(self) -> str | None:
+        """首次尝试触发器名称覆盖值（构造后只读）。"""
+        return self._trigger
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Job):

@@ -66,8 +66,9 @@ _TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
 
 def _schema_error(path: Path, detail: str) -> TaskLiteError:
     return TaskLiteError(
-        f"{path}: {detail}; 目标 schema {TARGET_SCHEMA_VERSION}。"
-        "请保留原库，使用匹配版本读取历史，或显式选择新的状态库路径。"
+        f"{path}: {detail}; expected schema {TARGET_SCHEMA_VERSION}. "
+        "Preserve the existing database and open it with a matching tasklite version, "
+        "or explicitly choose a new state database path."
     )
 
 
@@ -82,22 +83,27 @@ def _check_schema(
         if objects:
             raise _schema_error(
                 path,
-                f"Unsupported table shape: version 0 非空库，已有对象 {sorted(objects)}"
+                f"Unsupported table shape: non-empty version 0 database with existing objects {sorted(objects)}"
             )
         return version
+    if version > TARGET_SCHEMA_VERSION:
+        raise _schema_error(
+            path,
+            f"Unsupported newer database schema version {version} (created by newer tasklite)",
+        )
     if version != TARGET_SCHEMA_VERSION:
         raise _schema_error(path, f"Unsupported database schema version {version}")
     table_objects = {name: kind for name, kind in objects if kind in ("table", "view")}
     if {"wall", "meta"} & {name.casefold() for name, kind in objects if kind == "table"}:
         raise _schema_error(
-            path, f"Unsupported table shape: version {version} 含异代 wall/meta 表"
+            path, f"Unsupported table shape: version {version} contains legacy wall/meta tables"
         )
     for table, expected in _TABLE_COLUMNS.items():
         if table_objects.get(table) != "table":
             raise _schema_error(
                 path,
                 f"Unsupported table shape for '{table}': version {version}, "
-                f"对象类型 {table_objects.get(table)!r}，必须为 table"
+                f"object type {table_objects.get(table)!r} must be 'table'"
             )
         columns = {row[1] for row in conn.execute(f'PRAGMA table_xinfo("{table}")')}
         if columns != set(expected):

@@ -6,13 +6,37 @@
 
 ## [Unreleased]
 
-### 新增
+## [3.0.0] - 2026-12-01
 
-- **Discovery 档案推导式已见索引（[ADR-0014](docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)）**：`tasklite.wrappers.discovery` 新增公开导出 `SeenIndex`、`SeenSession`、`ArchiveSeenIndex(source, /, *, process_task_type)` 与 `CursorSeenIndex()`；`DiscoveryHandler` 与 `register_discovery` 新增互斥关键字参数 `state_path` 与 `seen_index`。传入 `state_path`（SQLite 管线推荐）时，每次扫描通过核心公开只读 `StateSnapshot.open(source, mode="lazy")` 短开短关推导四态（`pending`/`running`/`succeeded`/`failed`）已见集合，彻底消除游标写放大、IPC 广播放大、并发丢更新及与 `TaskLite.edit()` 的双源割裂，且多发现入口共享同一 `process_task_type` 时自动共享已见事实；未传入时默认保持 `CursorSeenIndex()` 向后兼容。
+TaskLite 3.0.0 稳定基线正式版（PyPI 包名 `tasklite-engine`，Python ≥ 3.10，零外部依赖，SQLite Schema 6）。完整公开接口与迁移指引详见 [`docs/API.md`](docs/API.md)、[`docs/GUIDE.md`](docs/GUIDE.md) 及 [ADR-0011](docs/adr/0011-stable-interface-baseline.md)–[ADR-0014](docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)。
 
-### 变更与优化
+### 3.0.0 稳定基线亮点
 
-- **清理 `JobContext` 与派发上下文死字段及全量 UID 广播（[ADR-0014](docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)）**：彻底删除 `JobContext._success_job_uids` / `JobContext._failed_job_uids` 死字段与 `DispatchMachine._build_context` 中对应的全量 `frozenset` 构造，并停止在真实运行时派发向子进程 `JobContext` 广播全量 `known_job_uids`（依赖闭合由主进程 `CompletionMachine` 依据 `InFlightJob.known_job_uids` 统一裁决；`tasklite.testing.fake_ctx` 公开签名与隔离单测校验保持不变）。
+- **稳定根包 12 导出与 `@final` 值对象契约**：根包仅导出 `TaskLite`、`SQLiteBackend`、`MemoryBackend`、`Task`、`Job`、`JobContext`、`TaskResult`、`FileSpec`、`StateSnapshot`、`TaskLiteError`、`make_job_uid`、`parse_job_uid`；后端、资源与排除规则分别归口于 `tasklite.backend`、`tasklite.resource` 与 `tasklite.selection`；13 个公开具体类全部标注 `@final` 并配备构造守卫，身份/主对象参数统一为仅位置参数（`/`）。
+- **Task / Job / Attempt 正交三层模型与不可变 `Job`**：
+  - `Task` 为进程内静态规格模板（`@dataclass(frozen=True)`，按值判等、因含 `dict` 不可哈希）；
+  - `Job` 身份字段（`task_type`、`job_id`、`uid`）及全部配置字段（`payload`、`depends_on`、`files`、`resources`、`max_retries_per_run`、`timeout_seconds`、`trigger`）全部收紧为只读 `@property`，容器字段返回防御性副本以防止外部就地变异；
+  - `TaskResult`（`success` / `failure` / `retry`，`.outcome`）与 `FileSpec`（`role` + 三项正交删除授权 + `FileSpec.from_output`）成为唯一执行结果与文件声明值对象；`Attempt` 归属 append-only 旁路轨迹（`ctx.attempt_no`）。
+- **原子图修整 `EditTransaction`、只读 `StateSnapshot` 与运维 CLI**：
+  - Run 外通过 `with pipeline.edit(apply=..., note=...) as tx:` 原子执行 `add` / `replace` / `replace_many` / `set_status` / `remove` 并执行 4 项全图闭环校验；`EditTransaction.remove` 与 CLI `--scope` 统一使用 `"failed"`（与四态及物理表名一致，默认 `("queue", "successes", "failed")`）；`edit()` / CLI 永不删除 `attempts` 物理轨迹；
+  - `StateSnapshot.open(source, /, *, mode="lazy"|"eager")` 与 `after.report(baseline=before)` 提供零写锁一致性只读观测与耗时/ETA 报告；
+  - 运维 CLI（`tasklite` / `python -m tasklite`）支持 `status`、`set-status`、`remove` 与 `--version`。
+- **SQLite Schema 6 与 3.x 演进策略**：
+  - 数据库 `user_version=6`（新增 `job_sequences` 单调序列与重构后的 `queue` / `successes` / `failed` / `attempts` / `authorizations` / `cursors` / `engine_metadata`）；
+  - 2.x 及更早旧库（Schema ≤ 5）在只读预检阶段 fail-loud 拒绝，请使用新状态库路径冷启动；3.x 后续次版本将在 `TaskLite` 打开时提供内置仅向前迁移（`6 -> N`），`StateSnapshot` / `status` 维持只读兼容，不支持降级（旧版本打开更新 Schema 库将明确报错 `created by newer tasklite`）；`Job.from_dict` 与 Schema 校验错误信息统一为英文。
+- **Discovery 档案推导式已见索引与派发链路精简（[ADR-0014](docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)）**：
+  - `tasklite.wrappers.discovery` 新增 `SeenIndex`、`SeenSession`、`ArchiveSeenIndex(source, /, *, process_task_type)` 与 `CursorSeenIndex()`，`DiscoveryHandler` / `register_discovery` 支持 `state_path` 参数直接从核心只读 `StateSnapshot` 推导四态已见集合，消除游标写放大与多入口双源割裂；
+  - 清理 `JobContext` 死字段与派发期全量 `known_job_uids` IPC 广播。
+- **授权日志分级与跨平台安全边界**：
+  - 细化文件授权状态机日志分级：常规声明与已预授权命中记录于 `DEBUG`，仅真实外部等待与首次授权/拒绝/停止记录于 `INFO`/`WARNING`，消除轮询刷屏；
+  - 以 Linux 与 Windows 为主要 CI 验证平台：Windows 纳入 GitHub Actions CI 测试矩阵，`pyproject.toml` 明确声明 Linux 与 Windows 分类器；非 Linux POSIX 平台目录清理采用基于 `st_dev` 的跨设备挂载点校验。
+
+### 从 2.x 升级要点
+
+- **包初始化与注册**：`TaskLite(SQLiteBackend(path))` / `TaskLite(MemoryBackend())` 替代 `state_dir` / 字符串后端参数；`register_task(Task(...))` 单形态注册；`CapacityResource(name, capacity=...)` / `IntervalResource(name, interval_seconds=...)` 替代旧资源类。
+- **Handler 与结果**：handler 必须返回 `TaskResult.success(...)` / `TaskResult.failure(...)` / `TaskResult.retry(...)`；文件声明统一使用 `ctx.declare_file(name, FileSpec(...))` 与 `ctx.file_path(name)`；运行排除收敛为 `pipeline.run(exclude=Exclude(task_type=...))`。
+- **运维与快照**：旧 `list_failures` / `clear_failures` / `retry_failure` / `set_job_status` / `clear_history` 与 `RunSummary` 已移除，统一由 `pipeline.edit(apply=...)` 与 `StateSnapshot.open(...)` 承担；请使用新 `state_path` 冷启动（3.0.0 不自动迁移 Schema ≤ 5 旧库）。
+- 更多 `3.0.0.dev0`–`3.0.0.dev4` 演进细节见下方各开发预览版记录。
 
 ## [3.0.0.dev4] - 2026-12-01
 

@@ -303,10 +303,12 @@ def bad_parent_handler(job, ctx):
     ctx.set_cursor("offset", "999")
     ctx.spawn(Job("child", "valid"))
     child = Job("child", "bad")
-    child.payload = (
+    object.__setattr__(
+        child,
+        "_payload",
         {1: "integer", "1": "string"}
         if job.payload["bad_kind"] == "keys"
-        else {"items": [(1, 2)]}
+        else {"items": [(1, 2)]},
     )
     ctx.spawn(child)
     return TaskResult.success(metadata={"ok": 1})

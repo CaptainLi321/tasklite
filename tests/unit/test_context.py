@@ -75,13 +75,13 @@ class TestContextSpawn:
 
         ctx = fake_ctx(Job("fetch", "j1"))
         bad_fn = Job("fetch", "bad")
-        bad_fn.payload["fn"] = my_func
+        object.__setattr__(bad_fn, "_payload", {"fn": my_func})
         with pytest.raises(TaskLiteError, match="payload.fn"):
             ctx.spawn(bad_fn)
         assert spawned_jobs(ctx) == []
 
         bad_inf = Job("fetch", "inf")
-        bad_inf.payload["v"] = float("inf")
+        object.__setattr__(bad_inf, "_payload", {"v": float("inf")})
         with pytest.raises(TaskLiteError, match="finite float"):
             ctx.spawn(bad_inf)
         assert spawned_jobs(ctx) == []

@@ -1,6 +1,6 @@
 # TaskLite 公开 API 参考手册
 
-> 本文档是 TaskLite 3.0.0.dev4（Schema 6 稳定接口基线版本）的权威公开 API 参考手册。系统定义所有公开类、构造器、方法、属性、参数约束、默认值、状态转移规则、精确异常边界、命令行运维契约以及数据字典结构。  
+> 本文档是 TaskLite 3.0.0（Schema 6 稳定接口基线版本）的权威公开 API 参考手册。系统定义所有公开类、构造器、方法、属性、参数约束、默认值、状态转移规则、精确异常边界、命令行运维契约以及数据字典结构。  
 > 概念架构、核心模型与使用指南参见 [`docs/GUIDE.md`](GUIDE.md)，架构决策背景参见 [`docs/adr/0011-stable-interface-baseline.md`](adr/0011-stable-interface-baseline.md)、[`docs/adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md`](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md)、[`docs/adr/0013-pre-3.0-api-naming-finalization.md`](adr/0013-pre-3.0-api-naming-finalization.md) 与 [`docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md`](adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)，领域术语规范参见 [`CONTEXT.md`](../CONTEXT.md)。
 
 ---
@@ -204,9 +204,10 @@ TaskLite(
   - 内部自动以此上限注册保留资源 `"__workers__"` 的并发容量；每个 Job 默认占用 1 个槽位，可在 `Task` / `Job` 的 `resources` 中以 `{"__workers__": n}` 显式声明占用 `n` 个槽位（`n` 为整数值且 `>= 1`，见 [§2.4](#24-注册接口资源任务与触发规则)）。
 - **内部基准目录**：
   - 构造时内部自动捕获当时的绝对工作目录 `Path(os.path.abspath(os.getcwd()))`，后续相对路径声明（含 `SQLiteBackend` 路径）的解析均基于此固定基准，不受运行时工作目录改变影响。
-- **SQLite 状态库 Schema 6 校验**：
+- **SQLite 状态库 Schema 6 校验与 3.x 演进策略**：
   - 若使用 `SQLiteBackend`，初始化时以 WAL 模式（`journal_mode=WAL`）连接。
   - 若数据库文件已存在且非空，严格校验 `PRAGMA user_version == 6` 及核心表结构。若版本 `<= 5`、异形库或含旧表，**fail-loud 直接抛出 `TaskLiteError` 拒绝启动**，不提供自动原地迁移。
+  - **3.x 次版本演进与兼容性承诺**：3.x 后续次版本若演进 Schema 版本号，会在 `TaskLite` 打开数据库时尽力提供内置的**仅向前（forward-only）自动迁移**（`6 -> N`），且只读 `StateSnapshot.open` 与 CLI `status` 维持对旧 3.x Schema 的读兼容；**不支持降级**，当较旧版本的 TaskLite 打开由更新版本创建的状态库（`user_version > CURRENT`）时，将显式 fail-loud 拒绝并报错 `created by newer tasklite`。
 
 #### 后端配置值对象（`tasklite.backend`）
 
@@ -372,7 +373,7 @@ with pipeline.edit(
 - **三表字面工作图模型与核心不变式**：
   - 事务内部直接维护内存三表工作图（`queue` / `successes` / `failed`）以及待补写的遗留 `running` 失败 `Attempt`；块内每次原语调用按字面顺序即时更新对应分区，仅强制维护 Schema 6 固有的 `successes ∩ failed == ∅` 互斥不变式；
   - **明确边界与 Non-goal**：`remove(..., scope=...)` 仅按字面清理指定分区，不做跨表隐式联动；`replace` / `replace_many` 不承诺保留原 `queue_position`；异名改名替换（`old_uid != new_uid`）会清空 `old_uid` 全部三张表分区以彻底消除残留旧节点；显式指定 `status="pending"` 会同步清除历史 `successes`/`failed` 档案；仅同名替换且 `status=None` 自动继承 `"pending"` 时保留旧终态档案（并通过 `tx.diff()` 的 `[WARNINGS]` 段与 `logger.warning` 提示用户自决）；
-  - **严格不变式**：`attempts` 物理执行轨迹**永不可删**；`job_sequences` 单调递增编号进度**永不重置**；图修整事务**绝不触发任何磁盘文件删除**。
+  - **严格不变式**：`edit()` / CLI 永不删除 `attempts` 物理执行轨迹；`job_sequences` 单调递增编号进度**永不重置**；图修整事务**绝不触发任何磁盘文件删除**。
 
 ##### `EditTransaction` 公开属性与方法
 
@@ -388,8 +389,8 @@ with pipeline.edit(
    - 纯状态流转（零依赖 `TaskRegistry`，空管线实例与 CLI 可直接调用；`job_uid`、`status` 为仅位置参数）；`recursive` 为必填关键字参数（精确 `bool`，无默认值）；`job_uid` 必须存在于工作图中；
    - 沿用既有静态 `job_snapshot` 将 `{job_uid}`（及 `recursive=True` 时工作图正向 `depends_on` 闭包内的全部下游）流转为 `"pending"` 或 `"failed"`；命中遗留 `running` 自动登记补写失败 `Attempt`；
    - **刻意不接受 `"succeeded"`**：传入 `"succeeded"` 时抛出 `TaskLiteError`，报错信息直接提示改用 `tx.replace(job_uid, job, status="succeeded")` 或 `tx.add(job, status="succeeded")` 以便核验产出。
-5. **`tx.remove(job_uid: str, /, *, scope: Collection[Literal["queue", "successes", "failures"]] = ("queue", "successes", "failures"), recursive: bool) -> int`**：
-   - 按字面从指定分区移除条目（零依赖 `TaskRegistry`；`job_uid` 为仅位置参数）；`recursive` 为必填关键字参数（无默认值）；`scope` 必须为非空集合（不可传裸 `str`/`bytes`），且仅允许 `"queue"` / `"successes"` / `"failures"`（传入 `"attempts"` 等非法值立即抛 `TaskLiteError`）；
+5. **`tx.remove(job_uid: str, /, *, scope: Collection[Literal["queue", "successes", "failed"]] = ("queue", "successes", "failed"), recursive: bool) -> int`**：
+   - 按字面从指定分区移除条目（零依赖 `TaskRegistry`；`job_uid` 为仅位置参数）；`recursive` 为必填关键字参数（无默认值）；`scope` 必须为非空集合（不可传裸 `str`/`bytes`），且仅允许 `"queue"` / `"successes"` / `"failed"`（传入 `"attempts"` 等非法值立即抛 `TaskLiteError`）；
    - `recursive=True` 且 `job_uid` 存在时级联覆盖正向 `depends_on` 闭包下游；若 `"queue" in scope` 且命中遗留 `running`，自动登记补写失败 `Attempt`；返回本次在工作图中实际移除的 Job 条目数（每个 `uid` 至多计 `1`）。
 6. **`tx.before` 与 `tx.after`（`StateSnapshot`，只读属性）**：
    - 分别为进入事务前的基准只读快照与当前暂存工作图的实时只读投影（含待补写遗留 `running` `Attempt`），与 `StateSnapshot.open(..., mode="eager")` 100% 同形，退出 `with` 块后仍永久可读且不持有底层连接。
@@ -463,7 +464,7 @@ Task(
 )
 ```
 
-- **不变性**：`@dataclass(frozen=True)`，实例化后禁止属性就地变异。
+- **不变性、等价性与哈希**：`@dataclass(frozen=True)`，实例化后禁止属性就地变异；按字段值判等（`eq=True`），且因包含 `dict` 类型 `resources` 字段而不可哈希（`hash(task)` 抛出 `TypeError`）。
 - **参数校验规则（校验失败均抛出 `TaskLiteError`）**：
   - `task_type`：非空 `str` 且必须为合法的 UTF-8 字符串；
   - `handler`：必须为可调用对象（`callable(handler)` 必须为 `True`）；
@@ -493,7 +494,7 @@ Job(
 )
 ```
 
-- **身份唯一性与只读保护**：作业的稳定唯一身份为 `job.uid = make_job_uid(task_type, job_id)`；`job.task_type`、`job.job_id` 与 `job.uid` 均为**只读属性**，构造后禁止重新赋值（避免与 `uid` / 哈希及 `to_dict()` 脱节）。
+- **身份唯一性与全字段只读保护**：作业的稳定唯一身份为 `job.uid = make_job_uid(task_type, job_id)`；`job.task_type`、`job.job_id`、`job.uid` 以及全部配置字段（`payload`、`depends_on`、`files`、`resources`、`max_retries_per_run`、`timeout_seconds`、`trigger`）均为**只读 `@property` 属性**，构造后禁止重新赋值（赋值抛出 `AttributeError`，符合不可变 `Job` 值对象语义）。其中容器属性（`payload` 返回深拷贝 `dict`，`depends_on` 返回拷贝 `list`，`files` 返回拷贝 `dict`，`resources` 返回 `None` 或拷贝 `dict`）均返回防御性副本，外部就地修改不会污染 `Job` 内部状态。
 - **等价性与哈希**：`Job.__eq__` 与 `Job.__hash__` 仅取决于 `uid`。
 - **静态逻辑实例与 Attempt 物理执行解耦**：
   - `Job` 是纯静态逻辑实例，**不含 `attempt_no` 属性或构造参数**；本次物理执行的全局单调序号由 [`JobContext.attempt_no`](#33-jobcontext-运行时上下文) 承载，在状态快照中则置于外层记录 `record["attempt_no"]`；
@@ -540,7 +541,7 @@ Job(
    - 动态衍生子作业（`job` 为仅位置参数）。子作业依赖必须受限闭合于当前已知作业与父作业；
    - **原子提交语义**：衍生作业仅在当前父作业执行成功（`success`）并在主进程事务提交时**一同原子持久化入队**；若父作业最终重试或失败，本次衍生出的所有子作业**全部丢弃**。
 4. **`get_cursor(key: str, /) -> str | None`**：
-   - 读取游标值（`key` 为仅位置参数；优先读取当前作业尚未提交的自身暂存修改，未暂存时读取派发时刻的快照值）；`key` 以 `__` 开头时抛出 `TaskLiteError`。
+   - 读取游标值（`key` 为仅位置参数；读取不早于派发时刻的已提交值，并保留本 worker 内 `set_cursor` 后的写后即读语义）；`key` 以 `__` 开头时抛出 `TaskLiteError`。
 5. **`set_cursor(key: str, value: str | None, /) -> None`**：
    - 暂存游标变更（`key`、`value` 均为仅位置参数；`value` 为 `None` 表示标记删除）；`key` 以 `__` 开头时抛出 `TaskLiteError`；
    - **原子提交语义**：游标变更仅在当前作业执行成功结算时随写事务原子提交；若作业失败或重试，暂存的游标更新**直接丢弃**。
@@ -617,8 +618,9 @@ TaskResult.retry(*, message: str | None = None, metadata: dict[str, Any] | None 
 - **上游直接依赖约束**：
   - `from_output` 引用的 `producer_uid`，**必须出现在当前 Job 的显式 `depends_on` 列表中**，否则在解析与动态声明时直接抛出 `TaskLiteError`；
 - **受保护路径硬拦截**：状态库自身及自动派生的全部 5 项内部路径（`state_path`、`-wal`、`-shm`、`-journal`、`<state_path>.lock`）与文件系统根 / 盘符根 / UNC 根均属于受保护路径，任何删除或写授权请求一律按路径段元组双向重叠硬拦截拒绝；
-- **平台支持边界**：主进程物理文件/目录安全清理（[`tasklite/utils/artifact.py`](../tasklite/utils/artifact.py) 的 `PathPolicy`）已支持 **Linux** 与 **Windows**：
+- **平台支持边界**：主进程物理文件/目录安全清理（[`tasklite/utils/artifact.py`](../tasklite/utils/artifact.py) 的 `PathPolicy`）以 **Linux** 与 **Windows** 作为主要 CI 验证支持平台：
   - **Linux（POSIX）**：依赖 `dir_fd` / `O_NOFOLLOW` / `O_DIRECTORY`、`(st_dev, st_ino)` 身份校验及 `/proc/self/mountinfo` 挂载边界校验；
+  - **非 Linux POSIX（如 macOS 等）**：目录删除同样使用 `dir_fd` / `O_NOFOLLOW` / `O_DIRECTORY`，挂载边界使用基于 `st_dev` 的跨设备挂载检查（可拦截跨设备挂载点，但不检测同设备 bind mount）；
   - **Windows**：采用无特权 `kernel32`（`CreateFileW` 省略 `FILE_SHARE_DELETE` 内核级钉锁父目录 + `GetFileInformationByHandle` 身份复核 + `CloseHandle`）与 `os.lstat` 原生 `st_file_attributes` / `st_reparse_tag` 重解析点分类（放行已知非名称代理数据重解析点如 OneDrive Cloud / Dedup / WOF，精准区分 symlink）；
   - **Windows 物理限制**：NTFS Junction / 卷挂载点与未知重解析点一律 fail-closed 拒绝；不隐式清除只读位、不掩盖文件占用错误（`WinError 32` / `WinError 5` 原样向上传播）；保留与 POSIX `fstatat -> unlinkat` 同构的同目录普通叶替换微窗口（因 `unlink` / `rmdir` 不跟随链接且 `rmdir` 拒删非空目录，绝不穿透目录外）；
 - **成功结算产物检查与时序**：
@@ -903,6 +905,9 @@ Exclude(*, task_type: str)
 ### 7.1 子命令语法与行为契约
 
 ```bash
+# 0. 输出当前版本号并退出
+tasklite --version
+
 # 1. 只读状态报告（薄封装 StateSnapshot.open + snap.report；亦可用 python -m tasklite）
 tasklite status <state_path>
 
@@ -910,12 +915,13 @@ tasklite status <state_path>
 tasklite set-status <state_path> <job_uid> <pending|failed> (--recursive | --no-recursive) [--note TEXT] [--apply]
 
 # 3. 移除状态条目（底层委托 TaskLite.edit().remove）
-tasklite remove <state_path> <job_uid> [--scope queue,successes,failures] (--recursive | --no-recursive) [--note TEXT] [--apply]
+tasklite remove <state_path> <job_uid> [--scope queue,successes,failed] (--recursive | --no-recursive) [--note TEXT] [--apply]
 ```
 
+- **`--version`**：输出 `tasklite <__version__>` 并以退出码 `0` 退出。
 - **`status <state_path>`**：以只读模式打开 SQLite 状态库并输出 `snap.report()`；绝不创建或修改数据库文件。
 - **`set-status <state_path> <job_uid> <pending|failed>`**：仅允许 `pending` 或 `failed`；`--recursive` 与 `--no-recursive` 为**必填互斥参数**（无默认值）；底层 100% 委托 `TaskLite.edit(apply=apply, note=note)` 与 `tx.set_status(...)`。
-- **`remove <state_path> <job_uid>`**：`--scope` 为逗号分隔的目标分区列表（默认 `queue,successes,failures`，仅允许该三项，传入 `attempts` 等非法值报错）；`--recursive` 与 `--no-recursive` 为**必填互斥参数**；底层 100% 委托 `TaskLite.edit(apply=apply, note=note)` 与 `tx.remove(..., scope=...)`，永不删除 `attempts` 或磁盘文件，永不重置 `job_sequences`。
+- **`remove <state_path> <job_uid>`**：`--scope` 为逗号分隔的目标分区列表（默认 `queue,successes,failed`，仅允许该三项，传入 `attempts` 等非法值报错）；`--recursive` 与 `--no-recursive` 为**必填互斥参数**；底层 100% 委托 `TaskLite.edit(apply=apply, note=note)` 与 `tx.remove(..., scope=...)`，`edit()` / CLI 永不删除 `attempts` 或磁盘文件，永不重置 `job_sequences`。
 
 ### 7.2 安全守卫、退出码与非目标
 

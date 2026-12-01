@@ -172,7 +172,8 @@ _SEEN_CURSOR_PREFIX = "tasklite.discovery.seen.v1:"
 class DiscoveryJob(Protocol):
     """扫描任务的最小接口（框架无关）：payload 提供命名空间 key 的输入。"""
 
-    payload: dict[str, Any]
+    @property
+    def payload(self) -> dict[str, Any]: ...
 
 
 class DiscoveryContext(Protocol):

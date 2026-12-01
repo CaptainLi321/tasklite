@@ -454,8 +454,6 @@ class PosixFilesystemAdapter(FilesystemAdapter):
     @staticmethod
     def _mount_points() -> tuple[Path, ...]:
         """Linux 挂载表包含同设备 bind mount；无法确认边界时拒绝递归。"""
-        if sys.platform != "linux":
-            raise NotImplementedError("safe artifact directory deletion requires Linux mountinfo")
         try:
             lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
             if not lines:
@@ -475,6 +473,30 @@ class PosixFilesystemAdapter(FilesystemAdapter):
             return tuple(points)
         except (OSError, UnicodeError, ValueError) as error:
             raise NotImplementedError("cannot establish artifact mount boundaries") from error
+
+    @classmethod
+    def _assert_no_nested_mounts(cls, target_path: Path, root_st: os.stat_result) -> None:
+        """递归删除目录前检查目录树是否包含挂载点。
+
+        Linux 通过 ``/proc/self/mountinfo`` 拦截含同设备 bind mount 在内的全部挂载；
+        其他 POSIX 平台非跟随遍历子目录，比对 ``st_dev`` 拦截跨设备挂载点。
+        """
+        if sys.platform == "linux":
+            if any(point.is_relative_to(target_path) for point in cls._mount_points()):
+                raise ValueError(f"artifact directory contains a mount: {target_path}")
+            return
+
+        def _raise_walk_error(error: OSError) -> None:
+            raise error
+
+        for dirpath, dirnames, _filenames in os.walk(
+            target_path, followlinks=False, onerror=_raise_walk_error
+        ):
+            for dirname in dirnames:
+                sub = os.path.join(dirpath, dirname)
+                st = os.lstat(sub)
+                if stat.S_ISDIR(st.st_mode) and st.st_dev != root_st.st_dev:
+                    raise ValueError(f"artifact directory contains a mount: {target_path}")
 
     def delete_target(
         self,
@@ -504,8 +526,7 @@ class PosixFilesystemAdapter(FilesystemAdapter):
                 )
 
             if stat.S_ISDIR(entry.st_mode):
-                if any(point.is_relative_to(target_path) for point in self._mount_points()):
-                    raise ValueError(f"artifact directory contains a mount: {target_path}")
+                self._assert_no_nested_mounts(target_path, entry)
 
             def guard() -> None:
                 revalidate()

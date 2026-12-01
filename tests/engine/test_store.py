@@ -405,7 +405,7 @@ class TestIntakePipeline:
             tasks=_task_specs("t", "once"),
         )
         job = Job("t", "1")
-        job.payload["bad"] = object()
+        object.__setattr__(job, "_payload", {"bad": object()})
         with pytest.raises(TaskLiteError, match="payload.bad"):
             store.enqueue_job(job)
 
@@ -502,7 +502,7 @@ class TestIntakePipeline:
             tasks=_task_specs("t", "once"),
         )
         job = Job("t", "1")
-        job.payload["bad"] = object()
+        object.__setattr__(job, "_payload", {"bad": object()})
         with pytest.raises(TaskLiteError, match="payload.bad"):
             store.normalize_new_job_snapshot(job, caller="spawn")
 

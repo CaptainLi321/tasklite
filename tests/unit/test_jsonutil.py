@@ -214,7 +214,7 @@ class TestStrictJsonValidationMatrix:
                 {"nested": [{"items": (1, 2)}]},
             ):
                 job = Job("t", "bad")
-                job.payload = bad_payload  # 模拟绕过构造期校验后的就地变异
+                object.__setattr__(job, "_payload", bad_payload)  # 模拟绕过构造期校验后的损坏内部状态
                 with pytest.raises(TaskLiteError, match="payload"):
                     if intake == "enqueue":
                         pipeline.enqueue(job)

@@ -50,9 +50,11 @@ class TestEditTransactionThroughStore:
 
         with EditTransaction._create(store, apply=True) as tx:
             assert tx.remove("t::success", scope=("successes",), recursive=False) == 1
-            assert tx.remove("t::failure", scope=("failures",), recursive=False) == 1
+            assert tx.remove("t::failure", scope=("failed",), recursive=False) == 1
             with pytest.raises(TaskLiteError, match="unknown or forbidden"):
                 tx.remove("t::success", scope=("attempts",), recursive=False)  # type: ignore[arg-type]
+            with pytest.raises(TaskLiteError, match="unknown or forbidden"):
+                tx.remove("t::failure", scope=("failures",), recursive=False)  # type: ignore[arg-type]
 
         assert backend.load_successes() == {}
         assert backend.load_failed() == {}

@@ -1,4 +1,4 @@
-# 发版流水线：推送 v* 标签自动执行 构建 → twine check → PyPI 受信发布 → GitHub Release
+# 发版流水线：推送 v* 标签自动执行 校验与构建(verify) → 发布(publish)
 #
 # 首次启用前置条件（一次性，手工完成）：
 #   PyPI → 项目 Settings → Publishing → 添加 GitHub Trusted Publisher：
@@ -10,7 +10,104 @@ on:
     tags: ["v*"]
 
 jobs:
-  release:
+  verify:
+    name: 校验、构建与干净环境冒烟测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: 校验 tag 版本号与 tasklite.__version__ 严格一致
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import pathlib
+
+          ref = os.environ["GITHUB_REF_NAME"]
+          if not ref.startswith("v"):
+              raise SystemExit(f"Tag must start with 'v', got {ref!r}")
+          expected = ref[1:]
+          init_text = pathlib.Path("tasklite/__init__.py").read_text(encoding="utf-8")
+          m = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
+          if not m:
+              raise SystemExit("Could not locate __version__ in tasklite/__init__.py")
+          actual = m.group(1)
+          if actual != expected:
+              raise SystemExit(f"Version mismatch: tag={expected!r} != tasklite.__version__={actual!r}")
+          print(f"Verified version {actual}")
+          PY
+
+      - name: 安装测试、类型检查与构建依赖
+        run: python -m pip install --upgrade ".[dev]" build twine
+
+      - name: 静态类型检查（mypy）
+        run: python -m mypy
+
+      - name: 快速测试（跳过 hypothesis 属性测试）
+        run: python -m pytest tests/ -q -p no:cacheprovider -m "not hypothesis" --timeout=60
+
+      - name: 构建 sdist 与 wheel 并执行 twine check
+        run: |
+          python -m build
+          python -m twine check dist/*
+
+      - name: 干净 venv wheel 冒烟测试（非 editable 安装）
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install --upgrade pip
+          /tmp/wheel-smoke/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/wheel-smoke/bin/python - "$VERSION" <<'PY'
+          import sys
+          import tasklite
+
+          expected = sys.argv[1]
+          assert tasklite.__version__ == expected, f"{tasklite.__version__!r} != {expected!r}"
+          expected_exports = (
+              "TaskLite",
+              "SQLiteBackend",
+              "MemoryBackend",
+              "Task",
+              "Job",
+              "JobContext",
+              "TaskResult",
+              "FileSpec",
+              "StateSnapshot",
+              "TaskLiteError",
+              "make_job_uid",
+              "parse_job_uid",
+          )
+          assert tuple(tasklite.__all__) == expected_exports, f"Unexpected __all__: {tasklite.__all__!r}"
+          for name in expected_exports:
+              assert hasattr(tasklite, name), f"Missing export: {name}"
+          print(f"Wheel smoke import OK: version={tasklite.__version__}, exports={len(expected_exports)}")
+          PY
+          /tmp/wheel-smoke/bin/tasklite --version
+          /tmp/wheel-smoke/bin/tasklite --help
+
+      - name: 校验 CHANGELOG.md 包含非空当前版本段落
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -n "/^## \\[${VERSION}\\]/,/^## \\[/p" CHANGELOG.md | sed '$d' > release_notes.md
+          [ -s release_notes.md ] || {
+            echo "CHANGELOG.md 中缺少 [${VERSION}] 段落，请先补充再打标签"
+            exit 1
+          }
+
+      - name: 上传已验证构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+
+  publish:
+    name: 发布到 PyPI 与 GitHub Release
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       id-token: write # PyPI 受信发布的 OIDC 凭证，替代 API token
@@ -22,15 +119,14 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: 构建 sdist 与 wheel
-        run: |
-          python -m pip install --upgrade build twine
-          python -m build
+      - name: 下载已验证构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
 
-      - name: 发布前校验
-        run: python -m twine check dist/*
-
-      - name: 从 CHANGELOG 提取当前版本的发布说明
+      - name: 提取 CHANGELOG 发布说明与预发布标识
+        id: release_meta
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           sed -n "/^## \\[${VERSION}\\]/,/^## \\[/p" CHANGELOG.md | sed '$d' > release_notes.md
@@ -38,6 +134,14 @@ jobs:
             echo "CHANGELOG.md 中缺少 [${VERSION}] 段落，请先补充再打标签"
             exit 1
           }
+          python - "$VERSION" >> "$GITHUB_OUTPUT" <<'PY'
+          import re
+          import sys
+
+          version = sys.argv[1]
+          is_pre = bool(re.search(r'(a|b|rc|\.dev)\d+', version))
+          print(f"prerelease={'true' if is_pre else 'false'}")
+          PY
 
       - name: 发布到 PyPI（受信发布，免 token）
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -46,5 +150,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           body_path: release_notes.md
-          prerelease: ${{ contains(github.ref_name, '.dev') }}
+          prerelease: ${{ steps.release_meta.outputs.prerelease == 'true' }}
           files: dist/*

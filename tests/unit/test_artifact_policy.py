@@ -702,3 +702,41 @@ def test_malformed_mount_table_does_not_authorize_recursion(tmp_path, monkeypatc
     with pytest.raises(NotImplementedError):
         PathPolicy(base_dir=root).delete(str(target))
     assert (target / "precious").read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="仅在 POSIX 验证非 Linux 子目录同设备放行与跨设备挂载拦截")
+def test_non_linux_posix_allows_same_device_subdirectories(tmp_path, monkeypatch):
+    root = tmp_path / "output"
+    target = root / "directory"
+    nested = target / "sub" / "deep"
+    nested.mkdir(parents=True)
+    (nested / "item.txt").write_text("ok", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    policy = PathPolicy(base_dir=root)
+    assert policy.delete(str(target)) is True
+    assert not target.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="仅在 POSIX 验证非 Linux 跨设备挂载点拦截")
+def test_non_linux_posix_rejects_cross_device_mount_subdirectory(tmp_path, monkeypatch):
+    root = tmp_path / "output"
+    target = root / "directory"
+    mounted = target / "sub" / "mounted"
+    mounted.mkdir(parents=True)
+    (mounted / "precious").write_text("keep", encoding="utf-8")
+
+    real_lstat = os.lstat
+
+    def fake_lstat(path, *args, **kwargs):
+        st = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) == str(mounted):
+            return SimpleNamespace(st_mode=st.st_mode, st_dev=st.st_dev + 1, st_ino=st.st_ino)
+        return st
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    policy = PathPolicy(base_dir=root)
+    with pytest.raises(ValueError, match="contains a mount"):
+        policy.delete(str(target))
+    assert (mounted / "precious").read_text(encoding="utf-8") == "keep"

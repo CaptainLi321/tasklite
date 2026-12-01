@@ -432,7 +432,7 @@ class TestQueriesAndFilters:
                 assert a["run_id"] is not None
 
         with p.edit(apply=True) as tx:
-            assert tx.remove("process::j_retry", scope=("successes", "failures"), recursive=False) == 1
+            assert tx.remove("process::j_retry", scope=("successes", "failed"), recursive=False) == 1
         with StateSnapshot.open(p) as s:
             assert s.get_job("process::j_retry") is None
             assert len(list(s.iter_attempts(job_uid="process::j_retry"))) == 3
@@ -532,7 +532,7 @@ def test_predispatch_failure_owns_current_result_and_configuration(
         assert current["resolved_files"]["input"]["path"] == str(source)
         assert_current_sources(p, "process::one", current, attempts)
         with p.edit(apply=True) as tx:
-            assert tx.remove("process::one", scope=("failures",), recursive=False) == 1
+            assert tx.remove("process::one", scope=("failed",), recursive=False) == 1
         with StateSnapshot.open(p) as snapshot:
             assert snapshot.get_job("process::one") is None
             assert list(snapshot.iter_attempts(job_uid="process::one")) == attempts
@@ -560,7 +560,7 @@ def test_executed_failure_retains_own_facts_after_attempt_cleanup(tmp_path, back
         assert current["attempt_no"] == 1
         assert_current_sources(p, "process::one", current, attempts)
         with p.edit(apply=True) as tx:
-            assert tx.remove("process::one", scope=("failures",), recursive=False) == 1
+            assert tx.remove("process::one", scope=("failed",), recursive=False) == 1
         with StateSnapshot.open(p) as snapshot:
             assert snapshot.get_job("process::one") is None
             assert list(snapshot.iter_attempts(job_uid="process::one")) == attempts
@@ -610,7 +610,7 @@ def test_manual_failure_and_record_deletion_do_not_reuse_execution_history(tmp_p
         assert all(current[key] is None for key in ("run_id", "attempt_no", "started_at"))
         assert_current_sources(p, job.uid, current, attempts)
         with p.edit(apply=True) as tx:
-            assert tx.remove(job.uid, scope=("failures",), recursive=False) == 1
+            assert tx.remove(job.uid, scope=("failed",), recursive=False) == 1
         with StateSnapshot.open(p) as snapshot:
             assert snapshot.get_job(job.uid) is None
             assert list(snapshot.iter_attempts(job_uid=job.uid)) == attempts

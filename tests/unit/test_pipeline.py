@@ -928,7 +928,7 @@ class TestManageApisAndRunOptions:
                 tx.add(Job("fetch", "bad_done"), status="failed")
             with p.edit(apply=True) as tx:
                 assert tx.remove("fetch::ok", scope=("successes",), recursive=False) == 1
-                assert tx.remove("fetch::bad_done", scope=("failures",), recursive=False) == 1
+                assert tx.remove("fetch::bad_done", scope=("failed",), recursive=False) == 1
             with StateSnapshot.open(p) as snap:
                 assert snap.get_job("fetch::ok") is None
                 assert snap.get_job("fetch::bad_done") is None

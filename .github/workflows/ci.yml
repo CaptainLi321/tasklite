@@ -1,5 +1,5 @@
-# 持续集成：push/PR 跑五解释器快速测试 + mypy 静态类型检查
-# （发版流水线见 release.yml，仅负责构建与 PyPI 受信发布）
+# 持续集成：push/PR 跑多平台快速测试 + mypy 静态类型检查
+# （发版流水线见 release.yml，负责校验、构建与 PyPI 受信发布）
 name: CI
 
 on:
@@ -9,12 +9,16 @@ on:
 
 jobs:
   test:
-    name: 测试 (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: 测试 (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        include:
+          - os: windows-latest
+            python-version: "3.13"
     steps:
       - uses: actions/checkout@v4
 

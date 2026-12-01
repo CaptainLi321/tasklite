@@ -439,7 +439,7 @@ class TestSpawnedJobs:
         env.register_task("child")
 
         child = Job("child", "bad")
-        child.payload = bad_payload
+        object.__setattr__(child, "_payload", bad_payload)
         parent = Job("parent", "p1")
         entry = env.track_entry(parent, **env.start_execution(parent))
         env.completion.apply_result(
@@ -656,7 +656,6 @@ def test_successful_directory_cleanup_precedes_success_transaction(tmp_path, mon
 @pytest.mark.parametrize("success", [True, False])
 def test_cleanup_failure_settles_attempt_failure(tmp_path, monkeypatch, success):
     env = CompletionEnv(tmp_path)
-    job = Job("t", "cleanup_failure", max_retries_per_run=0)
     output = tmp_path / "output"
     output.write_text("content")
     cleanup_flag = (
@@ -664,10 +663,17 @@ def test_cleanup_failure_settles_attempt_failure(tmp_path, monkeypatch, success)
         if success
         else {"delete_on_failure": True}
     )
-    job.files["output"] = FileSpec(
-        output,
-        role="output",
-        **cleanup_flag,
+    job = Job(
+        "t",
+        "cleanup_failure",
+        max_retries_per_run=0,
+        files={
+            "output": FileSpec(
+                output,
+                role="output",
+                **cleanup_flag,
+            )
+        },
     )
     entry = env.track_entry(job, **env.start_execution(job))
 

@@ -1,6 +1,6 @@
 # TaskLite 使用手册
 
-> 本文档是 TaskLite 3.0.0.dev4 的官方使用手册，系统定义公开导入面、Task / Job / Attempt 三层模型与数据库 Schema 6、Trigger 与恢复边界、`JobContext` 与统一文件声明授权、原子图修整运维（`TaskLite.edit()`），以及只读一致状态快照（`StateSnapshot`）与极简运维 CLI。项目概览与快速上手见 [`README.md`](../README.md)，公开 API 权威参考手册见 [`docs/API.md`](API.md)，架构决策记录见 [`docs/adr/`](adr/)。
+> 本文档是 TaskLite 3.0.0 的官方使用手册，系统定义公开导入面、Task / Job / Attempt 三层模型与数据库 Schema 6、Trigger 与恢复边界、`JobContext` 与统一文件声明授权、原子图修整运维（`TaskLite.edit()`），以及只读一致状态快照（`StateSnapshot`）与极简运维 CLI。项目概览与快速上手见 [`README.md`](../README.md)，公开 API 权威参考手册见 [`docs/API.md`](API.md)，架构决策记录见 [`docs/adr/`](adr/)。
 
 ---
 
@@ -28,7 +28,7 @@ from tasklite import (
 | --- | --- | --- | --- |
 | **Job 状态** | `status`（`JobStatus`） | `"pending"` \| `"running"` \| `"succeeded"` \| `"failed"` | 作业当前所处生命周期状态（形容词） |
 | **单次结果** | `outcome`（`Outcome`） | `"success"` \| `"failure"` \| `"retry"` | `TaskResult.outcome` 与 `Attempt` 单次物理执行结果（名词） |
-| **档案分区** | `scope` | `"queue"` \| `"successes"` \| `"failures"` | `EditTransaction.remove(scope=...)` 与 CLI `--scope` 目标分区集合（复数；底层物理表 `failed` 属内部实现） |
+| **档案分区** | `scope` | `"queue"` \| `"successes"` \| `"failed"` | `EditTransaction.remove(scope=...)` 与 CLI `--scope` 目标分区集合（底层物理表 `failed`） |
 
 内置资源、运行排除规则与领域值类型别名从各自职责模块导入，不在根包重复导出：
 
@@ -171,7 +171,7 @@ Schema 6 包含以下核心表：
 7. `engine_metadata(key TEXT PRIMARY KEY, value TEXT)`
 8. `authorizations(path TEXT PRIMARY KEY, target_type TEXT, authorized_at TEXT)`
 
-`job_sequences` 是独立编号进度，不从当前队列、终态档案或 `attempts` 最大值推导。通过 `TaskLite.edit()` 的 `tx.remove()` 清除某 UID 的队列与终态档案后（`attempts` 物理轨迹永不可删），重新入队相同 `job_uid`，`attempt_no` 仍从该 UID 已分配到的位置继续单调递增；人工状态修改不推进编号。
+`job_sequences` 是独立编号进度，不从当前队列、终态档案或 `attempts` 最大值推导。通过 `TaskLite.edit()` 的 `tx.remove()` 清除某 UID 的队列与终态档案后（`edit()` / CLI 永不删除 `attempts` 物理轨迹），重新入队相同 `job_uid`，`attempt_no` 仍从该 UID 已分配到的位置继续单调递增；人工状态修改不推进编号。
 
 ### 下次启动的恢复边界
 
@@ -245,7 +245,7 @@ Handler **必须显式返回 `TaskResult`**，严禁返回布尔值、元组或�
 - `ctx.spawn(job: Job, /) -> None`：在子进程中动态派生子任务（父任务成功提交时原子入队，父任务失败则零发布）；
 - `ctx.declare_file(name: str, spec: FileSpec, /) -> Path`：动态登记文件声明（`name`、`spec` 为仅位置参数），等待主进程完成必要授权及显式请求的前置删除后，返回规范绝对路径；不创建父目录；
 - `ctx.file_path(name: str, /) -> Path`：查询已声明文件的绝对路径（`name` 为仅位置参数）；
-- `ctx.get_cursor(key: str, /) -> str | None`：读取派发快照与本次暂存更新；
+- `ctx.get_cursor(key: str, /) -> str | None`：读取不早于派发时刻的已提交游标值（并保留本 worker 内 `set_cursor` 后的写后即读语义）；
 - `ctx.set_cursor(key: str, value: str | None, /) -> None`：更新或删除游标（父任务成功提交时原子持久化，失败或重试丢弃）。
 
 ### 统一文件声明
@@ -289,7 +289,7 @@ FileSpec(
 - 初始派发前授权拒绝时，Job 保持 `pending`，不产生 Attempt；已进入 `running` 后授权拒绝或等待期间收到停止请求时，先结束受阻执行，再追加 `failure` Attempt、把 Job 回到 `pending`；两者均不写失败档案、不消耗重试预算；
 - 授权拒绝将受影响依赖链加入本 Run 临时排除；`stop()`／Ctrl+C 则停止整个 Run 的新派发；
 - **受保护 5 路径硬拦截**：状态库自身及自动派生的全部 5 项内部路径（SQLite 路径、`-wal`、`-shm`、`-journal` 与 `<state_path>.lock`）以及文件系统根 / 盘符根 / UNC 根绝对禁止声明、预授权或删除；
-- **跨平台支持边界**：主进程物理文件/目录安全清理已同时支持 **Linux**（`dir_fd` / `O_NOFOLLOW` / `O_DIRECTORY` 与 `/proc/self/mountinfo`）与 **Windows**（无特权 `kernel32` 钉锁父目录 + `st_reparse_tag` 重解析点分类；Windows 下 NTFS Junction / 卷挂载点一律 fail-closed 拒绝，不隐式清除只读位，文件占用错误原样传播）。完整契约见 [`docs/API.md`](API.md#35-filespec-统一文件声明与清理授权)。
+- **跨平台支持边界**：主进程物理文件/目录安全清理以 **Linux** 与 **Windows** 为主要 CI 验证平台：Linux 采用 `dir_fd` / `O_NOFOLLOW` / `O_DIRECTORY` 与 `/proc/self/mountinfo`；Windows 采用无特权 `kernel32` 钉锁父目录 + `st_reparse_tag` 重解析点分类（NTFS Junction / 卷挂载点一律 fail-closed 拒绝，不隐式清除只读位，文件占用错误原样传播）；非 Linux POSIX 平台的目录清理使用基于 `st_dev` 的跨设备挂载点校验（不检测同设备 bind mount）。完整契约见 [`docs/API.md`](API.md#35-filespec-统一文件声明与清理授权)。
 
 授权等待是文件准备协议的一部分，不是资源挂起。`TaskResult.retry`、资源不足和授权等待具有不同语义，不共享重试或挂起入口。
 
@@ -326,7 +326,7 @@ with TaskLite(SQLiteBackend("./state.db")) as pipeline:
 
     # 确认 diff 无误后，显式传入 apply=True 原子落盘（与 CLI --apply 同词）
     with pipeline.edit(apply=True, note="清理废除分支") as tx:
-        tx.remove("fetch::item_2", scope=("queue", "successes", "failures"), recursive=False)
+        tx.remove("fetch::item_2", scope=("queue", "successes", "failed"), recursive=False)
 ```
 
 常用原语与核心原则：
@@ -335,12 +335,12 @@ with TaskLite(SQLiteBackend("./state.db")) as pipeline:
   - `tx.add(job, /, *, status="pending"|"succeeded"|"failed")`：纯新增节点（已存在报错防误覆盖）；
   - `tx.replace(job_uid, new_job, /, *, status=None)` / `tx.replace_many(mapping, /, *, status=None)`：演进替换节点或批量编号顺移/互换，`status=None` 自动继承原状态（遗留 `running` 自动补写失败 `Attempt` 并收敛为 `failed`）；
   - `tx.set_status(job_uid, "pending"|"failed", /, *, recursive=...)`：沿用既有快照流转状态（`recursive` 必填；只接受 `pending` 与 `failed` 及其理由，刻意不包含 `"succeeded"`，人工成功见下节）；
-  - `tx.remove(job_uid, /, *, scope=("queue", "successes", "failures"), recursive=...)`：按字面从指定分区（`scope`）移除条目（`recursive` 必填）；
+  - `tx.remove(job_uid, /, *, scope=("queue", "successes", "failed"), recursive=...)`：按字面从指定分区（`scope`）移除条目（`recursive` 必填）；
   - `tx.before` / `tx.after` / `tx.diff()`：获取修改前后内存只读 `StateSnapshot` 与紧凑变更/告警/校验报告（`tx.diff()` 永不因校验错误中断渲染）。
 - **提交期全量攒错与原子回滚**：退出 `with` 块时一次性校验防删出新孤儿、活跃/成功/触碰节点零孤儿与无环、`from_output` 契约闭合以及非执行 `succeeded` 物理产出在场；任一违规即汇总抛出单一 `TaskLiteError` 并整单回滚，杜绝半成品脏库。
 - **人工成功**：见下节「人工成功（`completion_source="manual"`）」。
 - **非执行 `succeeded` 与双管线拆分原则**：凡经 `tx.add` 或 `tx.replace` 置为 `"succeeded"` 且声明了保留型 `role="output"` 的节点，其产出文件必须在磁盘真实存在（零文件删除副作用、不伪造 `Attempt`、记录 `completion_source="manual"`）。若跨机仅拷贝中间层产物而不保留前段巨型文件，应在切割面拆分为两个独立 Pipeline（前段 `output` 在后段作为普通 `role="input"`），不在单库内制造无物理产物的伪成功状态。
-- **审计不变式**：`attempts` 物理执行轨迹**永不可删**，`job_sequences` 单调递增编号进度**永不重置**；`edit()` 绝不删除任何磁盘文件。完整规范见 [`docs/API.md`](API.md#26-run-外状态运维图修整与授权接口)。
+- **审计不变式**：`edit()` / CLI 永不删除 `attempts` 物理执行轨迹，`job_sequences` 单调递增编号进度**永不重置**；`edit()` 绝不删除任何磁盘文件。完整规范见 [`docs/API.md`](API.md#26-run-外状态运维图修整与授权接口)。
 
 #### 人工成功（`completion_source="manual"`）
 
@@ -403,6 +403,9 @@ after.close()
 终端排障与纯 `uid` 级轻量运维可直接调用 `tasklite`（安装后由 `console_scripts` 提供，亦等价于 `python -m tasklite`；所有子命令强制必填 `<state_path>`，修改类命令默认 dry-run 仅打印 `diff`，显式传入 `--apply` 才原子落盘）：
 
 ```bash
+# 查看当前版本
+tasklite --version
+
 # 查看只读状态、各 task_type 耗时统计、总剩余 ETA 与在途/排队/失败明细（亦可用 python -m tasklite status）
 tasklite status ./state.db
 
@@ -412,8 +415,8 @@ tasklite set-status ./state.db fetch::item_1 pending --recursive
 # 确认 diff 后显式提交落盘
 tasklite set-status ./state.db fetch::item_1 pending --recursive --apply
 
-# 移除指定作业条目（--scope 默认 queue,successes,failures，永不删 attempts）
-tasklite remove ./state.db fetch::item_2 --scope failures --no-recursive --apply
+# 移除指定作业条目（--scope 默认 queue,successes,failed，edit/CLI 永不删 attempts）
+tasklite remove ./state.db fetch::item_2 --scope failed --no-recursive --apply
 ```
 
 完整 CLI 参数与退出码契约见 [`docs/API.md`](API.md#7-极简运维命令行入口)。
@@ -520,16 +523,17 @@ tasklite remove ./state.db fetch::item_2 --scope failures --no-recursive --apply
 | `ctx.declare_output(path)` | `ctx.declare_file(name, FileSpec(path, role="output"))` | 统一文件声明对象，包含明确角色与清理权限 |
 | `ctx.get_artifact_path(...)` | `ctx.file_path(name)` 或上游预声明 | 消除旧产物查找协议，规范为已声明文件路径解析 |
 | `RateLimitResource(...)` | `IntervalResource(name, interval_seconds=...)` | `interval_seconds` 必须使用关键字参数，从 `tasklite.resource` 导入 |
-| `list_failures` / `clear_failures` / `retry_failure` / `set_job_status` / `clear_history` | `pipeline.edit()` / `StateSnapshot` | 状态修改、节点演进与条目移除统一收敛至原子图修整事务 `edit()`（`attempts` 永不可删），只读观测收敛至 `StateSnapshot` |
+| `list_failures` / `clear_failures` / `retry_failure` / `set_job_status` / `clear_history` | `pipeline.edit()` / `StateSnapshot` | 状态修改、节点演进与条目移除统一收敛至原子图修整事务 `edit()`（`edit()` / CLI 永不删除 `attempts`），只读观测收敛至 `StateSnapshot` |
 | `pipeline.selection(...)` / `Skip` | `pipeline.run(exclude=Exclude(...))` | 删除复杂规则容器与 Skip 终态跳过，仅保留 Exclude 延迟留队 |
 | `RunSummary` / `pipeline.stats` | `pipeline.run()` 返回值保留（当前为 `None`，调用方不应依赖），查询用 `StateSnapshot` | 移除易过期的统计快照，由一致只读快照提供权威观察 |
 
-### 存量数据库说明
+### 存量数据库说明与 3.x Schema 演进策略
 
-**本引擎不提供旧版状态库的原地自动迁移**：
+**本引擎不提供 2.x 及更早旧版状态库的原地自动迁移**：
 - SQLite Schema 6 为全新结构（新增 `job_sequences` 表与完整 `attempts` 记录）；
 - 检测到 Schema ≤ 5、非空版本 0 库或不支持的结构时，引擎在只读预检阶段主动抛出 `TaskLiteError` 拒绝启动；文件系统、SQLite 等底层库自然产生的异常原样传播，保留原始 traceback 与异常链；
-- 存量生产业务请保留原状态数据库，使用匹配旧版本读取历史，升级时请通过新的 `state_path` 进行冷启动。
+- 存量 2.x 生产业务请保留原状态数据库，使用匹配旧版本读取历史，升级时请通过新的 `state_path` 进行冷启动；
+- **3.x 次版本演进**：3.x 后续次版本若演进 Schema 版本，会在 `TaskLite` 打开时尽力提供内置的**仅向前自动迁移**（`6 -> N`），`StateSnapshot` 与 CLI `status` 维持对旧 3.x Schema 的只读兼容；不支持降级，较旧版本打开更高 Schema 状态库时会明确报错 `created by newer tasklite`（详见 [`docs/API.md`](API.md#21-构造签名与初始化装配)）。
 
 ---
 

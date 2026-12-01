@@ -97,6 +97,17 @@ class TestCliSurfaceContract:
             main(["status", str(db_path), "--json"])
         assert exc_info.value.code == 2
 
+    def test_version_flag_prints_package_version_and_exits_zero(
+        self,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        with pytest.raises(SystemExit) as exc_info:
+            main(["--version"])
+        captured = capsys.readouterr()
+        assert exc_info.value.code == 0
+        assert captured.out.strip() == f"tasklite {tasklite.__version__}"
+        assert captured.err == ""
+
     def test_pyproject_declares_console_script_entry_point(
         self,
         tmp_path: Path,
@@ -475,13 +486,27 @@ class TestCliRemove:
             assert snap.get_job(queued_job.uid) is None
             assert snap.get_job(failed_uid) is not None
 
-        # 指定 successes,failures 清理失败记录
+        # 拒绝旧名称 failures
+        rc_legacy = main([
+            "remove",
+            str(db_path),
+            failed_uid,
+            "--scope",
+            "failures",
+            "--no-recursive",
+            "--apply",
+        ])
+        err_legacy = capsys.readouterr().err
+        assert rc_legacy == 1
+        assert "failures" in err_legacy
+
+        # 指定 successes,failed 清理失败记录
         rc_sf = main([
             "remove",
             str(db_path),
             failed_uid,
             "--scope",
-            "successes,failures",
+            "successes,failed",
             "--no-recursive",
             "--apply",
         ])
@@ -536,6 +561,12 @@ class TestCliRemove:
 
 class TestCliSubprocessEndToEnd:
     """真实子进程 ``python -m tasklite`` 端到端验证。"""
+
+    def test_subprocess_version_flag(self) -> None:
+        res = _run_cli_subprocess("--version")
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == f"tasklite {tasklite.__version__}"
+        assert res.stderr == ""
 
     def test_subprocess_status_set_status_and_remove_workflow(self, tmp_path: Path) -> None:
         db_path = tmp_path / "e2e.db"

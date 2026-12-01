@@ -259,7 +259,7 @@ class TestFakeCtxAuthorizationAndInvariants:
     def test_unserializable_spawn_payload_rejected(self):
         ctx = fake_ctx(Job("parent", "p1"))
         bad_child = Job("child", "c1")
-        bad_child.payload["func"] = lambda x: x
+        object.__setattr__(bad_child, "_payload", {"func": lambda x: x})
         with pytest.raises(TaskLiteError, match="payload.func"):
             ctx.spawn(bad_child)
 

@@ -16,6 +16,7 @@ import sqlite3
 import sys
 from typing import Literal, TextIO, cast
 
+from . import __version__
 from .backend import SQLiteBackend
 from .backend.sqlite_backend import verify_existing_sqlite_database
 from .exceptions import TaskLiteError
@@ -40,12 +41,12 @@ def _validate_existing_state_path(raw_path: str) -> Path:
     return verify_existing_sqlite_database(raw_path)
 
 
-def _parse_scope(raw_scope: str) -> list[Literal["queue", "successes", "failures"]]:
+def _parse_scope(raw_scope: str) -> list[Literal["queue", "successes", "failed"]]:
     """按逗号拆分并去除空白；空值或非法分区名保留交由 EditTransaction.remove 统一校验。"""
     if not raw_scope.strip():
         return []
     parts = [part.strip() for part in raw_scope.split(",")]
-    return cast(list[Literal["queue", "successes", "failures"]], parts)
+    return cast(list[Literal["queue", "successes", "failed"]], parts)
 
 
 def _add_recursive_group(subparser: argparse.ArgumentParser) -> None:
@@ -69,6 +70,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tasklite",
         description="TaskLite 运维命令行工具（只读观测与纯 UID 级状态修整）。",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"tasklite {__version__}",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -128,8 +134,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     remove_parser.add_argument(
         "--scope",
-        default="queue,successes,failures",
-        help="逗号分隔的目标分区列表（默认: queue,successes,failures）",
+        default="queue,successes,failed",
+        help="逗号分隔的目标分区列表（默认: queue,successes,failed）",
     )
     _add_recursive_group(remove_parser)
     remove_parser.add_argument(

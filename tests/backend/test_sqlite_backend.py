@@ -178,7 +178,9 @@ class TestSchemaInitAndAcceptance:
         assert _db_snapshot(path) == before
         assert str(path) in str(caught.value)
         assert "schema 6" in str(caught.value)
-        assert "保留原库" in str(caught.value)
+        assert "Preserve the existing database" in str(caught.value)
+        if version > 6:
+            assert "created by newer tasklite" in str(caught.value)
 
     @pytest.mark.parametrize(
         "setup",
@@ -196,7 +198,7 @@ class TestSchemaInitAndAcceptance:
         with sqlite3.connect(path) as conn:
             conn.execute(setup)
         before = _db_snapshot(path)
-        with pytest.raises(TaskLiteError, match="version 0 非空库|非空库|Unsupported"):
+        with pytest.raises(TaskLiteError, match="non-empty version 0|Unsupported"):
             SQLiteStateBackend(path)
         assert _db_snapshot(path) == before
 
@@ -238,7 +240,7 @@ class TestSchemaInitAndAcceptance:
             conn.execute("DROP TABLE queue")
             conn.execute("CREATE VIEW queue AS SELECT '' AS job_uid, 0 AS queue_position, '' AS job_snapshot")
         before = _db_snapshot(path)
-        with pytest.raises(TaskLiteError, match="必须为 table"):
+        with pytest.raises(TaskLiteError, match="must be 'table'"):
             SQLiteStateBackend(path)
         assert _db_snapshot(path) == before
 

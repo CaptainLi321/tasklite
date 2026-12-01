@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
+from ..exceptions import TaskLiteError
 from ..utils.artifact import PathPolicy
 from ..utils.clock import utc_now_iso
 from ..utils.encoding import parse_job_uid
@@ -23,7 +24,13 @@ from ..utils.jsonutil import dumps
 from .artifact import FileSpec, resolve_job_files_config
 from .job import inject_worker_resource
 from .result import validate_strict_json_object
-from .task import Task
+from .task import (
+    Task,
+    validate_resource_amounts,
+    validate_retry_budget,
+    validate_timeout_seconds,
+    validate_trigger,
+)
 
 logger = logging.getLogger("tasklite")
 
@@ -120,27 +127,49 @@ def normalize_job_intake_snapshot(
     task: Task | None,
     base_dir: str | Path,
 ) -> dict[str, Any]:
-    """摄入单点规范化：payload 严格隔离、Task 四项规格继承、提交期 FileSpec 解析与 worker 槽位注入。"""
+    """摄入单点规范化：payload 严格隔离、Task 四项规格继承与纵深校验、提交期 FileSpec 解析与 worker 槽位注入。"""
     job_snapshot["payload"] = validate_strict_json_object(
         job_snapshot.get("payload"), field_name="payload"
     )
+    raw_resources = job_snapshot.get("resources")
+    if raw_resources is not None and not isinstance(raw_resources, dict):
+        raise TaskLiteError(
+            f"resources must be a dict or None, got {type(raw_resources).__name__} ({raw_resources!r})"
+        )
     merged_resources: dict[str, float] = (
         dict(task.resources) if task is not None and task.resources else {}
     )
-    merged_resources.update(job_snapshot.get("resources") or {})
+    if raw_resources:
+        merged_resources.update(raw_resources)
+    validate_resource_amounts(merged_resources, "resources")
     job_snapshot["resources"] = merged_resources
 
     if job_snapshot.get("max_retries_per_run") is None:
         job_snapshot["max_retries_per_run"] = task.max_retries_per_run if task is not None else 3
+    validate_retry_budget(job_snapshot["max_retries_per_run"])
+
     if job_snapshot.get("timeout_seconds") is None:
         job_snapshot["timeout_seconds"] = task.timeout_seconds if task is not None else 3600.0
+    job_snapshot["timeout_seconds"] = validate_timeout_seconds(job_snapshot["timeout_seconds"])
+
     if job_snapshot.get("trigger") is None:
         job_snapshot["trigger"] = task.trigger if task is not None else "once"
+    validate_trigger(job_snapshot["trigger"])
 
-    if job_snapshot.get("depends_on") is None:
+    raw_depends_on = job_snapshot.get("depends_on")
+    if raw_depends_on is None:
         job_snapshot["depends_on"] = []
+    elif not isinstance(raw_depends_on, (list, tuple)):
+        raise TaskLiteError(
+            f"depends_on must be a list of strings, got {type(raw_depends_on).__name__}"
+        )
     else:
-        job_snapshot["depends_on"] = list(job_snapshot["depends_on"])
+        normalized_deps = list(raw_depends_on)
+        if not all(isinstance(dep, str) for dep in normalized_deps):
+            raise TaskLiteError(
+                f"depends_on must contain only strings, got {normalized_deps!r}"
+            )
+        job_snapshot["depends_on"] = normalized_deps
 
     job_snapshot["files"] = resolve_job_files_config(
         job_snapshot.get("files"),
