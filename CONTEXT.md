@@ -6,11 +6,13 @@
 
 ### Core Domain
 
-**Task**:
+> **中文译名约定**：核心三层模型统一采用 **Task = 任务**（静态规格）、**Job = 作业**（逻辑实例）、**Attempt = 尝试**（单次物理执行记录）。文档与注释在描述具体实例行为时使用“作业”或 `Job`，不将其混称为“任务”。
+
+**Task（任务）**:
 进程内静态规格模板：`task_type`、handler、`resources`、默认 `max_retries_per_run / timeout_seconds` 与默认 `trigger`；代码即规格，不落盘，注册于 `TaskRegistry`。
 _Avoid_: Handler, JobTemplate, WorkType, Step
 
-**Job**:
+**Job（作业）**:
 稳定身份为 `uid = make_job_uid(task_type, job_id)` 的逻辑实例（`task_type`、`job_id` 与 `uid` 均为只读属性，构造后不可改写）。未指定的预算、超时与 Trigger 继承 Task，资源按键合并且显式同名键覆盖。执行账目不属于业务构造字段，由框架在接纳与派发时维护。作业当前四态的公开字面量别名为 `JobStatus`（`from tasklite.models import JobStatus`）。
 _Avoid_: Message, Item, Record, Execution
 
@@ -30,7 +32,7 @@ _Avoid_: ArtifactSpec, FileDecl, OutputPath
 统一只读一致状态快照、JSON 查询与可读报告入口：唯一入口为 `StateSnapshot.open(source, /, *, mode="lazy"|"eager")`（`"eager"` 模式于单一只读事务加载后立即释放 SQLite 句柄；禁止直接实例化）。提供 `get_job(job_uid, /)`、`iter_jobs(*, status=..., task_type=...)`、`iter_attempts(*, job_uid=..., task_type=..., outcome=..., run_id=...)`、`get_cursor(key, /)` 返回标准化 JSON 字典（外层已解析路径键为 `"resolved_files"`），以及实例方法 `snap.report(*, baseline=None)` 生成单快照状态/耗时/ETA 报告与双快照增量对比报告。
 _Avoid_: StatusReader, StateInspector, DBViewer
 
-**Attempt**:
+**Attempt（尝试）**:
 一次物理执行的严格 append-only 轨迹记录（运维操作不可删除）：`(attempt_id, job_uid, attempt_no, run_id, outcome, started_at, settled_at, job_snapshot, files, result, error_message)`。派发时只持久化 Job 的 running 与 attempt_no；结算时与 Job 状态在同一事务中追加 Attempt，不更新已提交记录。outcome 仅为 success/failure/retry；failure 描述一次执行结果，授权拒绝等情形允许 Job 回到 pending。旁路观测面，不参与集合互斥。
 _Avoid_: Trial, ExecutionLog, RunRecord
 

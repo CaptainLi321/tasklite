@@ -170,7 +170,7 @@ TaskLite 遵循明确的异常边界划分：
 ### 1.4 进程隔离与可序列化契约
 
 1. **工作子进程（Worker Subprocesses）**：
-   - 任务在通过标准库 `multiprocessing.get_context("spawn")` 创建的独立隔离子进程中执行；
+   - 作业在通过标准库 `multiprocessing.get_context("spawn")` 创建的独立隔离子进程中执行；
    - `Task.handler` 必须是**模块顶层可寻址、可 pickle 序列化**的函数，禁止使用局部函数、闭包或未绑定 `lambda`。
 2. **主调度进程（Master Process）**：
    - 调度循环、状态持久化、文件授权检查、清理以及 `Task.trigger` 回调均**在主进程同步执行**；
@@ -624,7 +624,7 @@ TaskResult.retry(*, message: str | None = None, metadata: dict[str, Any] | None 
   - **Windows**：采用无特权 `kernel32`（`CreateFileW` 省略 `FILE_SHARE_DELETE` 内核级钉锁父目录 + `GetFileInformationByHandle` 身份复核 + `CloseHandle`）与 `os.lstat` 原生 `st_file_attributes` / `st_reparse_tag` 重解析点分类（放行已知非名称代理数据重解析点如 OneDrive Cloud / Dedup / WOF，精准区分 symlink）；
   - **Windows 物理限制**：NTFS Junction / 卷挂载点与未知重解析点一律 fail-closed 拒绝；不隐式清除只读位、不掩盖文件占用错误（`WinError 32` / `WinError 5` 原样向上传播）；保留与 POSIX `fstatat -> unlinkat` 同构的同目录普通叶替换微窗口（因 `unlink` / `rmdir` 不跟随链接且 `rmdir` 拒删非空目录，绝不穿透目录外）；
 - **成功结算产物检查与时序**：
-  - 任务返回 `success` 后，主进程核验所有声明为 `role="output"` 的产物：
+  - 作业返回 `success` 后，主进程核验所有声明为 `role="output"` 的产物：
     - 若物理文件不存在，且 `delete_on_success=False`，主进程将结果改判为失败并报错 `Missing output <path>`；
     - **成功即删语义**：若 `delete_on_success=True`，契约明确允许工作子进程在完成处理后原子 `rename` 移走该临时产物，主进程检测到物理文件缺失时视为已合法移除，不判失败，且仍向成功档案发布产物描述记录；
     - 验证通过后，主进程按授权执行标记为 `delete_on_success=True` 的残留文件清理。
@@ -850,8 +850,8 @@ CapacityResource(name: str, /, *, capacity: float)
   - 调度引擎在派发作业前检查当前可用容量；
   - **明确不可满足**：若作业声明的请求用量 `amount > capacity`，调度引擎判定为明确不可满足，直接将该作业收敛为失败并级联下游；
   - **容量可用**：若 `当前占用 + amount <= capacity`，准予获取容量并启动作业；
-  - **暂不可用等待**：若当前可用容量不足，作业保持 `pending` 留队，等待在途任务执行完成释放容量后自动唤醒调度循环重新评估；
-  - 任务执行完毕完成结算后，占用的容量由主进程自动归还。
+  - **暂不可用等待**：若当前可用容量不足，作业保持 `pending` 留队，等待在途作业执行完成释放容量后自动唤醒调度循环重新评估；
+  - 作业执行完毕完成结算后，占用的容量由主进程自动归还。
 - **内部协议说明**：
   - 底层资源查询与获取协议（`can_acquire`, `acquire`, `release`）由调度引擎内部在主进程调度线程串行调用，**不作为对外公开接口**；用户仅需通过 `pipeline.register_resource()` 注册并在 Task/Job 的 `resources` 中声明用量。
 
@@ -873,7 +873,7 @@ IntervalResource(name: str, /, *, interval_seconds: float)
   - 首次请求可立即获准派发；
   - 每次获准后，基于单调时间按 `interval_seconds * amount` 顺延下次允许获取的时间点；
   - 若当前单调时间尚未达到下一次可用时间点，作业保持 `pending` 留队等待计时器到期唤醒，主循环在此期间可继续处理其他无冲突事件；
-  - **配额不可撤销**：时间配额为纯单向推进机制，任务执行完成不返还时间配额。
+  - **配额不可撤销**：时间配额为纯单向推进机制，作业执行完成不返还时间配额。
 - **内部协议说明**：
   - 底层间隔查询与配额推进由调度引擎内部串行调度，**不作为对外公开接口**。
 
@@ -1229,7 +1229,7 @@ register_discovery(
 ```
 - **核心职责**：注册纯任务模型的增量分页扫描器。已见集合由 `SeenIndex` 策略提供：
   - **推荐（SQLite 管线）**：传入 `state_path`（或显式传入 `ArchiveSeenIndex(path, process_task_type=...)`），每次扫描以 `with StateSnapshot.open(source, mode="lazy")` 短开短关只读快照，通过 `snap.get_job(make_job_uid(process_task_type, content_id)) is not None` 直接从核心状态库推导已见集合（覆盖 `pending` / `running` / `succeeded` / `failed` 全部四态）。零游标写放大、零 IPC 广播放大、无并发丢更新、与 `TaskLite.edit()` 删除/重置保持单一真相源，且共享同一 `process_task_type` 的多发现入口自动共享已见集合；
-  - **兼容回退（内存后端 / 自定义宿主）**：省略 `state_path` 与 `seen_index` 时默认使用 `CursorSeenIndex()`，通过公开游标（前缀 `tasklite.discovery.seen.v1:`）持久化完整已见集合并在发现父任务成功时原子提交；
+  - **兼容回退（内存后端 / 自定义宿主）**：省略 `state_path` 与 `seen_index` 时默认使用 `CursorSeenIndex()`，通过公开游标（前缀 `tasklite.discovery.seen.v1:`）持久化完整已见集合并在发现父作业成功时原子提交；
 - **终止条件**：从第 1 页推进至空页（T1a）或某页内容全部命中已见集合（整页命中，T1b）；
 - **参数说明**：
   - `host`（仅位置参数）：实现 `DiscoveryHost` 协议的宿主管线（如 `TaskLite`）；
@@ -1237,7 +1237,7 @@ register_discovery(
   - `fetch(job, ctx, page) -> list[Any]`：分页抓取回调，`page` 从 1 开始；
   - `item_id(item) -> str`：从单项数据提取唯一业务 ID；
   - `process_item(job, ctx, item, content_id) -> None`：单项处理或派生子作业回调；
-  - `process_task_type`：下游处理子任务类型名称，在 `ArchiveSeenIndex` 下决定推导目标，在 `CursorSeenIndex` 下与 `task_type`、分组共同确定游标范围；
+  - `process_task_type`：下游处理任务类型名称，在 `ArchiveSeenIndex` 下决定推导目标，在 `CursorSeenIndex` 下与 `task_type`、分组共同确定游标范围；
   - `group_key`：可选分组函数，提取 `job_id` 命名空间前缀并隔离不同分组的已见归属与缺失报告；
   - `resources`：发现任务运行所需资源声明；
   - `max_pages`：活性保障硬上限（默认 `1000`）；

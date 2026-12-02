@@ -2,7 +2,7 @@
 
 > **A Lightweight Task Orchestration Engine for Agent & Batch Pipelines.**  
 > 专为 **AI Agent 批量处理**、数据同步与采集、音视频转码、离线 ETL 与后台批处理任务打造。  
-> 核心解决「单线程处理耗时长」、「中途失败需全量重跑」、「子任务卡死拖垮主流程」等工程痛点。采用主控守护与物理子进程隔离架构，内置 SQLite WAL 事务持久化：已提交终态跨进程保留；异常退出遗留的 `running` 下次启动按失败收敛，未派发的 `pending` 留队，不自动接续旧执行。
+> 核心解决「单线程处理耗时长」、「中途失败需全量重跑」、「单个作业卡死拖垮主流程」等工程痛点。采用主控守护与物理子进程隔离架构，内置 SQLite WAL 事务持久化：已提交终态跨进程保留；异常退出遗留的 `running` 下次启动按失败收敛，未派发的 `pending` 留队，不自动接续旧执行。
 
 [![Python Version](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -16,7 +16,7 @@
 
 TaskLite 面向 AI Agent 批量调用、大模型推理批处理、多媒体文件处理与离线数据流转，提供**零依赖的单机任务编排能力**，通过 `pip install tasklite-engine` 即可安装。
 
-1. **多 Worker 并发执行**：以独立子进程并行处理任务，支持配置并发数量与资源容量；
+1. **多 Worker 并发执行**：以独立子进程并行处理作业，支持配置并发数量与资源容量；
 2. **持久状态防重跑**：以 SQLite WAL 事务表记录状态，已提交成功由后续 Trigger 判断是否跳过；handler 显式请求重试时按本次 Run 的预算重入队，预算耗尽后进入失败档案，减少个别失败导致的全量重跑；
 3. **进程隔离与超时守护**：业务逻辑在独立子进程中运行，超时后终止执行并回收资源；已提交状态由 SQLite 持久保存，异常退出后的遗留执行按恢复规则收敛。
 
@@ -56,7 +56,7 @@ flowchart TD
 
 ### 1. 🛡️ 进程隔离与守护 (Process Isolation)
 - 主进程作为总控调度器，不执行具体的业务代码；
-- 每一个任务均在独立子进程中隔离执行（POSIX 独立进程组，Windows 无窗口独立控制台 + Job Object 绑定）；
+- 每一个作业均在独立子进程中隔离执行（POSIX 独立进程组，Windows 无窗口独立控制台 + Job Object 绑定）；
 - 当子进程发生死循环或超时，看门狗将原子回收整棵子进程树（含多层孙进程）并自动释放资源；
 - 支持 POSIX `SIGTERM`/`SIGINT` 与 Windows `SIGTERM`/`SIGINT`/`SIGBREAK` 优雅排空停机，子进程异常退出不影响主调度进程稳定运行。
 
@@ -74,7 +74,7 @@ flowchart TD
 - 核心零调度计算，调度器以事件驱动等待与主动通知推进，避免轮询忙旋。
 
 ### 5. 🔗 DAG 拓扑依赖与级联熔断
-- 任务通过 `depends_on` 声明依赖列表；
+- 作业通过 `depends_on` 声明依赖列表；
 - 上游失败进入失败档案时，受影响下游按依赖规则级联失败；未执行的下游不生成 Attempt，避免无效计算。
 
 ### 6. 📦 统一文件声明与主进程清理授权
@@ -119,7 +119,7 @@ if __name__ == "__main__":
             print(state.get_job("greet::one"))
 ```
 
-> 引擎采用 **Task（静态规格） / Job（逻辑实例） / Attempt（物理轨迹）** 三层模型，完整 API 签名、只读快照（`StateSnapshot`）、文件授权、状态管理与运维接口请查阅 **[`docs/GUIDE.md`](docs/GUIDE.md)**（使用手册）。
+> 引擎采用 **Task（任务 / 静态规格） / Job（作业 / 逻辑实例） / Attempt（尝试 / 物理轨迹）** 三层模型，完整 API 签名、只读快照（`StateSnapshot`）、文件授权、状态管理与运维接口请查阅 **[`docs/GUIDE.md`](docs/GUIDE.md)**（使用手册）。
 
 ---
 
@@ -268,8 +268,8 @@ tasklite/
 │   ├── wait.py          # 事件泵等待/空闲决策纯函数
 │   ├── types.py         # 引擎公共值对象单一真相源
 │   ├── store.py         # 状态事务与失败写入隔离 (StateStore)
-│   ├── dispatch.py      # 任务派发状态机 (DispatchMachine)
-│   ├── completion.py    # 任务完成与提交单一收口 (CompletionMachine)
+│   ├── dispatch.py      # 作业派发状态机 (DispatchMachine)
+│   ├── completion.py    # 作业完成与提交单一收口 (CompletionMachine)
 │   ├── authorization.py # 主进程文件声明与三类授权等待协调器 (AuthorizationCoordinator)
 │   ├── recovery.py      # 遗留 running 收敛与在途中止编排 (RecoveryOrchestrator)
 │   ├── channel.py       # IPC 与子进程执行通道 (ExecutionChannel)

@@ -54,7 +54,7 @@ HTTP 工具返回 `HttpResponse`，4xx／5xx 响应保留状态、响应头和�
 | 命名空间 | 规则 |
 | --- | --- |
 | 资源名 | 以 `__` 开头的名字保留给框架；`register_resource` 一律拒绝，`Task`/`Job` 的 `resources` 中只放行 `"__workers__"` |
-| `__workers__` | 框架隐式注册 `CapacityResource("__workers__", capacity=max_workers)`，每个 Job 默认占 1 个槽位；写 `resources={"__workers__": n}` 表示占用 n 个 worker 槽位（单任务内部自带多进程/多线程时使用），`n` 必须是 ≥ 1 的整数值 |
+| `__workers__` | 框架隐式注册 `CapacityResource("__workers__", capacity=max_workers)`，每个 Job 默认占 1 个槽位；写 `resources={"__workers__": n}` 表示占用 n 个 worker 槽位（单个作业内部自带多进程/多线程时使用），`n` 必须是 ≥ 1 的整数值 |
 | 触发器名 | 不带点号的标识符属于内置触发器；自定义触发器名必须包含 `.`（如 `"myapp.business_hours"`） |
 | 游标键 | 以 `__` 开头的键保留给框架，读写均抛出 `TaskLiteError`；官方 wrappers 约定使用 `tasklite.` 前缀（如 `CursorSeenIndex` 使用 `tasklite.discovery.seen.v1:`，SQLite 管线推荐改用 `state_path` / `ArchiveSeenIndex` 零游标推导），第三方库建议使用 `<包名>.` 前缀 |
 | CLI 与环境变量 | `tasklite <子命令>` 名称与 `TASKLITE_*` 环境变量保留给框架 |
@@ -77,9 +77,9 @@ TaskLite 采用规格、逻辑实例与物理轨迹正交的三层模型：
 
 | 层级 | 职责与定义 | 持久化与生命周期 |
 |---|---|---|
-| **Task（规格）** | 进程内静态规格模板：`task_type`、handler、默认 `resources`、`max_retries_per_run`、`timeout_seconds` | 进程内代码规格，不持久化；注册于 `TaskLite.register_task` |
-| **Job（逻辑实例）** | 一次有界激活的逻辑任务；`uid = make_job_uid(task_type, job_id)` 身份唯一且不变 | `queue` 行 `job_snapshot` JSON（`job_uid` 为主键） |
-| **Attempt（物理轨迹）** | 单次物理进程执行的轨迹记录：执行代号、起止时间、`outcome` 终态、结果与错误信息；序号 `attempt_no` 通过 `ctx.attempt_no` 在 handler 中读取（`Job` 上没有该属性） | **append-only** 物理记录于 `attempts` 表 |
+| **Task（任务 / 规格）** | 进程内静态规格模板：`task_type`、handler、默认 `resources`、`max_retries_per_run`、`timeout_seconds` | 进程内代码规格，不持久化；注册于 `TaskLite.register_task` |
+| **Job（作业 / 逻辑实例）** | 一次有界激活的逻辑作业；`uid = make_job_uid(task_type, job_id)` 身份唯一且不变 | `queue` 行 `job_snapshot` JSON（`job_uid` 为主键） |
+| **Attempt（尝试 / 物理轨迹）** | 单次物理进程执行的尝试记录：执行代号、起止时间、`outcome` 终态、结果与错误信息；序号 `attempt_no` 通过 `ctx.attempt_no` 在 handler 中读取（`Job` 上没有该属性） | **append-only** 物理记录于 `attempts` 表 |
 
 ### Task：规格层
 
@@ -142,7 +142,7 @@ Trigger 只决定一次 Run 中已入队 Job 是否启动，不主动入队，�
 | `always` | 执行 | 执行 | 执行 |
 | `on_input_change` | 执行 | 按输入变化契约判断 | 执行 |
 
-同一 Run 内由 `TaskResult.retry` 产生的重试不重复求值 Trigger；新 Run 接续仍在 `pending` 的任务会重新求值。Trigger 返回 False 表示本次无需执行，不产生成功证据或 Attempt，也不等同于 `Exclude` 的留队。
+同一 Run 内由 `TaskResult.retry` 产生的重试不重复求值 Trigger；新 Run 接续仍在 `pending` 的作业会重新求值。Trigger 返回 False 表示本次无需执行，不产生成功证据或 Attempt，也不等同于 `Exclude` 的留队。
 
 > [!NOTE]
 > **自定义 Trigger 扩展**：如需注册自定义 Trigger 判定函数，可通过 `pipeline.register_trigger` 注册。注意 `register_trigger` 与回调入参 `TriggerContext` 属于非稳定扩展接缝，不作稳定兼容承诺；详细签名与参数契约见 [`docs/API.md`](API.md#24-注册接口资源任务与触发规则)。
@@ -227,7 +227,7 @@ if __name__ == "__main__":
 
 `pipeline.run()` 正常返回时调度循环已经结束，无需再调用 `pipeline.stop()`。`stop()` 专用于**在 `run()` 执行期间**由其他线程或信号处理器请求优雅排空（立刻停止新派发，等待所有在途子进程自然结算后退出；`run(install_signals=True)` 默认已自动将 `SIGINT`/`SIGTERM`/Windows `SIGBREAK` 路由至 `stop()`）。在 `run()` 之外（包括 `run()` 启动前或正常返回后）调用 `stop()` 为无操作且**不会锁存**，不影响后续新启动的 `run()`。
 
-实例构造时捕获主进程当前工作目录，作为该实例固定且统一的相对路径基准。`enqueue`、`ctx.spawn` 与运行期 `ctx.declare_file` 都使用该基准，不读取主进程或 worker 后来改变的工作目录；worker 改变自身 CWD 不改变子任务相对路径的含义。使用同一状态库接续执行时，应保持相同的实例路径基准；跨目录接续不在本版支持范围内。
+实例构造时捕获主进程当前工作目录，作为该实例固定且统一的相对路径基准。`enqueue`、`ctx.spawn` 与运行期 `ctx.declare_file` 都使用该基准，不读取主进程或 worker 后来改变的工作目录；worker 改变自身 CWD 不改变子作业相对路径的含义。使用同一状态库接续执行时，应保持相同的实例路径基准；跨目录接续不在本版支持范围内。
 
 ### Handler 返回值与 TaskResult
 
@@ -242,11 +242,11 @@ Handler **必须显式返回 `TaskResult`**，严禁返回布尔值、元组或�
 传递给 handler 的 `ctx` 对象提供以下运行时能力：
 - `ctx.job -> Job`：当前正在执行的作业逻辑实例（只读属性，禁止重新赋值）；
 - `ctx.attempt_no -> int`：本次物理执行的全局序号（只读，跨 Run 单调递增）；
-- `ctx.spawn(job: Job, /) -> None`：在子进程中动态派生子任务（父任务成功提交时原子入队，父任务失败则零发布）；
+- `ctx.spawn(job: Job, /) -> None`：在子进程中动态派生子作业（父作业成功提交时原子入队，父作业失败则零发布）；
 - `ctx.declare_file(name: str, spec: FileSpec, /) -> Path`：动态登记文件声明（`name`、`spec` 为仅位置参数），等待主进程完成必要授权及显式请求的前置删除后，返回规范绝对路径；不创建父目录；
 - `ctx.file_path(name: str, /) -> Path`：查询已声明文件的绝对路径（`name` 为仅位置参数）；
 - `ctx.get_cursor(key: str, /) -> str | None`：读取不早于派发时刻的已提交游标值（并保留本 worker 内 `set_cursor` 后的写后即读语义）；
-- `ctx.set_cursor(key: str, value: str | None, /) -> None`：更新或删除游标（父任务成功提交时原子持久化，失败或重试丢弃）。
+- `ctx.set_cursor(key: str, value: str | None, /) -> None`：更新或删除游标（父作业成功提交时原子持久化，失败或重试丢弃）。
 
 ### 统一文件声明
 
@@ -271,7 +271,7 @@ FileSpec(
 
 ### 文件操作授权管理
 
-文件声明用于路径管理、依赖传递与清理请求，不是 handler 的写入沙箱。读取默认允许；当任务声明 `delete_existing`、`delete_on_failure` 或 `delete_on_success` 时，主进程拥有授权检查与清理执行职责：
+文件声明用于路径管理、依赖传递与清理请求，不是 handler 的写入沙箱。读取默认允许；当作业声明 `delete_existing`、`delete_on_failure` 或 `delete_on_success` 时，主进程拥有授权检查与清理执行职责：
 - **Run 外显式预授权（推荐用于后台非交互流水线）**：
   ```python
   from tasklite import SQLiteBackend, TaskLite
@@ -498,7 +498,7 @@ tasklite remove ./state.db fetch::item_2 --scope failed --no-recursive --apply
 
 公开、稳定的运行期规则是 `run(exclude=Exclude(task_type="..."))`，其中 `Exclude` 从 `tasklite.selection` 导入，本版只接受单个规则或 `None`：
 - 命中作业本次 run 不派发、不执行、不消耗重试预算，**原样保留在队列中**；
-- 命中任务及受影响下游本次留队；规则不改变排序，也不终止已经派发的执行；
+- 命中作业及受影响下游本次留队；规则不改变排序，也不终止已经派发的执行；
 - 下次未指定排除规则的 `run()` 启动时，留队作业重新参与候选与 Trigger 判断。
 
 ---
