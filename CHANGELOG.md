@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-04
+
+### 文档
+
+- 统一核心三层模型中文译名（`Task` = 任务、`Job` = 作业、`Attempt` = 尝试），同步更新 `README.md`、`CONTEXT.md`、`docs/API.md` 与 `docs/GUIDE.md`（无行为变更，保持 SQLite Schema 6）。
+
 ## [3.0.0] - 2026-12-01
 
 TaskLite 3.0.0 稳定基线正式版（PyPI 包名 `tasklite-engine`，Python ≥ 3.10，零外部依赖，SQLite Schema 6）。完整公开接口与迁移指引详见 [`docs/API.md`](docs/API.md)、[`docs/GUIDE.md`](docs/GUIDE.md) 及 [ADR-0011](docs/adr/0011-stable-interface-baseline.md)–[ADR-0014](docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)。
