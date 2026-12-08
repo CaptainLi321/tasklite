@@ -1253,3 +1253,56 @@ register_discovery(
   - `DiscoveryHost` 协议：要求提供单形态 `register_task(task: Task, /) -> None`；
   - `DiscoveryHandler(*, fetch, item_id, process_item, process_task_type, group_key=None, max_pages=1000, scan_mode="incremental", on_missing=None, discovery_task_type="discovery", state_path=None, seen_index=None)`：扫描核心 handler 类（全仅关键字参数，框架无关）；
   - `encode_content_id(content_id: str | None, *, max_len: int = 120) -> str`：内容 ID 确定性单射编码工具。
+
+#### 进程内独立调用与已见基线预置
+
+`DiscoveryHandler` 仅依赖 `DiscoveryJob` / `DiscoveryContext` 最小协议，可脱离 `TaskLite.run()` 在主进程中直接调用。结合 `ArchiveSeenIndex` 与 `TaskLite.edit()`，可在不重写翻页、分组前缀与 `encode_content_id` 逻辑的前提下，仅替换 `process_item` 回调完成历史已见基线预置（如冷启动跳过已审阅历史条目）：
+
+```python
+from tasklite import Job, SQLiteBackend, Task, TaskLite, make_job_uid
+from tasklite.wrappers.discovery import DiscoveryHandler
+
+
+class _ReadOnlyCtx:
+    def __init__(self, pipeline: TaskLite) -> None:
+        self._pipeline = pipeline
+
+    def get_cursor(self, key: str, /) -> str | None:
+        return self._pipeline.get_cursor(key)
+
+    def set_cursor(self, key: str, value: str | None, /) -> None:
+        raise RuntimeError("read-only discovery context")
+
+
+collected: list[str] = []
+
+with TaskLite(SQLiteBackend(db_path)) as pipeline:
+    pipeline.register_task(Task("process", process_handler))
+
+    # 1. 锁外穿透全扫：复用原 fetch / item_id / group_key，仅替换 process_item 为收集
+    scanner = DiscoveryHandler(
+        fetch=fetch_page,
+        item_id=extract_id,
+        process_item=lambda job, ctx, item, cid: collected.append(cid),
+        process_task_type="process",
+        group_key=group_key,
+        scan_mode="full",
+        state_path=db_path,
+    )
+    scanner(Job("seed_scan", "batch_1", payload={"group": "g1"}), _ReadOnlyCtx(pipeline))
+
+    # 2. 锁内单次原子预览（apply=False）或落盘（apply=True）
+    with pipeline.edit(apply=True, note="seed_seen batch=1") as tx:
+        for cid in collected:
+            uid = make_job_uid("process", cid)
+            if uid not in tx:
+                tx.add(
+                    Job("process", cid, payload={"source": "seed_seen"}, files={}),
+                    status="succeeded",
+                )
+```
+
+- **适用前提与编码一致**：该模式依赖档案推导式已见集合，仅适用于 SQLite + `ArchiveSeenIndex`（`CursorSeenIndex` 不会因编辑 `successes` 更新游标）；构造 UID 时务必通过 `make_job_uid(process_task_type, content_id)` 而非手拼字符串（编码后的 `content_id` 可能含 `%` 转义）。
+- **扫描与锁纪律**：预置基线应使用 `scan_mode="full"`（避免穿插的已见条目触发整页命中提前刹车），并在 `edit()` 写锁外完成全部拉取后合并为单次 `edit()` 批量提交，在事务内以 `uid not in tx` 防范并发写入。
+- **产出校验、审计与回滚**：预置 `Job` 须保持 `files={}`（满足人工成功的保留型 `role="output"` 在场校验），写入记录维持 `completion_source="manual"`、零 `Attempt` 且不污染耗时统计；如需撤销，应通过 `tx.remove(uid, recursive=False)` 删除后由后续发现重新派生，勿对缺少执行参数的人工占位记录调用 `set_status(..., "pending")`。
+- **避免用 `run()` 空跑同名 Task 替代**：在 `pipeline.run()` 中临时注册同名空跑 handler 会把队列中已有的 `pending` 真实作业一并吞为成功，并永久写入伪 `Attempt` 扭曲 `StateSnapshot.report()` 的耗时与 ETA 统计。
