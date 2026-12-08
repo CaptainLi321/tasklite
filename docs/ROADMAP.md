@@ -196,6 +196,14 @@ GUIDE 须有 Trigger 行为表、结果与提交效果表、文件类型与清�
    - 优化调度循环、`enqueue` 批量/重复查重与 `MemoryBackend` 在大规模任务图下的热路径开销（包括消除派发期全集合传递与重复反序列化）；
    - 在维持 `edit()` / CLI 永不删除 `attempts` 不变式的基础上，单独评估面向长期运行库的 `attempts` 归档与保留/清理（retention / pruning）显式策略与 API。
 
+## 10. `wrappers.discovery` 自定义中止策略与同源辅助 — 后续候选
+
+当前 `tasklite.wrappers.discovery`（见 [ADR-0014](adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)）已提供可插拔 `SeenIndex` / `SeenSession` 协议，扫描终止仅内置 `scan_mode="incremental"`（单页全已见即停）与 `"full"`（扫至空页或 `max_pages`），暂不急于定型新的扩展接口；后续若出现跨入口共享命名空间或有界扫描等明确需求，再评估以下方向：
+
+- **与 `incremental` / `full` 并列的自定义中止策略**：仿照 `SeenIndex` / `SeenSession` 的“不可变可 pickle 策略工厂 + 单次扫描独立会话”模型，评估通过扩展 `scan_mode` 或对称互斥参数（如 `stop_policy`）支持自定义中止条件，覆盖“连续 `k` 页全命中才停”（缓解多发现入口共享同一 `process_task_type` 时非前缀封闭导致的单页提前刹车）与基于业务边界的提前停翻；
+- **关键不变式与边界**：任何自定义中止触发均须与 `max_pages` 一致视作非完整扫描（`completed_full=False`，严禁触发 `on_missing`），避免借道让 `fetch` 伪造空页 `[]`；实施前须明确页级中止与条目级中页截断的粒度边界，并与消费侧跳过语义保持职责正交；
+- **同源 `content_id` / `job_uid` 派生辅助**：评估公开与 `DiscoveryHandler` 内部 `group_key` 长度前缀及 `encode_content_id` 100% 同源的辅助构造器，降低调用方结合 `TaskLite.edit()` 与 `ArchiveSeenIndex` 预置人工已见基线时的 UID 编码漂移风险。
+
 ---
 
 *本路线图由库主裁决驱动增删；条目实施时以对应 ADR 为准，本文件只保留方向与决策要点索引。*
