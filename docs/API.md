@@ -1254,9 +1254,9 @@ register_discovery(
   - `DiscoveryHandler(*, fetch, item_id, process_item, process_task_type, group_key=None, max_pages=1000, scan_mode="incremental", on_missing=None, discovery_task_type="discovery", state_path=None, seen_index=None)`：扫描核心 handler 类（全仅关键字参数，框架无关）；
   - `encode_content_id(content_id: str | None, *, max_len: int = 120) -> str`：内容 ID 确定性单射编码工具。
 
-#### 进程内独立调用与已见基线预置
+#### 常见用法：仅扫描并批量标记历史条目为已见
 
-`DiscoveryHandler` 仅依赖 `DiscoveryJob` / `DiscoveryContext` 最小协议，可脱离 `TaskLite.run()` 在主进程中直接调用。结合 `ArchiveSeenIndex` 与 `TaskLite.edit()`，可在不重写翻页、分组前缀与 `encode_content_id` 逻辑的前提下，仅替换 `process_item` 回调完成历史已见基线预置（如冷启动跳过已审阅历史条目）：
+如果希望把一批历史条目提前标记为“已见”（让后续增量发现自动跳过，而不需要真正运行下游任务），可以直接调用 `DiscoveryHandler` 扫描并收集 ID，再用 `TaskLite.edit()` 一次性写入成功档案。这样可以直接复用现有的 `fetch`、`item_id` 与 `group_key` 逻辑，不需要重写翻页和编码代码：
 
 ```python
 from tasklite import Job, SQLiteBackend, Task, TaskLite, make_job_uid
@@ -1279,7 +1279,7 @@ collected: list[str] = []
 with TaskLite(SQLiteBackend(db_path)) as pipeline:
     pipeline.register_task(Task("process", process_handler))
 
-    # 1. 锁外穿透全扫：复用原 fetch / item_id / group_key，仅替换 process_item 为收集
+    # 1. 先扫描收集：复用原 fetch / item_id / group_key，只把 process_item 换成收集
     scanner = DiscoveryHandler(
         fetch=fetch_page,
         item_id=extract_id,
@@ -1291,18 +1291,18 @@ with TaskLite(SQLiteBackend(db_path)) as pipeline:
     )
     scanner(Job("seed_scan", "batch_1", payload={"group": "g1"}), _ReadOnlyCtx(pipeline))
 
-    # 2. 锁内单次原子预览（apply=False）或落盘（apply=True）
-    with pipeline.edit(apply=True, note="seed_seen batch=1") as tx:
+    # 2. 再统一写入：apply=False 可先预览 diff，确认后再改 apply=True 提交
+    with pipeline.edit(apply=True, note="mark_seen batch=1") as tx:
         for cid in collected:
             uid = make_job_uid("process", cid)
             if uid not in tx:
                 tx.add(
-                    Job("process", cid, payload={"source": "seed_seen"}, files={}),
+                    Job("process", cid, payload={"source": "mark_seen"}, files={}),
                     status="succeeded",
                 )
 ```
 
-- **适用前提与编码一致**：该模式依赖档案推导式已见集合，仅适用于 SQLite + `ArchiveSeenIndex`（`CursorSeenIndex` 不会因编辑 `successes` 更新游标）；构造 UID 时务必通过 `make_job_uid(process_task_type, content_id)` 而非手拼字符串（编码后的 `content_id` 可能含 `%` 转义）。
-- **扫描与锁纪律**：预置基线应使用 `scan_mode="full"`（避免穿插的已见条目触发整页命中提前刹车），并在 `edit()` 写锁外完成全部拉取后合并为单次 `edit()` 批量提交，在事务内以 `uid not in tx` 防范并发写入。
-- **产出校验、审计与回滚**：预置 `Job` 须保持 `files={}`（满足人工成功的保留型 `role="output"` 在场校验），写入记录维持 `completion_source="manual"`、零 `Attempt` 且不污染耗时统计；如需撤销，应通过 `tx.remove(uid, recursive=False)` 删除后由后续发现重新派生，勿对缺少执行参数的人工占位记录调用 `set_status(..., "pending")`。
-- **避免用 `run()` 空跑同名 Task 替代**：在 `pipeline.run()` 中临时注册同名空跑 handler 会把队列中已有的 `pending` 真实作业一并吞为成功，并永久写入伪 `Attempt` 扭曲 `StateSnapshot.report()` 的耗时与 ETA 统计。
+- **仅适用于 SQLite + `ArchiveSeenIndex`**：这种写法依赖状态库直接判断已见，不适用于基于游标的 `CursorSeenIndex`。拼接 UID 时请始终调用 `make_job_uid(process_task_type, content_id)`，不要手动拼接字符串（编码后的 `content_id` 可能包含 `%`）。
+- **用 `scan_mode="full"` 且先扫后写**：扫描历史列表时请使用 `scan_mode="full"`，避免中间穿插的已处理条目触发整页命中而提前停止；全部扫完后再进入一次 `pipeline.edit()` 批量提交，不要在 `edit()` 锁内发网络请求。
+- **保持 `files={}`，撤销时用 `remove`**：写入的占位 `Job` 需要保持 `files={}`（否则会触发人工成功的文件存在检查），写入后标记为 `completion_source="manual"` 且不会产生 `Attempt`。如果以后反悔想重新处理，直接用 `tx.remove(uid, recursive=False)` 删除即可，不要用 `set_status(..., "pending")` 复活缺少执行参数的占位记录。
+- **不要靠 `run()` 临时注册空跑任务替代**：在 `pipeline.run()` 中把下游任务换成什么都不做的空 handler，会把队列里原本等待执行的真实 `pending` 作业也一并标成成功，而且会写入永久性的假 `Attempt`，拉偏 `StateSnapshot.report()` 的耗时和 ETA 统计。
