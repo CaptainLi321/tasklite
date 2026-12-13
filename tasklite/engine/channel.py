@@ -953,12 +953,6 @@ class ExecutionChannel:
 
             # 4. 超时：从启动到结果到达计单次超时（等待授权期间暂停不计）
             if not self._is_timeout_paused(handle) and now > self._get_timeout_at(handle):
-                p.join(timeout=0.5)
-                if p.is_alive():
-                    try:
-                        self._kill_process(p)
-                    except Exception:
-                        pass
                 completed.append(
                     (handle, self._collect_outcome(handle, is_timeout=True))
                 )
