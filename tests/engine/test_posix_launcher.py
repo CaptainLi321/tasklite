@@ -1,4 +1,4 @@
-"""POSIX 进程树清扫、父死联动与 IPC 隔离加固的确定性测试。"""
+"""POSIX 进程树清扫、父死联动与 IPC 隔离的确定性测试。"""
 
 from __future__ import annotations
 

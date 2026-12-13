@@ -1,4 +1,4 @@
-"""Windows 进程树句柄与启动路径加固的确定性单元测试。"""
+"""Windows 进程树句柄、Job Object 与启动路径的单元测试与真机集成测试。"""
 
 from __future__ import annotations
 
