@@ -100,6 +100,7 @@ class StepOutcome:
 ENV_IPC_ADDR = "_TASKLITE_IPC_ADDR"
 ENV_IPC_FAMILY = "_TASKLITE_IPC_FAMILY"
 ENV_IPC_AUTHKEY = "_TASKLITE_IPC_AUTHKEY"
+ENV_PARENT_SENTINEL_FD = "TASKLITE_PARENT_SENTINEL_FD"
 LAUNCH_GO_TOKEN = b"GO"
 
 # 引导期 __mp_main__ 重入守卫：拦截缺失 if __name__ == "__main__" 时的递归启动
@@ -123,6 +124,7 @@ __all__ = [
     "ENV_IPC_ADDR",
     "ENV_IPC_AUTHKEY",
     "ENV_IPC_FAMILY",
+    "ENV_PARENT_SENTINEL_FD",
     "StopMode",
     "ExitReason",
     "ExecutionOptions",

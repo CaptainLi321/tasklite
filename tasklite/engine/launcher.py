@@ -47,6 +47,7 @@ from .types import (
     ENV_IPC_ADDR,
     ENV_IPC_AUTHKEY,
     ENV_IPC_FAMILY,
+    ENV_PARENT_SENTINEL_FD,
     LAUNCH_GO_TOKEN,
 )
 
@@ -223,12 +224,27 @@ class ProcessTreeAdapter(ABC):
     def popen_kwargs(self) -> dict[str, Any]:
         """返回传给 ``subprocess.Popen`` 的平台隔离参数。"""
 
+    def prepare_launch_context(
+        self,
+        env: dict[str, str],
+    ) -> tuple[dict[str, Any], Any]:
+        """为单次子进程启动准备平台隔离参数及可选的启动上下文（如 POSIX Sentinel Pipe）。"""
+        return self.popen_kwargs(), None
+
+    def on_popen_returned(self, launch_context: Any) -> Any:
+        """在 ``Popen`` 返回后（无论成功或异常）立即回收父侧无需保留的启动句柄。"""
+        return launch_context
+
+    def discard_launch_context(self, launch_context: Any) -> None:
+        """在尚未完成 ``attach_and_wrap`` 前失败或取消时，释放剩余启动上下文资源。"""
+
     @abstractmethod
     def attach_and_wrap(
         self,
         proc: subprocess.Popen[Any],
         *,
         worker_pid: int | None = None,
+        launch_context: Any = None,
     ) -> ManagedWorkerHandle:
         """将已启动但尚未执行用户代码的子进程纳入进程树管理并返回句柄。"""
 
@@ -676,6 +692,7 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
         proc: subprocess.Popen[Any],
         *,
         worker_pid: int | None = None,
+        launch_context: Any = None,
     ) -> ManagedWorkerHandle:
         """绑定进程树：在 venvlauncher 跳板场景下同时以嵌套 Job 绑定真实 worker 进程。
 
@@ -782,6 +799,14 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
 # ── POSIX 进程树适配（独立会话 + 先 killpg 后 wait）──────────────────────────
 
 
+@dataclass
+class _PosixSentinelContext:
+    """单次 POSIX Worker 启动的独立 Sentinel Pipe 文件描述符上下文。"""
+
+    read_fd: int | None
+    write_fd: int | None
+
+
 class PosixManagedWorkerHandle(_BasePopenWorkerHandle):
     """POSIX 独立会话进程组句柄。
 
@@ -790,13 +815,21 @@ class PosixManagedWorkerHandle(_BasePopenWorkerHandle):
       与 ``close`` 均统一经 ``_reap_and_sweep_locked`` 对独立进程组执行 ``SIGKILL``
       清扫，避免组长先退出后遗留存活孙进程；
     - 只要进程组内仍有存活孙进程，POSIX 内核绝不复用该 ``pgid``；``ESRCH`` 视作
-      进程组已清空，``EPERM`` 记录告警并回退单进程终止。
+      进程组已清空，``EPERM`` 记录告警并回退单进程终止；
+    - 独立 Sentinel Pipe 写端在句柄存活及 ``lingering`` 期间持续保活，仅在 ``close()``
+      完成进程组清扫后释放关闭，与 Windows 保活 ``hJob`` 语义对称。
     """
 
-    def __init__(self, proc: subprocess.Popen[Any]) -> None:
+    def __init__(
+        self,
+        proc: subprocess.Popen[Any],
+        *,
+        sentinel_write_fd: int | None = None,
+    ) -> None:
         super().__init__(proc)
         self._pgid = proc.pid
         self._swept = False
+        self._sentinel_write_fd: int | None = sentinel_write_fd
 
     def _sweep_process_group(self, pgid: int) -> None:
         """向独立进程组发送 SIGKILL 清扫可能存活的同组孙进程。"""
@@ -832,9 +865,18 @@ class PosixManagedWorkerHandle(_BasePopenWorkerHandle):
     def _on_exited_locked(self) -> None:
         self._reap_and_sweep_locked()
 
-    def _take_close_resources_locked(self) -> Any:
+    def _take_close_resources_locked(self) -> int | None:
         self._reap_and_sweep_locked()
-        return None
+        w_fd = self._sentinel_write_fd
+        self._sentinel_write_fd = None
+        return w_fd
+
+    def _release_close_resources(self, resources: Any) -> None:
+        if isinstance(resources, int):
+            try:
+                os.close(resources)
+            except OSError:
+                pass
 
     def kill_tree(self) -> None:
         """先对进程组发送 SIGKILL（不提前 wait 组长），再由 join() 回收。"""
@@ -844,9 +886,15 @@ class PosixManagedWorkerHandle(_BasePopenWorkerHandle):
                 return
             self._reap_and_sweep_locked()
 
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
 
 class PosixProcessTreeAdapter(ProcessTreeAdapter):
-    """POSIX 进程树隔离适配器：start_new_session 建新进程组。"""
+    """POSIX 进程树隔离适配器：start_new_session 建新进程组 + 每 Worker 独立 Sentinel Pipe。"""
 
     def popen_kwargs(self) -> dict[str, Any]:
         return {
@@ -854,13 +902,79 @@ class PosixProcessTreeAdapter(ProcessTreeAdapter):
             "stdin": subprocess.DEVNULL,
         }
 
+    def prepare_launch_context(
+        self,
+        env: dict[str, str],
+    ) -> tuple[dict[str, Any], Any]:
+        """为新 POSIX Worker 创建独立 Sentinel Pipe，写端保活于父进程、读端仅传给本子进程。"""
+        kwargs = self.popen_kwargs()
+        if os.name != "posix":
+            return kwargs, None
+
+        r_fd, w_fd = os.pipe()
+        try:
+            # Python 3.4+ os.pipe() 默认为 O_CLOEXEC，显式确保写端绝不继承给任何子进程
+            os.set_inheritable(w_fd, False)
+            existing_pass_fds = tuple(kwargs.get("pass_fds", ()))
+            kwargs["pass_fds"] = (*existing_pass_fds, r_fd)
+            env[ENV_PARENT_SENTINEL_FD] = str(r_fd)
+        except BaseException:
+            for fd in (r_fd, w_fd):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            raise
+        return kwargs, _PosixSentinelContext(read_fd=r_fd, write_fd=w_fd)
+
+    def on_popen_returned(self, launch_context: Any) -> Any:
+        """Popen 返回后立即关闭父侧读端 r_fd，确保仅子进程持有读端。"""
+        if isinstance(launch_context, _PosixSentinelContext) and launch_context.read_fd is not None:
+            r_fd = launch_context.read_fd
+            launch_context.read_fd = None
+            try:
+                os.close(r_fd)
+            except OSError:
+                pass
+        return launch_context
+
+    def discard_launch_context(self, launch_context: Any) -> None:
+        """启动在 attach_and_wrap 前失败或取消时，立即关闭尚未移交的管道端点。"""
+        if isinstance(launch_context, _PosixSentinelContext):
+            if launch_context.read_fd is not None:
+                r_fd = launch_context.read_fd
+                launch_context.read_fd = None
+                try:
+                    os.close(r_fd)
+                except OSError:
+                    pass
+            if launch_context.write_fd is not None:
+                w_fd = launch_context.write_fd
+                launch_context.write_fd = None
+                try:
+                    os.close(w_fd)
+                except OSError:
+                    pass
+
     def attach_and_wrap(
         self,
         proc: subprocess.Popen[Any],
         *,
         worker_pid: int | None = None,
+        launch_context: Any = None,
     ) -> ManagedWorkerHandle:
-        return PosixManagedWorkerHandle(proc)
+        sentinel_write_fd: int | None = None
+        if isinstance(launch_context, _PosixSentinelContext):
+            if launch_context.read_fd is not None:
+                r_fd = launch_context.read_fd
+                launch_context.read_fd = None
+                try:
+                    os.close(r_fd)
+                except OSError:
+                    pass
+            sentinel_write_fd = launch_context.write_fd
+            launch_context.write_fd = None
+        return PosixManagedWorkerHandle(proc, sentinel_write_fd=sentinel_write_fd)
 
     def kill_unattached(self, proc: subprocess.Popen[Any]) -> None:
         already_reaped = proc.returncode is not None
@@ -1193,6 +1307,7 @@ class SubprocessWorkerLauncher(WorkerLauncher):
         listener: Listener | None = None
         acceptor: _HandshakeAcceptor | None = None
         proc: subprocess.Popen[Any] | None = None
+        launch_context: Any = None
         managed_handle: ManagedWorkerHandle | None = None
         uplink: Any = None
         downlink: Any = None
@@ -1216,12 +1331,15 @@ class SubprocessWorkerLauncher(WorkerLauncher):
 
             env = _build_bootstrap_env(str(listener.address), family, authkey)
             worker_exe = _resolve_worker_executable(env)
-            popen_kwargs = self._tree_adapter.popen_kwargs()
-            proc = subprocess.Popen(
-                [worker_exe, "-m", "tasklite.engine._worker_bootstrap"],
-                env=env,
-                **popen_kwargs,
-            )
+            popen_kwargs, launch_context = self._tree_adapter.prepare_launch_context(env)
+            try:
+                proc = subprocess.Popen(
+                    [worker_exe, "-m", "tasklite.engine._worker_bootstrap"],
+                    env=env,
+                    **popen_kwargs,
+                )
+            finally:
+                launch_context = self._tree_adapter.on_popen_returned(launch_context)
 
             deadline = time.monotonic() + self._handshake_timeout
             while not acceptor.wait_done(_HANDSHAKE_POLL_SLICE):
@@ -1260,7 +1378,9 @@ class SubprocessWorkerLauncher(WorkerLauncher):
             managed_handle = self._tree_adapter.attach_and_wrap(
                 proc,
                 worker_pid=acceptor.worker_pid,
+                launch_context=launch_context,
             )
+            launch_context = None  # 所有权已转移给 managed_handle
 
             if cancel_event.is_set():
                 raise _WorkerLaunchCancelled(
@@ -1379,6 +1499,13 @@ class SubprocessWorkerLauncher(WorkerLauncher):
                     managed_handle.close()
                 except Exception:
                     pass
+
+            if launch_context is not None:
+                try:
+                    self._tree_adapter.discard_launch_context(launch_context)
+                except Exception:
+                    pass
+                launch_context = None
 
             self._cleanup_socket_file(address, family)
             raise

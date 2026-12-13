@@ -16,7 +16,9 @@ from __future__ import annotations
 import os
 import pickle
 import runpy
+import signal
 import sys
+import threading
 import types
 from multiprocessing.connection import Client
 from typing import Any
@@ -40,6 +42,7 @@ from .types import (
     ENV_IPC_ADDR,
     ENV_IPC_AUTHKEY,
     ENV_IPC_FAMILY,
+    ENV_PARENT_SENTINEL_FD,
     LAUNCH_GO_TOKEN,
     _set_importing_mp_main,
 )
@@ -111,10 +114,79 @@ def _write_stderr(message: str) -> None:
         sys.stderr.write(message)
 
 
+def _ignore_sigpipe_if_available() -> None:
+    """POSIX 侧显式忽略 SIGPIPE，防止外部环境恢复默认终止行为。"""
+    sigpipe = getattr(signal, "SIGPIPE", None)
+    if sigpipe is not None:
+        try:
+            signal.signal(sigpipe, signal.SIG_IGN)
+        except (OSError, ValueError):
+            pass
+
+
+def _terminate_on_parent_death() -> None:
+    """父进程写端关闭（父死或句柄释放）后执行进程组自清。
+
+    严格自检：仅当当前进程确认处于独立进程组组长位置（os.getpgrp() == os.getpid()）
+    时才调用 os.killpg 清扫整棵进程树；否则仅 os._exit(1)，严防误杀主进程组。
+    """
+    getpgrp = getattr(os, "getpgrp", None)
+    killpg = getattr(os, "killpg", None)
+    sigkill = getattr(signal, "SIGKILL", None)
+    if getpgrp is not None and killpg is not None and sigkill is not None:
+        try:
+            pgrp = getpgrp()
+            if pgrp == os.getpid():
+                killpg(pgrp, sigkill)
+        except OSError:
+            pass
+    os._exit(1)
+
+
+def _start_parent_sentinel_watcher(sentinel_fd: int) -> None:
+    """启动轻量守护线程监听父进程 Sentinel Pipe 读端 EOF，实现父死联动回收。"""
+    try:
+        os.set_inheritable(sentinel_fd, False)
+    except OSError:
+        pass
+
+    def _watch() -> None:
+        try:
+            while True:
+                data = os.read(sentinel_fd, 1)
+                if not data:
+                    break
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(sentinel_fd)
+            except OSError:
+                pass
+        _terminate_on_parent_death()
+
+    watcher = threading.Thread(
+        target=_watch,
+        name="tasklite-parent-sentinel",
+        daemon=True,
+    )
+    watcher.start()
+
+
 def _bootstrap_main() -> None:
     """子进程引导主流程。"""
+    _ignore_sigpipe_if_available()
     # 清理 Windows 绕过 venv 跳板注入的环境变量，防止泄漏给用户派生的孙进程
     os.environ.pop("__PYVENV_LAUNCHER__", None)
+    sentinel_fd_raw = os.environ.pop(ENV_PARENT_SENTINEL_FD, None)
+    if os.name == "posix" and sentinel_fd_raw is not None:
+        try:
+            sentinel_fd = int(sentinel_fd_raw)
+        except ValueError:
+            _write_stderr("tasklite worker bootstrap received invalid parent sentinel fd\n")
+            sys.exit(2)
+        _start_parent_sentinel_watcher(sentinel_fd)
+
     addr = os.environ.pop(ENV_IPC_ADDR, None)
     family = os.environ.pop(ENV_IPC_FAMILY, None)
     authkey_hex = os.environ.pop(ENV_IPC_AUTHKEY, None)

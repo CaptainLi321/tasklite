@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -12,11 +14,13 @@ from typing import Any
 
 import pytest
 
+from tasklite.engine import _worker_bootstrap as bootstrap_mod
 from tasklite.engine import launcher as launcher_mod
 from tasklite.engine.launcher import (
     PosixManagedWorkerHandle,
     PosixProcessTreeAdapter,
 )
+from tasklite.engine.types import ENV_PARENT_SENTINEL_FD
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -219,3 +223,216 @@ def test_posix_adapter_kill_unattached_handles_running_reaped_eperm_and_timeout(
     messages = [rec.message for rec in caplog.records]
     assert any("PermissionError" in m for m in messages)
     assert any("timed out" in m for m in messages)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX Sentinel Pipe 仅适用于 POSIX 平台")
+def test_posix_adapter_sentinel_pipe_cloexec_and_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sentinel Pipe 写端必须不可继承且在 lingering 期间保活，读端在 Popen 返回后立即关闭。"""
+    monkeypatch.setattr(launcher_mod.os, "killpg", lambda pgid, sig: None, raising=False)
+    adapter = PosixProcessTreeAdapter()
+
+    # 1. 正常移交路径：prepare -> on_popen_returned -> attach_and_wrap -> kill_tree -> close
+    env: dict[str, str] = {}
+    popen_kwargs, ctx = adapter.prepare_launch_context(env)
+    assert ctx is not None
+    r_fd = ctx.read_fd
+    w_fd = ctx.write_fd
+    assert isinstance(r_fd, int) and isinstance(w_fd, int)
+    assert env[ENV_PARENT_SENTINEL_FD] == str(r_fd)
+    assert r_fd in popen_kwargs["pass_fds"]
+    assert os.get_inheritable(w_fd) is False
+
+    # 模拟 Popen 返回，父侧读端必须立刻关闭，写端保持打开
+    ctx = adapter.on_popen_returned(ctx)
+    with pytest.raises(OSError):
+        os.fstat(r_fd)
+    os.fstat(w_fd)
+
+    proc = _FakePosixPopen(pid=60001, returncode=None)
+    handle = adapter.attach_and_wrap(proc, launch_context=ctx)  # type: ignore[arg-type]
+    # kill_tree 不提前关闭写端（lingering 期间保活）
+    handle.kill_tree()
+    os.fstat(w_fd)
+
+    # close() 完成清扫后才关闭写端（且幂等）
+    handle.close()
+    handle.close()
+    with pytest.raises(OSError):
+        os.fstat(w_fd)
+
+    # 2. 失败取消路径：未走到 attach_and_wrap 时 discard_launch_context 立即关闭写端
+    env2: dict[str, str] = {}
+    _, ctx2 = adapter.prepare_launch_context(env2)
+    assert ctx2 is not None
+    w_fd2 = ctx2.write_fd
+    assert isinstance(w_fd2, int)
+    ctx2 = adapter.on_popen_returned(ctx2)
+    adapter.discard_launch_context(ctx2)
+    with pytest.raises(OSError):
+        os.fstat(w_fd2)
+
+
+def test_worker_bootstrap_parent_death_self_check_guards_killpg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """父死自清仅在 os.getpgrp() == os.getpid() 时 killpg，否则仅 os._exit(1)。"""
+
+    class _StopExit(BaseException):
+        def __init__(self, code: int) -> None:
+            self.code = code
+
+    killpg_calls: list[tuple[int, int]] = []
+    exit_codes: list[int] = []
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+
+    def fake_exit(code: int) -> None:
+        exit_codes.append(code)
+        raise _StopExit(code)
+
+    monkeypatch.setattr(bootstrap_mod.os, "killpg", fake_killpg, raising=False)
+    monkeypatch.setattr(bootstrap_mod.os, "_exit", fake_exit)
+    monkeypatch.setattr(bootstrap_mod.signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(bootstrap_mod.os, "getpid", lambda: 7777)
+
+    # 情形 1：已是独立进程组组长 -> 调用 killpg(7777, SIGKILL)
+    monkeypatch.setattr(bootstrap_mod.os, "getpgrp", lambda: 7777, raising=False)
+    with pytest.raises(_StopExit):
+        bootstrap_mod._terminate_on_parent_death()
+    assert killpg_calls == [(7777, 9)]
+    assert exit_codes == [1]
+
+    # 情形 2：非进程组组长（降级路径）-> 严禁调用 killpg，仅 os._exit(1)
+    killpg_calls.clear()
+    exit_codes.clear()
+    monkeypatch.setattr(bootstrap_mod.os, "getpgrp", lambda: 1234, raising=False)
+    with pytest.raises(_StopExit):
+        bootstrap_mod._terminate_on_parent_death()
+    assert killpg_calls == []
+    assert exit_codes == [1]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX Sentinel Pipe 父死联动仅适用于 POSIX 平台")
+def test_posix_sentinel_pipe_cleans_worker_and_grandchild_on_parent_sigkill(
+    tmp_path: Path,
+) -> None:
+    """中间父进程被 SIGKILL 后，Sentinel Pipe 必须自动清扫真实 Worker 及其存活孙进程。"""
+    ready_file = tmp_path / "worker_ready.json"
+    worker_mod = tmp_path / "sentinel_worker_mod.py"
+    worker_mod.write_text(
+        "import json, os, pathlib, subprocess, sys, time\n"
+        "from tasklite.models.result import TaskResult\n"
+        "from tasklite.engine.types import ENV_PARENT_SENTINEL_FD\n"
+        "\n"
+        "def spawn_grandchild_and_sleep(job, ctx):\n"
+        "    gc = subprocess.Popen(\n"
+        "        [sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+        "        stdin=subprocess.DEVNULL,\n"
+        "    )\n"
+        f"    target = pathlib.Path({str(ready_file)!r})\n"
+        "    tmp = target.with_suffix('.tmp')\n"
+        "    tmp.write_text(\n"
+        "        json.dumps({\n"
+        "            'worker_pid': os.getpid(),\n"
+        "            'grandchild_pid': gc.pid,\n"
+        "            'env_leaked': ENV_PARENT_SENTINEL_FD in os.environ,\n"
+        "        }),\n"
+        "        encoding='utf-8',\n"
+        "    )\n"
+        "    tmp.replace(target)\n"
+        "    time.sleep(60)\n"
+        "    return TaskResult.success()\n",
+        encoding="utf-8",
+    )
+
+    repo_root = str(Path(__file__).resolve().parents[2])
+    parent_script = tmp_path / "mid_parent.py"
+    parent_script.write_text(
+        "import sys, threading, time\n"
+        f"sys.path.insert(0, {repo_root!r})\n"
+        f"sys.path.insert(0, {str(tmp_path)!r})\n"
+        "from sentinel_worker_mod import spawn_grandchild_and_sleep\n"
+        "from tasklite.engine._worker_runtime import WorkerLaunchSpec\n"
+        "from tasklite.engine.launcher import SubprocessWorkerLauncher\n"
+        "from tasklite.models.job import Job\n"
+        "from tasklite.testing import fake_ctx\n"
+        "\n"
+        "launcher = SubprocessWorkerLauncher()\n"
+        "job = Job('sentinel_test', 'running')\n"
+        "ctx = fake_ctx(job=job)\n"
+        "spec = WorkerLaunchSpec(\n"
+        "    handler=spawn_grandchild_and_sleep,\n"
+        "    job=job,\n"
+        "    job_context=ctx,\n"
+        "    execution_id='run-sentinel.1',\n"
+        "    timeout_seconds=60.0,\n"
+        "    run_id='run-sentinel',\n"
+        "    attempt_no=1,\n"
+        ")\n"
+        "prepared = launcher.prepare(spec, on_message=None, cancel_event=threading.Event())\n"
+        "launched = prepared.release()\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+
+    parent_env = os.environ.copy()
+    existing_pp = parent_env.get("PYTHONPATH", "")
+    parent_env["PYTHONPATH"] = (
+        f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
+    )
+    mid_proc = subprocess.Popen(
+        [sys.executable, str(parent_script)],
+        env=parent_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    worker_pid: int | None = None
+    grandchild_pid: int | None = None
+    try:
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            if ready_file.exists():
+                info = json.loads(ready_file.read_text(encoding="utf-8"))
+                worker_pid = int(info["worker_pid"])
+                grandchild_pid = int(info["grandchild_pid"])
+                assert info["env_leaked"] is False
+                break
+            if mid_proc.poll() is not None:
+                out, err = mid_proc.communicate(timeout=2.0)
+                pytest.fail(
+                    f"中间父进程提前退出 code={mid_proc.returncode}, "
+                    f"stdout={out.decode(errors='replace')!r}, "
+                    f"stderr={err.decode(errors='replace')!r}"
+                )
+            time.sleep(0.05)
+
+        assert worker_pid is not None and grandchild_pid is not None, "未能等到 Worker 与孙进程就绪"
+        assert _pid_is_alive(worker_pid)
+        assert _pid_is_alive(grandchild_pid)
+
+        # 对中间父进程发送 SIGKILL，模拟主进程暴毙/OOM
+        os.kill(mid_proc.pid, signal.SIGKILL)
+        mid_proc.wait(timeout=5.0)
+
+        # Worker 及其孙进程均应在短时间内经 Sentinel Pipe 自动清扫退出
+        assert _wait_pid_gone(worker_pid, timeout=5.0), (
+            f"Worker pid={worker_pid} 未在父进程 SIGKILL 后自动退出"
+        )
+        assert _wait_pid_gone(grandchild_pid, timeout=5.0), (
+            f"孙进程 pid={grandchild_pid} 未在父进程 SIGKILL 后随进程组清扫退出"
+        )
+    finally:
+        if mid_proc.poll() is None:
+            mid_proc.kill()
+            mid_proc.wait(timeout=5.0)
+        for pid in (worker_pid, grandchild_pid):
+            if pid is not None and _pid_is_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
