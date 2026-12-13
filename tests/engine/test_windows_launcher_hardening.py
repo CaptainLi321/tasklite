@@ -5,9 +5,11 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -485,3 +487,94 @@ def test_windows_handle_join_warns_and_returns_on_active_processes_timeout(
         assert any("still has 2 active process" in msg and "pid=6666" in msg for msg in warnings)
     finally:
         handle.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 真机 Job Object 集成测试")
+def test_windows_real_job_kills_grandchild_and_drains_active_processes(
+    tmp_path: Path,
+) -> None:
+    """Windows 真机：组长派生持锁孙进程后终止 Job，ActiveProcesses 归零且文件句柄立即释放。"""
+    go_file = tmp_path / "go.flag"
+    pid_file = tmp_path / "grandchild.pid"
+    held_file = tmp_path / "held.lock"
+
+    grandchild_code = (
+        "import pathlib, sys, time; "
+        "p = pathlib.Path(sys.argv[1]); "
+        "f = p.open('wb'); "
+        "f.write(b'held'); f.flush(); "
+        "time.sleep(60)"
+    )
+    child_code = (
+        "import pathlib, subprocess, sys, time; "
+        "go, pid_f, held = map(pathlib.Path, sys.argv[1:4]); "
+        "deadline = time.monotonic() + 10.0; "
+        "exec('while not go.exists() and time.monotonic() < deadline: time.sleep(0.02)'); "
+        f"gc = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}, str(held)]); "
+        "pid_f.write_text(str(gc.pid), encoding='utf-8'); "
+        "time.sleep(0.05)"
+    )
+
+    adapter = WindowsProcessTreeAdapter()
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child_code, str(go_file), str(pid_file), str(held_file)],
+        **adapter.popen_kwargs(),
+    )
+    handle = adapter.attach_and_wrap(proc)
+    assert isinstance(handle, WindowsManagedWorkerHandle)
+    try:
+        go_file.write_text("go", encoding="utf-8")
+        deadline = time.monotonic() + 10.0
+        while (not pid_file.exists() or not held_file.exists()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert pid_file.exists() and held_file.exists()
+
+        handle.kill_tree()
+        handle.join(timeout=5.0)
+
+        with handle._lock:
+            assert handle._query_active_processes_locked() == 0
+        # 孙进程退出并释放文件句柄后，Windows 上应可立即删除无 WinError 32
+        held_file.unlink()
+        assert not held_file.exists()
+    finally:
+        handle.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 真机 venv 跳板绕过集成测试")
+def test_windows_real_venv_bypasses_launcher_trampoline(tmp_path: Path) -> None:
+    """Windows 真机：真实 venv 下 _resolve_worker_executable 绕过跳板直启并保留虚拟环境前缀。"""
+    venv_dir = tmp_path / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv_dir)],
+        check=True,
+        timeout=30,
+    )
+    venv_python = venv_dir / "Scripts" / "python.exe"
+    assert venv_python.exists()
+
+    repo_root = str(Path(__file__).resolve().parents[2])
+    probe_code = (
+        "import json, os, subprocess, sys; "
+        f"sys.path.insert(0, {repo_root!r}); "
+        "from tasklite.engine.launcher import _resolve_worker_executable; "
+        "env = os.environ.copy(); "
+        "resolved = _resolve_worker_executable(env); "
+        "child_code = 'import json, os, sys; print(json.dumps({\"pid\": os.getpid(), \"prefix\": sys.prefix}))'; "
+        "p = subprocess.Popen([resolved, '-c', child_code], env=env, stdout=subprocess.PIPE, text=True); "
+        "out, _ = p.communicate(timeout=15); "
+        "data = json.loads(out.strip()); "
+        "print(json.dumps({'popen_pid': p.pid, 'child_pid': data['pid'], 'prefix': data['prefix'], 'resolved': resolved}))"
+    )
+    res = subprocess.run(
+        [str(venv_python), "-c", probe_code],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    import json
+
+    payload = json.loads(res.stdout.strip().splitlines()[-1])
+    assert payload["popen_pid"] == payload["child_pid"]
+    assert Path(payload["prefix"]).resolve() == venv_dir.resolve()
