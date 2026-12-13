@@ -6,6 +6,28 @@
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-14
+
+跨平台进程生命周期加固与对等性修订（[ADR-0015](docs/adr/0015-process-lifecycle-hardening-and-parity.md)），零公开 API 变更、零数据库 Schema 变更（保持 SQLite Schema 6）。
+
+### 修复
+
+- **信号处理器无锁重入安全**：`EngineRuntime._handle_signal` 改为仅写入无锁标志，由主循环每拍安全点统一消费并调用 `request_stop()`；`RunNotifier.wait()` 在 POSIX 与 Windows 上统一为 `<= 0.1s` 有界切片等待，彻底消除高日志频度或繁忙调度下 `SIGINT` / `SIGTERM` 重入自死锁风险。
+- **POSIX 组长先死清扫存活孙进程**：统一收口 `PosixManagedWorkerHandle` 退出探测与进程组 `SIGKILL` 清扫路径，解决组长先于孙进程退出时被提前回收导致存活孙进程脱管的问题，并加固 `kill_unattached`。
+- **Windows Job Object 句柄锁竞态与错误语义**：将 `WindowsManagedWorkerHandle.kill_tree()` 中的 `TerminateJobObject` 移入句柄锁保护，消除与并发 `close()` 的句柄复用误杀风险；`_win_os_error` 改用 `ctypes.WinError` 保留真实 `winerror`、检查 `TerminateJobObject`/`CloseHandle` 返回值、补齐 Windows 管道 EOF 错误码（`109/232/233`），并增补 `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` 防止原生崩溃触发 WER 挂死。
+- **POSIX 强杀注解与文件锁防护**：对齐 POSIX 框架强杀结果的 `annotations["terminated"] = True`；`lockfile.py` POSIX 侧显式附加 `O_CLOEXEC | O_NOFOLLOW` 并复核 `(st_dev, st_ino)` 一致性、双平台等待按剩余超时截断；`_worker_bootstrap.py` 写 `sys.stderr` 前判空兼容 Windows `pythonw.exe`。
+
+### 增强与优化
+
+- **POSIX 每 Worker 独立 Sentinel Pipe 父死联动回收**：主进程被 `SIGKILL`/OOM 异常终止时，Worker 侧轻量 daemon 线程收到管道 EOF 后自检独立进程组并清扫整棵进程树，将 POSIX 防孤儿能力拉齐至 Windows `KILL_ON_JOB_CLOSE`。
+- **Windows 绕过 venv 跳板直启与 `ActiveProcesses == 0` 归零等待**：参考 CPython `popen_spawn_win32` 通过 `sys._base_executable` + `__PYVENV_LAUNCHER__` 绕过 venv 跳板（保留嵌套 Job 补绑作兜底），并在 `join()` 中通过 `QueryInformationJobObject` 等待活跃进程归零，缓解强杀后产物清理 `WinError 32`。
+- **执行通道吞吐与资源收敛**：消除超时收割前置 `0.5s` 盲等与重复强杀；合并单会话与批量两阶段并行回收路径、增设 `lingering` 软上限背压；将每 Worker 健康探测线程合并为单条通道级共享健康线程；POSIX `AF_UNIX` 临时 socket 迁入 `0o700` 私有目录并在 `ExecutionChannel.close()` 时立即清理；`utils/artifact.py` 改为按需懒加载 `lockfile` 与 `ctypes`。
+
+### 文档与 CI
+
+- 重构 `README.md`，新增选型对比表、可运行 SQLite 快速上手示例与重绘后的清晰 Mermaid 架构主图；在 `docs/GUIDE.md` 与 `docs/API.md` 补充 `Ctrl+Z`/`SIGTSTP` 挂起边界与 POSIX 父死联动边界说明。
+- GitHub Actions CI 将 `macos-latest`（Python 3.13）纳入统一全量快速测试矩阵，补充 `mypy --platform win32` 静态检查与 Windows 真机 Job Object / venv 跳板集成测试。
+
 ## [3.0.1] - 2026-12-04
 
 ### 文档

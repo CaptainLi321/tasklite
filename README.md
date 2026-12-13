@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/CaptainLi321/tasklite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CaptainLi321/tasklite/actions/workflows/ci.yml)
 
-当前版本：**3.0.1**（[更新日志](CHANGELOG.md) · [公开 API 手册](docs/API.md)）。
+当前版本：**3.0.2**（[更新日志](CHANGELOG.md) · [公开 API 手册](docs/API.md)）。
 
 ---
 
