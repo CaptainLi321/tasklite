@@ -18,6 +18,7 @@ import logging
 import os
 import pickle
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -27,6 +28,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from typing import Any, Protocol
@@ -78,6 +80,8 @@ _WIN_PROCESS_JOB_ASSIGN_ACCESS: int = 0x0100 | 0x0001
 
 _DEFAULT_HANDSHAKE_TIMEOUT: float = 15.0
 _HANDSHAKE_POLL_SLICE: float = 0.05
+# 握手阶段容忍非法认证探测连接的最大次数，防单次探测打断握手亦防死循环
+_MAX_HANDSHAKE_AUTH_RETRIES: int = 8
 
 
 class _WorkerLaunchCancelled(Exception):
@@ -215,6 +219,9 @@ class WorkerLauncher(ABC):
 
         准备阶段任何失败或取消必须零泄漏清理后再抛出异常。
         """
+
+    def close(self) -> None:
+        """释放启动器持有的持久资源（如 POSIX 私有 socket 临时目录）；默认无操作。"""
 
 
 class ProcessTreeAdapter(ABC):
@@ -1022,12 +1029,16 @@ def default_process_tree_adapter() -> ProcessTreeAdapter:
 # ── 单 Listener 双物理连接握手接收器 ──────────────────────────────────────────
 
 
-def _make_ipc_address() -> tuple[str, str]:
+def _make_ipc_address(socket_dir: str | None = None) -> tuple[str, str]:
     """按平台生成单次握手监听地址与 family。"""
     token = secrets.token_hex(12)
     if os.name == "nt":
         return rf"\\.\pipe\tasklite-{os.getpid()}-{token}", "AF_PIPE"
     sock_name = f"tl-{os.getpid()}-{token[:16]}.sock"
+    if socket_dir:
+        candidate = os.path.join(socket_dir, sock_name)
+        if len(candidate.encode("utf-8")) <= _POSIX_SOCKET_PATH_LIMIT:
+            return candidate, "AF_UNIX"
     candidate = os.path.join(tempfile.gettempdir(), sock_name)
     if len(candidate.encode("utf-8")) > _POSIX_SOCKET_PATH_LIMIT:
         candidate = os.path.join("/tmp", sock_name)
@@ -1069,10 +1080,23 @@ class _HandshakeAcceptor:
         return self._done.wait(timeout=timeout)
 
     def _accept_loop(self) -> None:
+        auth_failures = 0
         try:
             while not self._cancelled.is_set():
                 try:
                     conn = self._listener.accept()
+                except AuthenticationError as exc:
+                    if self._cancelled.is_set():
+                        return
+                    auth_failures += 1
+                    logger.warning(
+                        f"Rejected unauthorized handshake connection on {self._address} "
+                        f"({auth_failures}/{_MAX_HANDSHAKE_AUTH_RETRIES}): {exc}"
+                    )
+                    if auth_failures >= _MAX_HANDSHAKE_AUTH_RETRIES:
+                        self.error = exc
+                        return
+                    continue
                 except BaseException as exc:
                     if not self._cancelled.is_set():
                         self.error = exc
@@ -1268,6 +1292,49 @@ class SubprocessWorkerLauncher(WorkerLauncher):
     ) -> None:
         self._tree_adapter = tree_adapter or default_process_tree_adapter()
         self._handshake_timeout = handshake_timeout
+        self._socket_dir_lock = threading.Lock()
+        self._socket_dir: str | None = None
+
+    def _ensure_posix_socket_dir(self) -> str | None:
+        """在 POSIX 下懒创建 0o700 私有临时目录存放 AF_UNIX socket，超长时回退 /tmp。"""
+        if os.name == "nt":
+            return None
+        with self._socket_dir_lock:
+            if self._socket_dir is not None and os.path.isdir(self._socket_dir):
+                return self._socket_dir
+
+            sample_sock = f"tl-{os.getpid()}-{'0' * 16}.sock"
+            base_dir = tempfile.gettempdir()
+            # mkdtemp(prefix="tl-") 典型子目录名长 11 字节（"tl-" + 8 位随机字符）
+            estimated = os.path.join(base_dir, "tl-00000000", sample_sock)
+            if len(estimated.encode("utf-8")) > _POSIX_SOCKET_PATH_LIMIT:
+                created = tempfile.mkdtemp(prefix="tl-", dir="/tmp")
+            else:
+                created = tempfile.mkdtemp(prefix="tl-", dir=base_dir)
+                if len(os.path.join(created, sample_sock).encode("utf-8")) > _POSIX_SOCKET_PATH_LIMIT:
+                    shutil.rmtree(created, ignore_errors=True)
+                    created = tempfile.mkdtemp(prefix="tl-", dir="/tmp")
+
+            try:
+                os.chmod(created, 0o700)
+            except OSError:
+                pass
+            self._socket_dir = created
+            return created
+
+    def close(self) -> None:
+        """幂等清理 POSIX 私有 socket 临时目录。"""
+        with self._socket_dir_lock:
+            sock_dir = self._socket_dir
+            self._socket_dir = None
+        if sock_dir is not None:
+            shutil.rmtree(sock_dir, ignore_errors=True)
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     @staticmethod
     def _cleanup_socket_file(address: str, family: str) -> None:
@@ -1302,7 +1369,8 @@ class SubprocessWorkerLauncher(WorkerLauncher):
             }
         )
 
-        address, family = _make_ipc_address()
+        socket_dir = self._ensure_posix_socket_dir()
+        address, family = _make_ipc_address(socket_dir=socket_dir)
         authkey = os.urandom(32)
         listener: Listener | None = None
         acceptor: _HandshakeAcceptor | None = None

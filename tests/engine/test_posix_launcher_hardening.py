@@ -6,9 +6,12 @@ import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
+from multiprocessing import AuthenticationError
+from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +20,20 @@ import pytest
 from tasklite.engine import _worker_bootstrap as bootstrap_mod
 from tasklite.engine import launcher as launcher_mod
 from tasklite.engine.launcher import (
+    _MAX_HANDSHAKE_AUTH_RETRIES,
+    _POSIX_SOCKET_PATH_LIMIT,
     PosixManagedWorkerHandle,
     PosixProcessTreeAdapter,
+    SubprocessWorkerLauncher,
+    _HandshakeAcceptor,
+    _make_ipc_address,
 )
 from tasklite.engine.types import ENV_PARENT_SENTINEL_FD
+from tasklite.utils.ipc import (
+    HANDSHAKE_ROLE_DOWNLINK,
+    HANDSHAKE_ROLE_UPLINK,
+    encode_handshake_frame,
+)
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -435,4 +448,150 @@ def test_posix_sentinel_pipe_cleans_worker_and_grandchild_on_parent_sigkill(
                     os.kill(pid, signal.SIGKILL)
                 except OSError:
                     pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX AF_UNIX 私有目录权限仅适用于 POSIX 平台")
+def test_posix_launcher_private_socket_dir_mode_and_cleanup() -> None:
+    """SubprocessWorkerLauncher 懒创建 0o700 私有目录存放 socket，并在 close() 时彻底移除。"""
+    launcher = SubprocessWorkerLauncher()
+    assert launcher._socket_dir is None
+
+    sock_dir = launcher._ensure_posix_socket_dir()
+    assert sock_dir is not None
+    assert os.path.isdir(sock_dir)
+    assert stat.S_IMODE(os.stat(sock_dir).st_mode) == 0o700
+    # 复用同一私有目录
+    assert launcher._ensure_posix_socket_dir() == sock_dir
+
+    addr, family = _make_ipc_address(socket_dir=sock_dir)
+    assert family == "AF_UNIX"
+    assert os.path.dirname(addr) == sock_dir
+    assert len(addr.encode("utf-8")) <= _POSIX_SOCKET_PATH_LIMIT
+
+    launcher.close()
+    assert not os.path.exists(sock_dir)
+    # 幂等关闭
+    launcher.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX TMPDIR 超长回退仅适用于 POSIX 平台")
+def test_posix_launcher_long_tmpdir_falls_back_to_tmp_private_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """当 TMPDIR 导致 socket 路径超过 95 字节上限时，回退在 /tmp 下建 0o700 私有目录。"""
+    long_tmpdir = "/tmp/" + ("x" * 75)
+    monkeypatch.setattr(launcher_mod.tempfile, "gettempdir", lambda: long_tmpdir)
+
+    launcher = SubprocessWorkerLauncher()
+    sock_dir: str | None = None
+    try:
+        sock_dir = launcher._ensure_posix_socket_dir()
+        assert sock_dir is not None
+        assert os.path.dirname(sock_dir) == "/tmp"
+        assert stat.S_IMODE(os.stat(sock_dir).st_mode) == 0o700
+
+        addr, family = _make_ipc_address(socket_dir=sock_dir)
+        assert family == "AF_UNIX"
+        assert os.path.dirname(addr) == sock_dir
+        assert len(addr.encode("utf-8")) <= _POSIX_SOCKET_PATH_LIMIT
+    finally:
+        launcher.close()
+        if sock_dir is not None:
+            assert not os.path.exists(sock_dir)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="AF_UNIX 握手测试仅适用于 POSIX 平台")
+def test_handshake_acceptor_tolerates_auth_error_probes_and_completes_handshake(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """非法认证探测连接记录 warning 并重试，不得打断正常 Worker 的 uplink/downlink 握手。"""
+    launcher = SubprocessWorkerLauncher()
+    sock_dir = launcher._ensure_posix_socket_dir()
+    addr, family = _make_ipc_address(socket_dir=sock_dir)
+    real_authkey = os.urandom(32)
+    wrong_authkey = os.urandom(32)
+
+    listener = Listener(address=addr, family=family, authkey=real_authkey)
+    acceptor = _HandshakeAcceptor(
+        listener,
+        address=str(listener.address),
+        family=family,
+        authkey=real_authkey,
+    )
+    client_up = None
+    client_down = None
+    try:
+        with caplog.at_level(logging.WARNING, logger="tasklite"):
+            acceptor.start()
+            # 模拟同机 2 次非法 authkey 探测连接
+            for _ in range(2):
+                with pytest.raises((AuthenticationError, EOFError, OSError)):
+                    Client(address=str(listener.address), family=family, authkey=wrong_authkey)
+
+            # 正常 Worker 使用正确 authkey 完成双连接握手
+            client_up = Client(address=str(listener.address), family=family, authkey=real_authkey)
+            client_up.send_bytes(encode_handshake_frame(HANDSHAKE_ROLE_UPLINK, pid=os.getpid()))
+            client_down = Client(address=str(listener.address), family=family, authkey=real_authkey)
+            client_down.send_bytes(encode_handshake_frame(HANDSHAKE_ROLE_DOWNLINK, pid=os.getpid()))
+
+            assert acceptor.wait_done(timeout=5.0) is True
+            acceptor.join(timeout=2.0)
+
+        assert acceptor.error is None
+        assert acceptor.uplink is not None
+        assert acceptor.downlink is not None
+        assert acceptor.worker_pid == os.getpid()
+        auth_warnings = [
+            rec.message
+            for rec in caplog.records
+            if "Rejected unauthorized handshake connection" in rec.message
+        ]
+        assert len(auth_warnings) >= 2
+    finally:
+        for conn in (client_up, client_down, acceptor.uplink, acceptor.downlink):
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+        acceptor.cancel_and_join(timeout=2.0)
+        listener.close()
+        SubprocessWorkerLauncher._cleanup_socket_file(addr, family)
+        launcher.close()
+
+
+def test_handshake_acceptor_stops_after_max_auth_error_retries(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """连续非法认证失败达到重试上限后立即中止并暴露 AuthenticationError，防死循环。"""
+
+    class _AlwaysRejectListener:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def accept(self) -> Any:
+            self.calls += 1
+            raise AuthenticationError("digest received was wrong")
+
+    fake_listener = _AlwaysRejectListener()
+    acceptor = _HandshakeAcceptor(
+        fake_listener,  # type: ignore[arg-type]
+        address="/tmp/fake.sock",
+        family="AF_UNIX",
+        authkey=b"secret",
+    )
+    with caplog.at_level(logging.WARNING, logger="tasklite"):
+        acceptor.start()
+        assert acceptor.wait_done(timeout=5.0) is True
+        acceptor.join(timeout=2.0)
+
+    assert fake_listener.calls == _MAX_HANDSHAKE_AUTH_RETRIES
+    assert isinstance(acceptor.error, AuthenticationError)
+    warnings = [
+        rec.message
+        for rec in caplog.records
+        if "Rejected unauthorized handshake connection" in rec.message
+    ]
+    assert len(warnings) == _MAX_HANDSHAKE_AUTH_RETRIES
+
 
