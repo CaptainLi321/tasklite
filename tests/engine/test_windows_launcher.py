@@ -532,10 +532,23 @@ def test_windows_real_job_kills_grandchild_and_drains_active_processes(
         handle.kill_tree()
         handle.join(timeout=5.0)
 
+        grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
         with handle._lock:
             assert handle._query_active_processes_locked() == 0
-        # 孙进程退出并释放文件句柄后，Windows 上应可立即删除无 WinError 32
-        held_file.unlink()
+
+        # 确认孙进程已真正退出，且在 Windows 异步关闭内核句柄后文件可删除（存活孙进程会 sleep 60s）
+        from tests.engine.test_subprocess_isolation import _is_pid_alive
+
+        assert not _is_pid_alive(grandchild_pid)
+        unlink_deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                held_file.unlink()
+                break
+            except PermissionError:
+                if time.monotonic() >= unlink_deadline:
+                    raise
+                time.sleep(0.02)
         assert not held_file.exists()
     finally:
         handle.close()
