@@ -15,7 +15,6 @@
 """
 from __future__ import annotations
 
-import ctypes
 import ntpath
 import os
 import posixpath
@@ -27,8 +26,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
-
-from .lockfile import lock_path_for
 
 PathKind = Literal["missing", "file", "directory", "broken_symlink"]
 TargetType = Literal["file", "directory"]
@@ -65,7 +62,6 @@ _FILE_SHARE_WRITE = 0x00000002
 _OPEN_EXISTING = 3
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
-_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 
 @dataclass(frozen=True)
@@ -270,6 +266,8 @@ def derive_protected_paths(
     """由状态库路径单点派生全部 5 项受保护内部路径并合并额外受保护根。"""
     derived: list[Path] = []
     if state_path is not None:
+        from .lockfile import lock_path_for
+
         sp = Path(state_path)
         sp_str = str(sp)
         derived.extend(
@@ -592,7 +590,19 @@ class PosixFilesystemAdapter(FilesystemAdapter):
 # ── Windows 适配器（仅 3 个无特权 kernel32 函数，显式 64 位安全签名）────
 
 
-if sys.platform == "win32":
+_WIN32_API_CACHE: tuple[Any, Any, Any, Any] | None = None
+
+
+def _get_win32_api() -> tuple[Any, Any, Any, Any]:
+    """懒加载 Windows kernel32 句柄绑定，避免模块导入期急切拉入 ctypes。"""
+    global _WIN32_API_CACHE
+    if _WIN32_API_CACHE is not None:
+        return _WIN32_API_CACHE
+
+    if sys.platform != "win32":
+        raise NotImplementedError("WindowsFilesystemAdapter requires Windows")
+
+    import ctypes
     from ctypes import wintypes
 
     class _FILETIME(ctypes.Structure):
@@ -615,8 +625,8 @@ if sys.platform == "win32":
             ("nFileIndexLow", wintypes.DWORD),
         ]
 
-    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _kernel32.CreateFileW.argtypes = [
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
         wintypes.LPCWSTR,
         wintypes.DWORD,
         wintypes.DWORD,
@@ -625,16 +635,20 @@ if sys.platform == "win32":
         wintypes.DWORD,
         wintypes.HANDLE,
     ]
-    _kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.restype = wintypes.HANDLE
 
-    _kernel32.GetFileInformationByHandle.argtypes = [
+    kernel32.GetFileInformationByHandle.argtypes = [
         wintypes.HANDLE,
         ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION),
     ]
-    _kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
 
-    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    _kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    invalid_handle_value = ctypes.c_void_p(-1).value
+    _WIN32_API_CACHE = (ctypes, kernel32, _BY_HANDLE_FILE_INFORMATION, invalid_handle_value)
+    return _WIN32_API_CACHE
 
 
 def _classify_windows_stat(st: os.stat_result, path: str) -> EntryInspection:
@@ -714,7 +728,8 @@ class WindowsFilesystemAdapter(FilesystemAdapter):
     def _open_pinned_directory(path: str) -> int:
         """以省略 FILE_SHARE_DELETE 的句柄钉锁目录，防止清理期间被重命名或移走。"""
         if sys.platform == "win32":
-            handle = _kernel32.CreateFileW(
+            ctypes_mod, kernel32, _info_cls, invalid_handle_value = _get_win32_api()
+            handle = kernel32.CreateFileW(
                 path,
                 _FILE_READ_ATTRIBUTES,
                 _FILE_SHARE_READ | _FILE_SHARE_WRITE,
@@ -723,25 +738,27 @@ class WindowsFilesystemAdapter(FilesystemAdapter):
                 _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
                 None,
             )
-            if handle is None or handle == _INVALID_HANDLE_VALUE:
-                err = ctypes.get_last_error()
-                raise ctypes.WinError(err)
+            if handle is None or handle == invalid_handle_value:
+                err = ctypes_mod.get_last_error()
+                raise ctypes_mod.WinError(err)
             return int(handle)
         raise NotImplementedError("WindowsFilesystemAdapter requires Windows")
 
     @staticmethod
     def _close_handle(handle: int) -> None:
         if sys.platform == "win32":
-            _kernel32.CloseHandle(handle)
+            _ctypes_mod, kernel32, _info_cls, _invalid = _get_win32_api()
+            kernel32.CloseHandle(handle)
 
     @staticmethod
     def _get_handle_info(handle: int) -> tuple[int, int, int]:
         """读取句柄的 (dwFileAttributes, dwVolumeSerialNumber, nFileIndex64)。"""
         if sys.platform == "win32":
-            info = _BY_HANDLE_FILE_INFORMATION()
-            if not _kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
-                err = ctypes.get_last_error()
-                raise ctypes.WinError(err)
+            ctypes_mod, kernel32, info_cls, _invalid = _get_win32_api()
+            info = info_cls()
+            if not kernel32.GetFileInformationByHandle(handle, ctypes_mod.byref(info)):
+                err = ctypes_mod.get_last_error()
+                raise ctypes_mod.WinError(err)
             file_index = (info.nFileIndexHigh << 32) | info.nFileIndexLow
             return (int(info.dwFileAttributes), int(info.dwVolumeSerialNumber), int(file_index))
         raise NotImplementedError("WindowsFilesystemAdapter requires Windows")
