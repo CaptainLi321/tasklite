@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -17,6 +18,7 @@ from tasklite.engine.config import RunConfig
 from tasklite.engine.governor import DeadlockGovernor
 from tasklite.engine.launcher import (
     PreparedWorker,
+    SubprocessWorkerLauncher,
     WorkerLauncher,
     _WorkerLaunchCancelled,
 )
@@ -441,6 +443,31 @@ class TestWaitForLingeringWorkersTimeout:
 class TestLingeringSoftLimitBackpressure:
     """lingering 达到软上限时暂停派发、不误判死锁，并可恢复派发或正常 stop()。"""
 
+    def test_is_lingering_backpressured_is_pure_read_only(self) -> None:
+        launcher = _ControllableLingeringLauncher(linger_uids={"work::j1"})
+        channel = ExecutionChannel(launcher=launcher, lingering_soft_limit=1)
+        try:
+            handle = channel.release_spawn(
+                channel.prepare_spawn(_make_spec(Job("work", "j1"), 1))
+            )
+            session = channel._find_session(handle)
+            assert session is not None
+            channel._transition_to_lingering(session)
+            assert channel.lingering_count == 1
+            assert channel.is_lingering_backpressured is True
+
+            # 进程退出但尚未显式回收时，只读属性不得产生回收副作用
+            launcher.handles_by_uid["work::j1"].mark_exited()
+            assert channel.lingering_count == 1
+            assert channel.is_lingering_backpressured is True
+
+            # 显式调用 reap_lingering_workers() 后完成回收并解除背压
+            channel.reap_lingering_workers()
+            assert channel.lingering_count == 0
+            assert channel.is_lingering_backpressured is False
+        finally:
+            channel.close()
+
     def test_lingering_soft_limit_validation(self) -> None:
         with pytest.raises(TypeError):
             ExecutionChannel(lingering_soft_limit=True)
@@ -672,5 +699,31 @@ class TestSharedChannelHealthThread:
             launcher.handles[1]._alive = False
             assert wakeup_event.wait(timeout=1.0), "lingering worker exit did not trigger wakeup"
             assert wakeup_count > first_count
+        finally:
+            channel.close()
+
+
+class TestChannelCloseReleasesLauncher:
+    """channel.close() 必须显式关闭底层 launcher，立即清理 POSIX 私有 socket 目录。"""
+
+    def test_channel_close_removes_posix_socket_dir_immediately(self) -> None:
+        launcher = SubprocessWorkerLauncher()
+        channel = ExecutionChannel(launcher=launcher)
+        try:
+            sock_dir = launcher._ensure_posix_socket_dir()
+            if os.name != "nt":
+                assert sock_dir is not None
+                assert os.path.isdir(sock_dir)
+            else:
+                assert sock_dir is None
+
+            # 保留 launcher 与 channel 强引用，确认清理来自 channel.close() 而非 __del__
+            channel.close()
+            if sock_dir is not None:
+                assert not os.path.exists(sock_dir)
+            assert launcher._socket_dir is None
+
+            # 幂等重复关闭不抛错
+            channel.close()
         finally:
             channel.close()

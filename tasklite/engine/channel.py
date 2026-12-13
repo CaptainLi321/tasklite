@@ -424,8 +424,7 @@ class ExecutionChannel:
 
     @property
     def is_lingering_backpressured(self) -> bool:
-        """先尝试回收已退出 lingering 会话，再判断是否触发软上限背压。"""
-        self._reap_lingering_workers()
+        """当前 lingering 会话数是否已达到软上限背压阈值（纯只读）。"""
         return self.lingering_count >= self._lingering_soft_limit
 
     @property
@@ -1340,7 +1339,7 @@ class ExecutionChannel:
         )
 
     def close(self) -> None:
-        """关闭通道、停止共享健康线程并两阶段批量回收所有会话的进程和管道资源。"""
+        """关闭通道、停止共享健康线程、回收全部会话资源并关闭启动器。"""
         self._stop_health_thread()
         self.cancel_pending_launches()
         self.cleanup_in_flight(self.active_handles(), receiver_timeout=0.5)
@@ -1354,6 +1353,10 @@ class ExecutionChannel:
                 log_errors=True,
             )
         self._stop_health_thread()
+        try:
+            self._launcher.close()
+        except Exception as exc:
+            logger.debug(f"Launcher close warning: {exc}")
 
 
 __all__ = [
