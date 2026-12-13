@@ -65,6 +65,7 @@ _POSIX_SOCKET_PATH_LIMIT: int = 95
 _WIN_TERMINATE_EXIT_CODE: int = 1
 
 # Windows Job Object 常量：启用 KILL_ON_JOB_CLOSE 与 DIE_ON_UNHANDLED_EXCEPTION，严禁 BREAKAWAY_OK。
+_JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS: int = 1
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: int = 9
 _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: int = 0x0400
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: int = 0x2000
@@ -346,11 +347,23 @@ def _win_get_last_error() -> int:
     return 0
 
 
-def _build_win_job_structures() -> tuple[Any, Any]:
+def _build_win_job_structures() -> tuple[Any, Any, Any]:
     """按 64 位安全对齐构造 Windows Job Object ctypes 结构体并绑定 kernel32。"""
     if sys.platform != "win32":
         raise NotImplementedError("Windows Job Object requires Windows")
     from ctypes import wintypes
+
+    class _BasicAccountingInfo(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_int64),
+            ("TotalKernelTime", ctypes.c_int64),
+            ("ThisPeriodTotalUserTime", ctypes.c_int64),
+            ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
 
     class _BasicLimitInfo(ctypes.Structure):
         _fields_ = [
@@ -398,6 +411,15 @@ def _build_win_job_structures() -> tuple[Any, Any]:
     ]
     kernel.SetInformationJobObject.restype = wintypes.BOOL
 
+    kernel.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel.QueryInformationJobObject.restype = wintypes.BOOL
+
     kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel.AssignProcessToJobObject.restype = wintypes.BOOL
 
@@ -413,15 +435,15 @@ def _build_win_job_structures() -> tuple[Any, Any]:
     kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel.TerminateProcess.restype = wintypes.BOOL
 
-    return kernel, _ExtendedLimitInfo
+    return kernel, _ExtendedLimitInfo, _BasicAccountingInfo
 
 
-_WIN_KERNEL_CACHE: tuple[Any, Any] | None = None
+_WIN_KERNEL_CACHE: tuple[Any, Any, Any] | None = None
 _WIN_KERNEL_LOCK = threading.Lock()
 
 
-def _get_win_kernel() -> tuple[Any, Any]:
-    """惰性初始化并缓存 64 位安全 kernel32 绑定与 Job 结构体。"""
+def _get_win_kernel() -> tuple[Any, Any, Any]:
+    """惰性初始化并缓存 64 位安全 kernel32 绑定与全部 Job 结构体。"""
     global _WIN_KERNEL_CACHE
     if _WIN_KERNEL_CACHE is None:
         with _WIN_KERNEL_LOCK:
@@ -455,6 +477,8 @@ class WindowsManagedWorkerHandle(_BasePopenWorkerHandle):
         proc: subprocess.Popen[Any],
         h_jobs: int | Sequence[int],
         kernel: Any,
+        *,
+        basic_accounting_cls: Any | None = None,
     ) -> None:
         super().__init__(proc)
         self._h_jobs: tuple[int, ...] = (
@@ -463,6 +487,85 @@ class WindowsManagedWorkerHandle(_BasePopenWorkerHandle):
             else tuple(int(h) for h in h_jobs)
         )
         self._kernel = kernel
+        self._basic_accounting_cls = basic_accounting_cls
+
+    def _query_active_processes_locked(self) -> int | None:
+        """在锁内查询全部未关闭 Job 的活跃进程总数；查询不可用或失败时返回 None。"""
+        if self._closed or not self._h_jobs:
+            return 0
+        query_fn = getattr(self._kernel, "QueryInformationJobObject", None)
+        if query_fn is None or self._basic_accounting_cls is None:
+            return None
+        total_active = 0
+        for h_job in self._h_jobs:
+            info = self._basic_accounting_cls()
+            ok = query_fn(
+                h_job,
+                _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+                None,
+            )
+            if not ok:
+                err = _win_get_last_error()
+                logger.warning(
+                    f"QueryInformationJobObject returned 0 for pid={self._proc.pid}, "
+                    f"h_job={h_job}, winerror={err}"
+                )
+                return None
+            total_active += int(info.ActiveProcesses)
+        return total_active
+
+    def _wait_job_processes_drained(self, deadline: float | None) -> None:
+        """在剩余超时预算内短退避轮询 Job Object，直至 ActiveProcesses 归零或超时告警。"""
+        if (
+            self._basic_accounting_cls is None
+            or getattr(self._kernel, "QueryInformationJobObject", None) is None
+        ):
+            return
+        poll_interval = 0.005
+        max_interval = 0.05
+        while True:
+            with self._lock:
+                try:
+                    active = self._query_active_processes_locked()
+                except Exception as exc:
+                    logger.warning(
+                        f"QueryInformationJobObject failed for pid={self._proc.pid}: {exc}"
+                    )
+                    return
+            if active is None or active == 0:
+                return
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning(
+                        f"Windows Job Object still has {active} active process(es) "
+                        f"after join timeout for pid={self._proc.pid}"
+                    )
+                    return
+                sleep_for = min(poll_interval, remaining)
+            else:
+                sleep_for = poll_interval
+            time.sleep(sleep_for)
+            poll_interval = min(poll_interval * 2.0, max_interval)
+
+    def join(self, timeout: float | None = None) -> None:
+        """等待主进程退出后，继续在剩余超时内等待 Job 进程树 ActiveProcesses 归零。"""
+        with self._lock:
+            if self._closed:
+                return
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        try:
+            code = self._proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return
+        except OSError:
+            return
+        with self._lock:
+            self._cached_exitcode = code
+            self._on_exited_locked()
+        self._wait_job_processes_drained(deadline)
 
     def kill_tree(self) -> None:
         """通过 TerminateJobObject 原子终止整棵进程树（不提前关闭 hJob）。"""
@@ -520,13 +623,15 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
         *,
         kernel: Any | None = None,
         extended_limit_cls: Any | None = None,
+        basic_accounting_cls: Any | None = None,
     ) -> None:
         self._kernel = kernel
         self._extended_limit_cls = extended_limit_cls
+        self._basic_accounting_cls = basic_accounting_cls
 
-    def _resolve_kernel(self) -> tuple[Any, Any]:
+    def _resolve_kernel(self) -> tuple[Any, Any, Any]:
         if self._kernel is not None and self._extended_limit_cls is not None:
-            return self._kernel, self._extended_limit_cls
+            return self._kernel, self._extended_limit_cls, self._basic_accounting_cls
         return _get_win_kernel()
 
     @staticmethod
@@ -579,11 +684,15 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
         worker，因此须为真实 ``worker_pid`` 建立独立嵌套 Job Object（此时其阻塞于
         握手屏障、尚未执行任何用户代码，后续派生的多层孙进程自动继承该 Job）。
         """
-        kernel, extended_limit_cls = self._resolve_kernel()
+        kernel, extended_limit_cls, basic_accounting_cls = self._resolve_kernel()
         created_jobs: list[int] = []
         try:
-            # 1. 若存在 venvlauncher 跳板（worker_pid != proc.pid），先为真实 worker 建嵌套 Job
+            # 1. 兜底路径：若仍发生跳板派生（如 Store Python 等特殊环境），为真实 worker 建嵌套 Job
             if worker_pid is not None and worker_pid != proc.pid:
+                logger.warning(
+                    f"Windows worker_pid={worker_pid} differs from launcher proc.pid={proc.pid}; "
+                    "falling back to nested Job Object attachment"
+                )
                 h_worker_proc = kernel.OpenProcess(
                     _WIN_PROCESS_JOB_ASSIGN_ACCESS,
                     False,
@@ -651,7 +760,12 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
             self.kill_unattached(proc)
             raise
 
-        return WindowsManagedWorkerHandle(proc, created_jobs, kernel)
+        return WindowsManagedWorkerHandle(
+            proc,
+            created_jobs,
+            kernel,
+            basic_accounting_cls=basic_accounting_cls,
+        )
 
     def kill_unattached(self, proc: subprocess.Popen[Any]) -> None:
         try:
@@ -952,6 +1066,25 @@ def _build_prep_data(spec: WorkerLaunchSpec) -> dict[str, Any]:
     }
 
 
+def _resolve_worker_executable(env: dict[str, str]) -> str:
+    """解析子进程解释器路径；Windows venv 下绕过跳板壳直启真实解释器。
+
+    参考 CPython ``multiprocessing.popen_spawn_win32``：在 ``os.name == "nt"`` 且
+    ``sys._base_executable`` 与 ``sys.executable`` 规范化路径不一致时，优先以
+    ``_base_executable`` 启动并设置 ``__PYVENV_LAUNCHER__`` 保持虚拟环境配置。
+    """
+    exe = sys.executable
+    if os.name == "nt":
+        base_exe = getattr(sys, "_base_executable", None)
+        if isinstance(base_exe, str) and base_exe:
+            norm_exe = os.path.normcase(os.path.normpath(os.path.abspath(exe)))
+            norm_base = os.path.normcase(os.path.normpath(os.path.abspath(base_exe)))
+            if norm_base != norm_exe:
+                env["__PYVENV_LAUNCHER__"] = exe
+                return base_exe
+    return exe
+
+
 def _build_bootstrap_env(address: str, family: str, authkey: bytes) -> dict[str, str]:
     """组装子进程环境变量：注入私有 IPC 凭据并确保 tasklite 包可被 -m 定位。"""
     env = os.environ.copy()
@@ -1043,9 +1176,10 @@ class SubprocessWorkerLauncher(WorkerLauncher):
                 )
 
             env = _build_bootstrap_env(str(listener.address), family, authkey)
+            worker_exe = _resolve_worker_executable(env)
             popen_kwargs = self._tree_adapter.popen_kwargs()
             proc = subprocess.Popen(
-                [sys.executable, "-m", "tasklite.engine._worker_bootstrap"],
+                [worker_exe, "-m", "tasklite.engine._worker_bootstrap"],
                 env=env,
                 **popen_kwargs,
             )

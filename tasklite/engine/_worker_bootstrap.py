@@ -113,6 +113,8 @@ def _write_stderr(message: str) -> None:
 
 def _bootstrap_main() -> None:
     """子进程引导主流程。"""
+    # 清理 Windows 绕过 venv 跳板注入的环境变量，防止泄漏给用户派生的孙进程
+    os.environ.pop("__PYVENV_LAUNCHER__", None)
     addr = os.environ.pop(ENV_IPC_ADDR, None)
     family = os.environ.pop(ENV_IPC_FAMILY, None)
     authkey_hex = os.environ.pop(ENV_IPC_AUTHKEY, None)

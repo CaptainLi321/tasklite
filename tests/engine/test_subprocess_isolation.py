@@ -602,7 +602,7 @@ def test_windows_job_object_assign_failure_fails_loud_and_kills_shell():
     """Windows 下 AssignProcessToJobObject 失败必须立即强杀空壳、关闭 hJob 并抛 OSError。"""
     from tasklite.engine.launcher import WindowsProcessTreeAdapter, _get_win_kernel
 
-    real_kernel, ext_limit_cls = _get_win_kernel()
+    real_kernel, ext_limit_cls, _ = _get_win_kernel()
     closed_handles: list[int] = []
 
     class _FailingAssignKernel:
@@ -645,7 +645,7 @@ def test_windows_job_object_assign_failure_kills_trampoline_and_real_worker(tmp_
     """Windows 跳板进程（worker_pid != proc.pid）绑定 Job 失败时须同时强杀真实 worker 与跳板壳。"""
     from tasklite.engine.launcher import WindowsProcessTreeAdapter, _get_win_kernel
 
-    real_kernel, ext_limit_cls = _get_win_kernel()
+    real_kernel, ext_limit_cls, _ = _get_win_kernel()
     closed_handles: list[int] = []
     terminated_procs: list[int] = []
 

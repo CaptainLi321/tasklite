@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
+import sys
 import threading
 import time
 from typing import Any
 
 import pytest
 
+from tasklite.engine import _worker_bootstrap as bootstrap_mod
 from tasklite.engine import launcher as launcher_mod
 from tasklite.engine.launcher import (
     WindowsManagedWorkerHandle,
     WindowsProcessTreeAdapter,
+    _resolve_worker_executable,
     _win_os_error,
 )
 from tasklite.utils.ipc import WorkerPipeReceiver
@@ -284,3 +288,196 @@ def test_worker_pipe_receiver_propagates_non_eof_windows_os_error() -> None:
         assert getattr(items[0], "winerror", None) == 5
     finally:
         receiver.close(timeout=2.0)
+
+
+def test_resolve_worker_executable_bypasses_windows_venv_launcher(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows venv 下应以 _base_executable 直启并注入 __PYVENV_LAUNCHER__。"""
+    monkeypatch.setattr(launcher_mod.os, "name", "nt")
+    monkeypatch.setattr(sys, "executable", "/venv/Scripts/python.exe")
+    monkeypatch.setattr(sys, "_base_executable", "/python312/python.exe", raising=False)
+
+    env: dict[str, str] = {}
+    exe = _resolve_worker_executable(env)
+    assert exe == "/python312/python.exe"
+    assert env["__PYVENV_LAUNCHER__"] == "/venv/Scripts/python.exe"
+
+
+def test_resolve_worker_executable_skips_non_venv_and_posix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows 非 venv（路径一致）或 POSIX 平台不应改写解释器或注入 __PYVENV_LAUNCHER__。"""
+    monkeypatch.setattr(launcher_mod.os, "name", "nt")
+    monkeypatch.setattr(sys, "executable", "/python312/python.exe")
+    monkeypatch.setattr(sys, "_base_executable", "/python312/./python.exe", raising=False)
+    env_same: dict[str, str] = {}
+    assert _resolve_worker_executable(env_same) == "/python312/python.exe"
+    assert "__PYVENV_LAUNCHER__" not in env_same
+
+    monkeypatch.setattr(launcher_mod.os, "name", "posix")
+    monkeypatch.setattr(sys, "executable", "/venv/bin/python")
+    monkeypatch.setattr(sys, "_base_executable", "/usr/bin/python3", raising=False)
+    env_posix: dict[str, str] = {}
+    assert _resolve_worker_executable(env_posix) == "/venv/bin/python"
+    assert "__PYVENV_LAUNCHER__" not in env_posix
+
+
+def test_worker_bootstrap_pops_pyvenv_launcher_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """子进程引导早期必须从 os.environ 弹出 __PYVENV_LAUNCHER__，避免泄漏给孙进程。"""
+    monkeypatch.setenv("__PYVENV_LAUNCHER__", "/venv/Scripts/python.exe")
+    monkeypatch.delenv("TASKLITE_IPC_ADDR", raising=False)
+    monkeypatch.delenv("TASKLITE_IPC_FAMILY", raising=False)
+    monkeypatch.delenv("TASKLITE_IPC_AUTHKEY", raising=False)
+
+    with pytest.raises(SystemExit) as exc_info:
+        bootstrap_mod._bootstrap_main()
+
+    assert exc_info.value.code == 2
+    assert "__PYVENV_LAUNCHER__" not in os.environ
+
+
+def test_windows_adapter_nested_job_fallback_logs_warning_and_attaches_both(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """当 worker_pid != proc.pid 命中嵌套 Job 兜底路径时，须记录 warning 并绑定双 Job。"""
+    assigned: list[tuple[int, int]] = []
+    next_job = iter([501, 502])
+
+    class _FakeBasicLimit(ctypes.Structure):
+        _fields_ = [("LimitFlags", ctypes.c_uint32)]
+
+    class _FakeExtendedLimit(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", _FakeBasicLimit)]
+
+    class _FakeKernel:
+        def OpenProcess(self, access: int, inherit: bool, pid: int) -> int:
+            assert pid == 8888
+            return 999
+
+        def CreateJobObjectW(self, sec: Any, name: Any) -> int:
+            return next(next_job)
+
+        def SetInformationJobObject(self, h_job: int, info_class: int, ptr: Any, size: int) -> int:
+            return 1
+
+        def AssignProcessToJobObject(self, h_job: int, h_proc: int) -> int:
+            assigned.append((h_job, h_proc))
+            return 1
+
+        def CloseHandle(self, handle: int) -> int:
+            return 1
+
+    class _FakePopenWithHandle(_FakePopen):
+        _handle = 777
+
+    adapter = WindowsProcessTreeAdapter(
+        kernel=_FakeKernel(),
+        extended_limit_cls=_FakeExtendedLimit,
+    )
+    proc = _FakePopenWithHandle(pid=1234)
+    with caplog.at_level(logging.WARNING, logger="tasklite"):
+        handle = adapter.attach_and_wrap(proc, worker_pid=8888)  # type: ignore[arg-type]
+    try:
+        assert assigned == [(501, 999), (502, 777)]
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("worker_pid=8888" in msg and "proc.pid=1234" in msg for msg in warnings)
+    finally:
+        handle.close()
+
+
+def test_windows_handle_join_polls_until_active_processes_reaches_zero(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """join() 须在主进程退出后继续轮询 QueryInformationJobObject 直至所有 Job 的 ActiveProcesses 归零。"""
+
+    class _FakeBasicAccounting(ctypes.Structure):
+        _fields_ = [("ActiveProcesses", ctypes.c_uint32)]
+
+    # 模拟两个 Job：第 1 轮 (1, 1)，第 2 轮 (0, 1)，第 3 轮 (0, 0)
+    per_job_counts = {
+        101: iter([1, 0, 0]),
+        202: iter([1, 1, 0]),
+    }
+    queried: list[tuple[int, int]] = []
+
+    class _FakeKernel:
+        def QueryInformationJobObject(
+            self,
+            h_job: int,
+            info_class: int,
+            ptr: Any,
+            size: int,
+            ret_len: Any,
+        ) -> int:
+            assert size == ctypes.sizeof(_FakeBasicAccounting)
+            assert ret_len is None
+            queried.append((h_job, info_class))
+            ptr._obj.ActiveProcesses = next(per_job_counts[h_job])
+            return 1
+
+        def CloseHandle(self, h_job: int) -> int:
+            return 1
+
+    handle = WindowsManagedWorkerHandle(
+        _FakePopen(pid=5555),  # type: ignore[arg-type]
+        [101, 202],
+        _FakeKernel(),
+        basic_accounting_cls=_FakeBasicAccounting,
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger="tasklite"):
+            handle.join(timeout=2.0)
+        assert handle.exitcode == 1
+        assert queried == [(101, 1), (202, 1), (101, 1), (202, 1), (101, 1), (202, 1)]
+        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    finally:
+        handle.close()
+
+
+def test_windows_handle_join_warns_and_returns_on_active_processes_timeout(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """若超时后 Job Object 仍有残留活跃进程，join() 须记录 warning 并有界返回，不得无限阻塞。"""
+
+    class _FakeBasicAccounting(ctypes.Structure):
+        _fields_ = [("ActiveProcesses", ctypes.c_uint32)]
+
+    query_calls = 0
+
+    class _FakeKernel:
+        def QueryInformationJobObject(
+            self,
+            h_job: int,
+            info_class: int,
+            ptr: Any,
+            size: int,
+            ret_len: Any,
+        ) -> int:
+            nonlocal query_calls
+            query_calls += 1
+            ptr._obj.ActiveProcesses = 2
+            return 1
+
+        def CloseHandle(self, h_job: int) -> int:
+            return 1
+
+    handle = WindowsManagedWorkerHandle(
+        _FakePopen(pid=6666),  # type: ignore[arg-type]
+        [101],
+        _FakeKernel(),
+        basic_accounting_cls=_FakeBasicAccounting,
+    )
+    try:
+        start = time.monotonic()
+        with caplog.at_level(logging.WARNING, logger="tasklite"):
+            handle.join(timeout=0.05)
+        elapsed = time.monotonic() - start
+        assert elapsed < 1.0
+        assert query_calls >= 1
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("still has 2 active process" in msg and "pid=6666" in msg for msg in warnings)
+    finally:
+        handle.close()
