@@ -28,7 +28,6 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from typing import Any, Protocol
@@ -63,6 +62,8 @@ _PACKAGE_ROOT: str = str(Path(__file__).resolve().parents[2])
 
 # POSIX AF_UNIX 路径最大安全长度阈值（留足余量防 sun_path 溢出）。
 _POSIX_SOCKET_PATH_LIMIT: int = 95
+# 私有子目录（/tl-<8字符>）与 socket 文件名（/tl-<pid>-<16hex>.sock）预留字节余量。
+_POSIX_SOCKET_SUFFIX_RESERVE: int = 48
 
 # Windows 强杀 Job Object 时的退出码（如实暴露给 OS 退出码字段，不伪造 -9）。
 _WIN_TERMINATE_EXIT_CODE: int = 1
@@ -80,8 +81,6 @@ _WIN_PROCESS_JOB_ASSIGN_ACCESS: int = 0x0100 | 0x0001
 
 _DEFAULT_HANDSHAKE_TIMEOUT: float = 15.0
 _HANDSHAKE_POLL_SLICE: float = 0.05
-# 握手阶段容忍非法认证探测连接的最大次数，防单次探测打断握手亦防死循环
-_MAX_HANDSHAKE_AUTH_RETRIES: int = 8
 
 
 class _WorkerLaunchCancelled(Exception):
@@ -540,14 +539,13 @@ class WindowsManagedWorkerHandle(_BasePopenWorkerHandle):
         return total_active
 
     def _wait_job_processes_drained(self, deadline: float | None) -> None:
-        """在剩余超时预算内短退避轮询 Job Object，直至 ActiveProcesses 归零或超时告警。"""
+        """在剩余超时预算内按固定步长轮询 Job Object，直至 ActiveProcesses 归零或超时告警。"""
         if (
             self._basic_accounting_cls is None
             or getattr(self._kernel, "QueryInformationJobObject", None) is None
         ):
             return
-        poll_interval = 0.005
-        max_interval = 0.05
+        poll_interval = 0.05
         while True:
             with self._lock:
                 try:
@@ -571,7 +569,6 @@ class WindowsManagedWorkerHandle(_BasePopenWorkerHandle):
             else:
                 sleep_for = poll_interval
             time.sleep(sleep_for)
-            poll_interval = min(poll_interval * 2.0, max_interval)
 
     def join(self, timeout: float | None = None) -> None:
         """等待主进程退出后，继续在剩余超时内等待 Job 进程树 ActiveProcesses 归零。"""
@@ -806,6 +803,16 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
 # ── POSIX 进程树适配（独立会话 + 先 killpg 后 wait）──────────────────────────
 
 
+def _close_fd_safely(fd: int | None) -> None:
+    """幂等安全关闭文件描述符，忽略已关闭引发的 OSError。"""
+    if fd is None:
+        return
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
 @dataclass
 class _PosixSentinelContext:
     """单次 POSIX Worker 启动的独立 Sentinel Pipe 文件描述符上下文。"""
@@ -880,10 +887,7 @@ class PosixManagedWorkerHandle(_BasePopenWorkerHandle):
 
     def _release_close_resources(self, resources: Any) -> None:
         if isinstance(resources, int):
-            try:
-                os.close(resources)
-            except OSError:
-                pass
+            _close_fd_safely(resources)
 
     def kill_tree(self) -> None:
         """先对进程组发送 SIGKILL（不提前 wait 组长），再由 join() 回收。"""
@@ -926,42 +930,25 @@ class PosixProcessTreeAdapter(ProcessTreeAdapter):
             kwargs["pass_fds"] = (*existing_pass_fds, r_fd)
             env[ENV_PARENT_SENTINEL_FD] = str(r_fd)
         except BaseException:
-            for fd in (r_fd, w_fd):
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+            _close_fd_safely(r_fd)
+            _close_fd_safely(w_fd)
             raise
         return kwargs, _PosixSentinelContext(read_fd=r_fd, write_fd=w_fd)
 
     def on_popen_returned(self, launch_context: Any) -> Any:
         """Popen 返回后立即关闭父侧读端 r_fd，确保仅子进程持有读端。"""
-        if isinstance(launch_context, _PosixSentinelContext) and launch_context.read_fd is not None:
-            r_fd = launch_context.read_fd
+        if isinstance(launch_context, _PosixSentinelContext):
+            _close_fd_safely(launch_context.read_fd)
             launch_context.read_fd = None
-            try:
-                os.close(r_fd)
-            except OSError:
-                pass
         return launch_context
 
     def discard_launch_context(self, launch_context: Any) -> None:
         """启动在 attach_and_wrap 前失败或取消时，立即关闭尚未移交的管道端点。"""
         if isinstance(launch_context, _PosixSentinelContext):
-            if launch_context.read_fd is not None:
-                r_fd = launch_context.read_fd
-                launch_context.read_fd = None
-                try:
-                    os.close(r_fd)
-                except OSError:
-                    pass
-            if launch_context.write_fd is not None:
-                w_fd = launch_context.write_fd
-                launch_context.write_fd = None
-                try:
-                    os.close(w_fd)
-                except OSError:
-                    pass
+            _close_fd_safely(launch_context.read_fd)
+            launch_context.read_fd = None
+            _close_fd_safely(launch_context.write_fd)
+            launch_context.write_fd = None
 
     def attach_and_wrap(
         self,
@@ -972,13 +959,8 @@ class PosixProcessTreeAdapter(ProcessTreeAdapter):
     ) -> ManagedWorkerHandle:
         sentinel_write_fd: int | None = None
         if isinstance(launch_context, _PosixSentinelContext):
-            if launch_context.read_fd is not None:
-                r_fd = launch_context.read_fd
-                launch_context.read_fd = None
-                try:
-                    os.close(r_fd)
-                except OSError:
-                    pass
+            _close_fd_safely(launch_context.read_fd)
+            launch_context.read_fd = None
             sentinel_write_fd = launch_context.write_fd
             launch_context.write_fd = None
         return PosixManagedWorkerHandle(proc, sentinel_write_fd=sentinel_write_fd)
@@ -1080,23 +1062,10 @@ class _HandshakeAcceptor:
         return self._done.wait(timeout=timeout)
 
     def _accept_loop(self) -> None:
-        auth_failures = 0
         try:
             while not self._cancelled.is_set():
                 try:
                     conn = self._listener.accept()
-                except AuthenticationError as exc:
-                    if self._cancelled.is_set():
-                        return
-                    auth_failures += 1
-                    logger.warning(
-                        f"Rejected unauthorized handshake connection on {self._address} "
-                        f"({auth_failures}/{_MAX_HANDSHAKE_AUTH_RETRIES}): {exc}"
-                    )
-                    if auth_failures >= _MAX_HANDSHAKE_AUTH_RETRIES:
-                        self.error = exc
-                        return
-                    continue
                 except BaseException as exc:
                     if not self._cancelled.is_set():
                         self.error = exc
@@ -1303,18 +1272,13 @@ class SubprocessWorkerLauncher(WorkerLauncher):
             if self._socket_dir is not None and os.path.isdir(self._socket_dir):
                 return self._socket_dir
 
-            sample_sock = f"tl-{os.getpid()}-{'0' * 16}.sock"
             base_dir = tempfile.gettempdir()
-            # mkdtemp(prefix="tl-") 典型子目录名长 11 字节（"tl-" + 8 位随机字符）
-            estimated = os.path.join(base_dir, "tl-00000000", sample_sock)
-            if len(estimated.encode("utf-8")) > _POSIX_SOCKET_PATH_LIMIT:
-                created = tempfile.mkdtemp(prefix="tl-", dir="/tmp")
-            else:
-                created = tempfile.mkdtemp(prefix="tl-", dir=base_dir)
-                if len(os.path.join(created, sample_sock).encode("utf-8")) > _POSIX_SOCKET_PATH_LIMIT:
-                    shutil.rmtree(created, ignore_errors=True)
-                    created = tempfile.mkdtemp(prefix="tl-", dir="/tmp")
-
+            if (
+                len(base_dir.encode("utf-8")) + _POSIX_SOCKET_SUFFIX_RESERVE
+                > _POSIX_SOCKET_PATH_LIMIT
+            ):
+                base_dir = "/tmp"
+            created = tempfile.mkdtemp(prefix="tl-", dir=base_dir)
             try:
                 os.chmod(created, 0o700)
             except OSError:

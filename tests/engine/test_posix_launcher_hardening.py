@@ -11,7 +11,6 @@ import subprocess
 import sys
 import time
 from multiprocessing import AuthenticationError
-from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +19,6 @@ import pytest
 from tasklite.engine import _worker_bootstrap as bootstrap_mod
 from tasklite.engine import launcher as launcher_mod
 from tasklite.engine.launcher import (
-    _MAX_HANDSHAKE_AUTH_RETRIES,
     _POSIX_SOCKET_PATH_LIMIT,
     PosixManagedWorkerHandle,
     PosixProcessTreeAdapter,
@@ -29,11 +27,6 @@ from tasklite.engine.launcher import (
     _make_ipc_address,
 )
 from tasklite.engine.types import ENV_PARENT_SENTINEL_FD
-from tasklite.utils.ipc import (
-    HANDSHAKE_ROLE_DOWNLINK,
-    HANDSHAKE_ROLE_UPLINK,
-    encode_handshake_frame,
-)
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -500,70 +493,8 @@ def test_posix_launcher_long_tmpdir_falls_back_to_tmp_private_dir(
             assert not os.path.exists(sock_dir)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="AF_UNIX 握手测试仅适用于 POSIX 平台")
-def test_handshake_acceptor_tolerates_auth_error_probes_and_completes_handshake(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """非法认证探测连接记录 warning 并重试，不得打断正常 Worker 的 uplink/downlink 握手。"""
-    launcher = SubprocessWorkerLauncher()
-    sock_dir = launcher._ensure_posix_socket_dir()
-    addr, family = _make_ipc_address(socket_dir=sock_dir)
-    real_authkey = os.urandom(32)
-    wrong_authkey = os.urandom(32)
-
-    listener = Listener(address=addr, family=family, authkey=real_authkey)
-    acceptor = _HandshakeAcceptor(
-        listener,
-        address=str(listener.address),
-        family=family,
-        authkey=real_authkey,
-    )
-    client_up = None
-    client_down = None
-    try:
-        with caplog.at_level(logging.WARNING, logger="tasklite"):
-            acceptor.start()
-            # 模拟同机 2 次非法 authkey 探测连接
-            for _ in range(2):
-                with pytest.raises((AuthenticationError, EOFError, OSError)):
-                    Client(address=str(listener.address), family=family, authkey=wrong_authkey)
-
-            # 正常 Worker 使用正确 authkey 完成双连接握手
-            client_up = Client(address=str(listener.address), family=family, authkey=real_authkey)
-            client_up.send_bytes(encode_handshake_frame(HANDSHAKE_ROLE_UPLINK, pid=os.getpid()))
-            client_down = Client(address=str(listener.address), family=family, authkey=real_authkey)
-            client_down.send_bytes(encode_handshake_frame(HANDSHAKE_ROLE_DOWNLINK, pid=os.getpid()))
-
-            assert acceptor.wait_done(timeout=5.0) is True
-            acceptor.join(timeout=2.0)
-
-        assert acceptor.error is None
-        assert acceptor.uplink is not None
-        assert acceptor.downlink is not None
-        assert acceptor.worker_pid == os.getpid()
-        auth_warnings = [
-            rec.message
-            for rec in caplog.records
-            if "Rejected unauthorized handshake connection" in rec.message
-        ]
-        assert len(auth_warnings) >= 2
-    finally:
-        for conn in (client_up, client_down, acceptor.uplink, acceptor.downlink):
-            if conn is not None:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-        acceptor.cancel_and_join(timeout=2.0)
-        listener.close()
-        SubprocessWorkerLauncher._cleanup_socket_file(addr, family)
-        launcher.close()
-
-
-def test_handshake_acceptor_stops_after_max_auth_error_retries(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """连续非法认证失败达到重试上限后立即中止并暴露 AuthenticationError，防死循环。"""
+def test_handshake_acceptor_exposes_auth_error_immediately() -> None:
+    """握手认证失败时立即中止并暴露 AuthenticationError，不做额外重试。"""
 
     class _AlwaysRejectListener:
         def __init__(self) -> None:
@@ -580,18 +511,11 @@ def test_handshake_acceptor_stops_after_max_auth_error_retries(
         family="AF_UNIX",
         authkey=b"secret",
     )
-    with caplog.at_level(logging.WARNING, logger="tasklite"):
-        acceptor.start()
-        assert acceptor.wait_done(timeout=5.0) is True
-        acceptor.join(timeout=2.0)
+    acceptor.start()
+    assert acceptor.wait_done(timeout=5.0) is True
+    acceptor.join(timeout=2.0)
 
-    assert fake_listener.calls == _MAX_HANDSHAKE_AUTH_RETRIES
+    assert fake_listener.calls == 1
     assert isinstance(acceptor.error, AuthenticationError)
-    warnings = [
-        rec.message
-        for rec in caplog.records
-        if "Rejected unauthorized handshake connection" in rec.message
-    ]
-    assert len(warnings) == _MAX_HANDSHAKE_AUTH_RETRIES
 
 

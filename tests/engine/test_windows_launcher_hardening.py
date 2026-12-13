@@ -389,9 +389,10 @@ def test_windows_adapter_nested_job_fallback_logs_warning_and_attaches_both(
 
 
 def test_windows_handle_join_polls_until_active_processes_reaches_zero(
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """join() 须在主进程退出后继续轮询 QueryInformationJobObject 直至所有 Job 的 ActiveProcesses 归零。"""
+    """join() 须在主进程退出后按 0.05s 固定步长轮询 QueryInformationJobObject 直至 ActiveProcesses 归零。"""
 
     class _FakeBasicAccounting(ctypes.Structure):
         _fields_ = [("ActiveProcesses", ctypes.c_uint32)]
@@ -402,6 +403,8 @@ def test_windows_handle_join_polls_until_active_processes_reaches_zero(
         202: iter([1, 1, 0]),
     }
     queried: list[tuple[int, int]] = []
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(launcher_mod.time, "sleep", sleep_calls.append)
 
     class _FakeKernel:
         def QueryInformationJobObject(
@@ -432,6 +435,7 @@ def test_windows_handle_join_polls_until_active_processes_reaches_zero(
             handle.join(timeout=2.0)
         assert handle.exitcode == 1
         assert queried == [(101, 1), (202, 1), (101, 1), (202, 1), (101, 1), (202, 1)]
+        assert sleep_calls == [0.05, 0.05]
         assert not [r for r in caplog.records if r.levelno == logging.WARNING]
     finally:
         handle.close()
