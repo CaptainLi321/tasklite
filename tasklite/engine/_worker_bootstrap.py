@@ -105,13 +105,19 @@ def _send_bootstrap_failure(
         pass
 
 
+def _write_stderr(message: str) -> None:
+    """向 stderr 写入引导错误；无控制台模式（sys.stderr 为 None）下静默跳过。"""
+    if sys.stderr is not None:
+        sys.stderr.write(message)
+
+
 def _bootstrap_main() -> None:
     """子进程引导主流程。"""
     addr = os.environ.pop(ENV_IPC_ADDR, None)
     family = os.environ.pop(ENV_IPC_FAMILY, None)
     authkey_hex = os.environ.pop(ENV_IPC_AUTHKEY, None)
     if not addr or not family or not authkey_hex:
-        sys.stderr.write("tasklite worker bootstrap missing required IPC environment variables\n")
+        _write_stderr("tasklite worker bootstrap missing required IPC environment variables\n")
         sys.exit(2)
 
     ignore_worker_stop_signals()
@@ -119,7 +125,7 @@ def _bootstrap_main() -> None:
     try:
         authkey = bytes.fromhex(authkey_hex)
     except ValueError:
-        sys.stderr.write("tasklite worker bootstrap received invalid IPC authkey\n")
+        _write_stderr("tasklite worker bootstrap received invalid IPC authkey\n")
         sys.exit(2)
 
     uplink = None
@@ -159,7 +165,7 @@ def _bootstrap_main() -> None:
     try:
         prep_data = decode_json_object_frame(prep_bytes, context="bootstrap prep_data")
     except Exception as exc:
-        sys.stderr.write(f"tasklite worker bootstrap failed to decode prep_data: {exc}\n")
+        _write_stderr(f"tasklite worker bootstrap failed to decode prep_data: {exc}\n")
         for conn in (downlink, uplink):
             try:
                 conn.close()

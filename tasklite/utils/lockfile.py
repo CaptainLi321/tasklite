@@ -29,6 +29,27 @@ def _is_lock_contention(exc: OSError) -> bool:
     return exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
 
 
+_MAX_INODE_MISMATCH_RETRIES = 5
+
+
+def _open_lock_fd(path: Path) -> int:
+    """打开或创建锁文件；POSIX 侧附加 O_CLOEXEC 与 O_NOFOLLOW 防止句柄继承与符号链接跟随。"""
+    flags = os.O_RDWR | os.O_CREAT
+    if sys.platform != "win32":
+        flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    return os.open(str(path), flags, 0o644)
+
+
+def _verify_posix_lock_inode(fd: int, path: Path) -> bool:
+    """复核已加锁 fd 与当前路径的 (st_dev, st_ino) 一致，防止打开到加锁间隙锁文件被删除重建。"""
+    fd_stat = os.fstat(fd)
+    try:
+        path_stat = os.stat(str(path))
+    except FileNotFoundError:
+        return False
+    return (fd_stat.st_dev, fd_stat.st_ino) == (path_stat.st_dev, path_stat.st_ino)
+
+
 def try_acquire_lock(
     state_path: str | Path,
     *,
@@ -46,21 +67,40 @@ def try_acquire_lock(
     """
     path = lock_path_for(state_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
     deadline = None if timeout <= 0 else time.monotonic() + timeout
+    fd: int | None = None
+    inode_retries = 0
     try:
         while True:
+            if fd is None:
+                fd = _open_lock_fd(path)
             if _try_lock_fd(fd):
-                return fd
+                if sys.platform == "win32" or _verify_posix_lock_inode(fd, path):
+                    return fd
+                # 打开到加锁间隙锁文件被删除或重建，关闭旧 fd 并在时限内重开重试。
+                release_lock(fd)
+                fd = None
+                inode_retries += 1
+                if deadline is None:
+                    if inode_retries >= _MAX_INODE_MISMATCH_RETRIES:
+                        return None
+                    continue
+                if time.monotonic() >= deadline:
+                    return None
+                if inode_retries > 1:
+                    time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                continue
             if deadline is None or time.monotonic() >= deadline:
                 os.close(fd)
+                fd = None
                 return None
-            time.sleep(0.1)
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
     except BaseException:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         raise
 
 
