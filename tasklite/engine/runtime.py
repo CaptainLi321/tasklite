@@ -349,7 +349,6 @@ class EngineRuntime:
     def _drain_and_settle(self) -> int:
         """相一·回收在途结果并统一结算，返回本轮完成计数（无在途为 0）。"""
         if not self._in_flight:
-            self.channel.reap_lingering_workers()
             return 0
         handles = [
             h
@@ -374,6 +373,7 @@ class EngineRuntime:
     def step(self, max_dispatch: int | None = None) -> StepOutcome:
         """非阻塞单步推进事件泵（主循环与单步测试共用的统一事件泵）。"""
         self._consume_pending_signal()
+        self.channel.reap_lingering_workers()
         store = self.store
 
         # 0. 停机门：DRAINING 排空完毕与空闲完成早退
@@ -461,9 +461,20 @@ class EngineRuntime:
     # ── 主循环与承重网 ────────────────────────────────────────────────
 
     def _wait(self, timeout: float | None, last_seq: int | None = None) -> None:
-        """运行循环调度等待：统一经 _notifier 实现跨线程与 check-to-wait 唤醒。"""
+        """运行循环调度等待：按有界切片经 _notifier 等待，避免长等待阻塞无锁信号消费。"""
         seq = self._notifier.snapshot() if last_seq is None else last_seq
-        self._notifier.wait(seq, timeout=timeout, should_wake=self._has_pending_signal)
+        slice_sec = self._notifier._WAIT_SLICE_SECONDS
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        while not self._has_pending_signal():
+            if deadline is None:
+                wait_slice = slice_sec
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                wait_slice = min(slice_sec, remaining)
+            if self._notifier.wait(seq, timeout=wait_slice):
+                return
 
     def run_loop(self) -> None:
         """事件驱动主循环：以 step() 统一驱动填池、回收与等待（裸循环）。"""
@@ -471,9 +482,7 @@ class EngineRuntime:
         self._in_flight.clear_all(state=store.state)
         self._authorization.clear_all()
         self._notifier.clear()
-        self._consume_pending_signal()
         while not store.state.is_empty or self._in_flight:
-            self._consume_pending_signal()
             last_seq = self._notifier.snapshot()
             outcome = self.step()
             if outcome.should_terminate:
@@ -484,10 +493,10 @@ class EngineRuntime:
                     wait_time if wait_time != float("inf") else None,
                     last_seq=last_seq,
                 )
-                self._consume_pending_signal()
             elif store.state.is_empty and not self._in_flight:
                 break
 
+        self._consume_pending_signal()
         logger.info("Pipeline finished.")
         self.channel.wait_for_lingering_workers()
         self._in_flight.clear_all(state=store.state)

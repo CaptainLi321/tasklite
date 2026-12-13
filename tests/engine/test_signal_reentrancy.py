@@ -249,31 +249,11 @@ def test_execute_resets_stale_pending_signal_before_new_run() -> None:
         assert (snap.get_job("t::j1") or {}).get("status") == "succeeded"
 
 
-def test_run_notifier_sliced_wait_wakes_on_predicate_and_timeout_checks_seq() -> None:
-    """RunNotifier.wait() 全平台按有界切片响应谓词，超时返回前持锁核验 seq/event。"""
+def test_run_notifier_sliced_wait_timeout_checks_seq() -> None:
+    """RunNotifier.wait() 全平台按有界切片等待，超时返回前持锁核验 seq/event。"""
     notifier = RunNotifier()
 
-    # 1. 无限等待期间通过无锁谓词在 <= 0.1s 切片内唤醒（无需 notify）
-    flag = [False]
-    seq = notifier.snapshot()
-
-    def flip_flag() -> None:
-        time.sleep(0.05)
-        flag[0] = True
-
-    flipper = threading.Thread(target=flip_flag, daemon=True)
-    flipper.start()
-    try:
-        t0 = time.monotonic()
-        woken = notifier.wait(seq, timeout=None, should_wake=lambda: flag[0])
-        elapsed = time.monotonic() - t0
-    finally:
-        flipper.join(timeout=2.0)
-
-    assert woken is True
-    assert elapsed < 1.0
-
-    # 2. 长超时切片到期时若并发发生 notify（seq 递增），超时分支必须返回 True
+    # 长超时切片到期时若并发发生 notify（seq 递增），超时分支必须返回 True
     seq_timeout = notifier.snapshot()
     original_event_wait = notifier._event.wait
     calls = 0

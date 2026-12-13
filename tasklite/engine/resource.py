@@ -11,7 +11,7 @@ import math
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -211,20 +211,12 @@ class RunNotifier:
 
     _WAIT_SLICE_SECONDS: float = 0.1
 
-    def wait(
-        self,
-        last_seq: int,
-        timeout: float | None = None,
-        *,
-        should_wake: Callable[[], bool] | None = None,
-    ) -> bool:
+    def wait(self, last_seq: int, timeout: float | None = None) -> bool:
         """如果快照后已有新通知，立即返回 True；否则进入有界切片等待。
 
-        POSIX 与 Windows 统一按 <= 0.1s 切片循环等待，确保主循环在长超时或无限
-        等待期间也能在 100ms 内于安全点响应无锁信号标志或外部唤醒。
+        POSIX 与 Windows 统一按 <= 0.1s 切片循环等待，确保长超时或无限等待期间
+        也能在 100ms 内交回控制权以响应信号或外部唤醒。
         """
-        if should_wake is not None and should_wake():
-            return True
         with self._lock:
             if self._seq != last_seq:
                 return True
@@ -232,14 +224,10 @@ class RunNotifier:
         if timeout is not None and timeout <= self._WAIT_SLICE_SECONDS:
             if timeout > 0 and self._event.wait(timeout=timeout):
                 return True
-            if should_wake is not None and should_wake():
-                return True
             with self._lock:
                 return self._seq != last_seq or self._event.is_set()
         if timeout is None:
             while True:
-                if should_wake is not None and should_wake():
-                    return True
                 if self._event.wait(timeout=self._WAIT_SLICE_SECONDS):
                     return True
                 with self._lock:
@@ -247,8 +235,6 @@ class RunNotifier:
                         return True
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
-            if should_wake is not None and should_wake():
-                return True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 with self._lock:
