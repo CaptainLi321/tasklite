@@ -576,3 +576,101 @@ class TestLingeringSoftLimitBackpressure:
             assert channel.lingering_count == 0
         finally:
             runtime.close()
+
+
+class TestSharedChannelHealthThread:
+    """单条通道级共享健康监视线程：懒启动、覆盖活跃与 lingering、关闭无泄漏。"""
+
+    def test_single_shared_health_thread_for_multiple_workers_and_clean_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events: list[tuple[str, str, Any]] = []
+        launcher = _StuckLauncher(events, use_slow_receiver=False)
+        channel = ExecutionChannel(launcher=launcher)
+        monkeypatch.setattr(channel, "_JOIN_REAP_TIMEOUT", 0.1)
+        channel_thread_name = f"tasklite-channel-health-{id(channel):x}"
+        try:
+            # 1. 懒启动：放行首个 worker 前不创建健康监视线程
+            assert all(t.name != channel_thread_name for t in threading.enumerate())
+
+            # 2. 并发放行 5 个活跃 worker，并将其中 1 个转入 lingering
+            handles = []
+            for i in range(5):
+                job = Job("health", f"w-{i}")
+                prepared = channel.prepare_spawn(_make_spec(job, i + 1))
+                handles.append(channel.release_spawn(prepared))
+            linger_session = channel._find_session(handles[0])
+            assert linger_session is not None
+            channel._transition_to_lingering(linger_session)
+
+            alive_threads = [t for t in threading.enumerate() if t.is_alive()]
+            per_worker_health = [
+                t for t in alive_threads if t.name.startswith("tasklite-worker-health-")
+            ]
+            channel_health = [
+                t for t in alive_threads if t.name == channel_thread_name
+            ]
+            assert per_worker_health == []
+            assert len(channel_health) == 1
+            health_thread = channel_health[0]
+            assert health_thread.is_alive()
+
+            # 3. close() 后共享健康线程干净停止并 join 退出，无线程泄漏
+            channel.close()
+            assert not health_thread.is_alive()
+            assert all(
+                t.name != channel_thread_name
+                for t in threading.enumerate()
+                if t.is_alive()
+            )
+        finally:
+            channel.close()
+
+    def test_shared_health_thread_probes_active_and_lingering_and_wakes_loop(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events: list[tuple[str, str, Any]] = []
+        launcher = _StuckLauncher(events, use_slow_receiver=False)
+        channel = ExecutionChannel(launcher=launcher)
+        monkeypatch.setattr(channel, "_JOIN_REAP_TIMEOUT", 0.1)
+        wakeup_count = 0
+        wakeup_event = threading.Event()
+
+        def _on_wakeup() -> None:
+            nonlocal wakeup_count
+            wakeup_count += 1
+            wakeup_event.set()
+
+        try:
+            active_handle = channel.release_spawn(
+                channel.prepare_spawn(_make_spec(Job("health", "active-1"), 1))
+            )
+            lingering_handle = channel.release_spawn(
+                channel.prepare_spawn(_make_spec(Job("health", "linger-1"), 2))
+            )
+            lingering_session = channel._find_session(lingering_handle)
+            assert lingering_session is not None
+            channel._transition_to_lingering(lingering_session)
+
+            # 等待测试桩关闭写端产生的初始 EOF 通知落稳后再绑定唤醒回调
+            time.sleep(0.05)
+            channel.set_wakeup_callback(_on_wakeup)
+
+            # 确认活跃状态下不会误唤醒
+            time.sleep(0.12)
+            assert wakeup_count == 0
+
+            # 1. 活跃会话进程退出 -> 共享健康线程探测并触发唤醒
+            launcher.handles[0]._alive = False
+            assert wakeup_event.wait(timeout=1.0), "active worker exit did not trigger wakeup"
+            first_count = wakeup_count
+            assert first_count >= 1
+            assert active_handle is not None
+
+            # 2. lingering 会话进程退出 -> 同样被共享健康线程探测并触发唤醒
+            wakeup_event.clear()
+            launcher.handles[1]._alive = False
+            assert wakeup_event.wait(timeout=1.0), "lingering worker exit did not trigger wakeup"
+            assert wakeup_count > first_count
+        finally:
+            channel.close()

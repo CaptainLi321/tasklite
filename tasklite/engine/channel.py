@@ -310,7 +310,7 @@ class _ExecutionSession:
     process: Any = None
     receiver: WorkerPipeReceiver | None = None
     reply_sender: WorkerReplySender | None = None
-    health_stop: threading.Event | None = None
+    exit_notified: bool = False
     result: dict[str, Any] | None = None
     error: Exception | None = None
 
@@ -320,7 +320,6 @@ class _DetachedSessionResources:
     """从会话状态表原子摘除后的待回收资源快照。"""
 
     label: str
-    health_stop: threading.Event | None = None
     prepared_worker: PreparedWorker | None = None
     process: Any = None
     reply_sender: WorkerReplySender | None = None
@@ -333,6 +332,7 @@ class ExecutionChannel:
     _JOIN_REAP_TIMEOUT: float = 5.0
     _DEFAULT_LINGERING_SOFT_LIMIT: int = 8
     _LINGERING_TIMEOUT_JOIN_GRACE: float = 0.1
+    _HEALTH_POLL_INTERVAL: float = 0.05
 
     def __init__(
         self,
@@ -362,6 +362,8 @@ class ExecutionChannel:
         )
         self._sessions_lock = threading.RLock()
         self._sessions: dict[str, _ExecutionSession] = {}
+        self._health_stop: threading.Event | None = None
+        self._health_thread: threading.Thread | None = None
         self._declaration_handler: Callable[[JobHandle, dict[str, Any]], dict[str, Any] | None] | None = None
         self._is_timeout_paused_cb: Callable[[JobHandle], bool] | None = None
         self._is_aborted_cb: Callable[[JobHandle], bool] | None = None
@@ -521,13 +523,6 @@ class ExecutionChannel:
         except Exception as e:
             logger.warning(f"Process close failed during finalize: {e}")
 
-    def _stop_health_watch(self, session: _ExecutionSession) -> None:
-        with self._sessions_lock:
-            stop = session.health_stop
-            session.health_stop = None
-        if stop is not None:
-            stop.set()
-
     def _close_reply_sender(self, session: _ExecutionSession) -> None:
         with self._sessions_lock:
             reply_sender = session.reply_sender
@@ -557,12 +552,12 @@ class ExecutionChannel:
 
     def _transition_to_lingering(self, session: _ExecutionSession) -> None:
         """将已产出结果但进程尚未退出的会话转入 lingering（保活 process 与 receiver）。"""
-        self._stop_health_watch(session)
         self._close_reply_sender(session)
         with self._sessions_lock:
             session.handle = None
             session.result = None
             session.error = None
+            session.exit_notified = False
             session.state = _SessionState.LINGERING
 
     def _detach_session(self, session: _ExecutionSession) -> _DetachedSessionResources:
@@ -570,18 +565,17 @@ class ExecutionChannel:
         with self._sessions_lock:
             detached = _DetachedSessionResources(
                 label=session.session_key,
-                health_stop=session.health_stop,
                 prepared_worker=session.prepared_worker,
                 process=session.process,
                 reply_sender=session.reply_sender,
                 receiver=session.receiver,
             )
-            session.health_stop = None
             session.prepared_worker = None
             session.handle = None
             session.process = None
             session.reply_sender = None
             session.receiver = None
+            session.exit_notified = True
             session.result = None
             session.error = None
             session.state = _SessionState.CLOSED
@@ -596,13 +590,11 @@ class ExecutionChannel:
         join_timeout: float | None = None,
         receiver_timeout: float | None = None,
     ) -> None:
-        """幂等关闭单个会话：停止健康探测、关闭全部管道、按需回收进程并移出状态表。"""
+        """幂等关闭单个会话：关闭全部管道、按需回收进程并移出状态表。"""
         if session is None:
             return
         detached = self._detach_session(session)
 
-        if detached.health_stop is not None:
-            detached.health_stop.set()
         if detached.prepared_worker is not None:
             try:
                 detached.prepared_worker.abort()
@@ -647,12 +639,10 @@ class ExecutionChannel:
         if not detached:
             return
 
-        # 第一阶段：停止健康探测、中止未放行启动、关闭回复端，并批量对全部存活进程发 kill_tree。
+        # 第一阶段：中止未放行启动、关闭回复端，并批量对全部存活进程发 kill_tree。
         processes: list[tuple[str, Any]] = []
         receivers: list[tuple[str, WorkerPipeReceiver]] = []
         for item in detached:
-            if item.health_stop is not None:
-                item.health_stop.set()
             if item.prepared_worker is not None:
                 try:
                     item.prepared_worker.abort()
@@ -850,7 +840,7 @@ class ExecutionChannel:
             session.receiver = launched.receiver
             session.reply_sender = launched.reply_sender
             session.state = _SessionState.ACTIVE
-        self._watch_process_health(session)
+        self._ensure_health_thread_started()
         return handle
 
     def abort_spawn(self, prepared: PreparedLaunch) -> None:
@@ -869,31 +859,68 @@ class ExecutionChannel:
         if prepared_worker is not None:
             prepared_worker.abort()
 
-    def _watch_process_health(self, session: _ExecutionSession) -> None:
-        """独立探测 worker 存活，仅在状态变化时唤醒主循环。"""
-        stop = threading.Event()
-        process = session.process
-        session.health_stop = stop
+    def _ensure_health_thread_started(self) -> None:
+        """懒启动单条通道级共享健康监视线程（50ms 节拍探测活跃与 lingering 会话）。"""
+        with self._sessions_lock:
+            if self._health_thread is not None and self._health_thread.is_alive():
+                return
+            stop = threading.Event()
+            self._health_stop = stop
+            thread = threading.Thread(
+                target=self._health_watch_loop,
+                args=(stop,),
+                name=f"tasklite-channel-health-{id(self):x}",
+                daemon=True,
+            )
+            self._health_thread = thread
+            thread.start()
 
-        def watch() -> None:
-            try:
-                while not stop.wait(0.05):
-                    try:
-                        if not process.is_alive():
-                            self._notify_wakeup()
-                            break
-                    except Exception:
-                        self._notify_wakeup()
+    def _stop_health_thread(self) -> None:
+        """停止并等待通道级共享健康监视线程退出。"""
+        with self._sessions_lock:
+            stop = self._health_stop
+            thread = self._health_thread
+            self._health_stop = None
+            self._health_thread = None
+        if stop is not None:
+            stop.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=self._JOIN_REAP_TIMEOUT)
+
+    def _health_watch_loop(self, stop: threading.Event) -> None:
+        """单条通道级健康监视循环：周期探活并触发 POSIX 回收清扫，进程退出时唤醒主循环。"""
+        try:
+            while not stop.wait(self._HEALTH_POLL_INTERVAL):
+                with self._sessions_lock:
+                    targets = [
+                        (session, session.process)
+                        for session in self._sessions.values()
+                        if session.state in (_SessionState.ACTIVE, _SessionState.LINGERING)
+                        and session.process is not None
+                        and not session.exit_notified
+                    ]
+                should_notify = False
+                for session, process in targets:
+                    if stop.is_set():
                         break
-            finally:
-                if session.health_stop is stop:
-                    session.health_stop = None
-
-        threading.Thread(
-            target=watch,
-            name=f"tasklite-worker-health-{session.session_key}",
-            daemon=True,
-        ).start()
+                    if self._is_process_closed(process):
+                        alive = False
+                    else:
+                        try:
+                            alive = bool(process.is_alive())
+                        except Exception:
+                            alive = False
+                    if not alive:
+                        with self._sessions_lock:
+                            if not session.exit_notified:
+                                session.exit_notified = True
+                                should_notify = True
+                if should_notify and not stop.is_set():
+                    self._notify_wakeup()
+        finally:
+            with self._sessions_lock:
+                if self._health_stop is stop:
+                    self._health_thread = None
 
     def _accept_message(self, handle: JobHandle, msg: WorkerPipeMessage) -> None:
         """消费一条已校验信封的管道消息并更新会话状态。"""
@@ -1313,7 +1340,8 @@ class ExecutionChannel:
         )
 
     def close(self) -> None:
-        """关闭通道并两阶段批量回收所有准备中、在途与残留会话的进程和管道资源。"""
+        """关闭通道、停止共享健康线程并两阶段批量回收所有会话的进程和管道资源。"""
+        self._stop_health_thread()
         self.cancel_pending_launches()
         self.cleanup_in_flight(self.active_handles(), receiver_timeout=0.5)
         with self._sessions_lock:
@@ -1325,6 +1353,7 @@ class ExecutionChannel:
                 receiver_timeout=0.5,
                 log_errors=True,
             )
+        self._stop_health_thread()
 
 
 __all__ = [
