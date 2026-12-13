@@ -785,25 +785,21 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
 class PosixManagedWorkerHandle(_BasePopenWorkerHandle):
     """POSIX 独立会话进程组句柄。
 
-    不变式：``kill_tree()`` 严格在组长进程尚未被 ``wait()`` 回收前向整个进程组
-    发送 ``SIGKILL``，杜绝先回收组长 PID 引起的 PID 复用误杀。
+    不变式：
+    - 所有组长退出观测（``is_alive`` / ``exitcode`` / ``join``）、``kill_tree``
+      与 ``close`` 均统一经 ``_reap_and_sweep_locked`` 对独立进程组执行 ``SIGKILL``
+      清扫，避免组长先退出后遗留存活孙进程；
+    - 只要进程组内仍有存活孙进程，POSIX 内核绝不复用该 ``pgid``；``ESRCH`` 视作
+      进程组已清空，``EPERM`` 记录告警并回退单进程终止。
     """
 
     def __init__(self, proc: subprocess.Popen[Any]) -> None:
         super().__init__(proc)
         self._pgid = proc.pid
-        self._reaped = False
+        self._swept = False
 
-    def _on_exited_locked(self) -> None:
-        self._reaped = True
-
-    def kill_tree(self) -> None:
-        """先对进程组发送 SIGKILL（不提前 wait 组长），再由 join() 回收。"""
-        with self._lock:
-            self._was_force_killed = True
-            if self._reaped or self._closed:
-                return
-            pgid = self._pgid
+    def _sweep_process_group(self, pgid: int) -> None:
+        """向独立进程组发送 SIGKILL 清扫可能存活的同组孙进程。"""
         killpg = getattr(os, "killpg", None)
         sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
         if killpg is not None:
@@ -811,7 +807,11 @@ class PosixManagedWorkerHandle(_BasePopenWorkerHandle):
                 killpg(pgid, sigkill)
             except ProcessLookupError:
                 pass
-            except PermissionError:
+            except PermissionError as exc:
+                logger.warning(
+                    f"os.killpg(pgid={pgid}) raised PermissionError; "
+                    f"falling back to proc.kill() for pid={self._proc.pid}: {exc}"
+                )
                 try:
                     self._proc.kill()
                 except OSError:
@@ -821,6 +821,28 @@ class PosixManagedWorkerHandle(_BasePopenWorkerHandle):
                 self._proc.kill()
             except OSError:
                 pass
+
+    def _reap_and_sweep_locked(self) -> None:
+        """在句柄锁内清扫尚未清扫的进程组，并置位 _swept 防无限重复发信号。"""
+        if self._swept:
+            return
+        self._swept = True
+        self._sweep_process_group(self._pgid)
+
+    def _on_exited_locked(self) -> None:
+        self._reap_and_sweep_locked()
+
+    def _take_close_resources_locked(self) -> Any:
+        self._reap_and_sweep_locked()
+        return None
+
+    def kill_tree(self) -> None:
+        """先对进程组发送 SIGKILL（不提前 wait 组长），再由 join() 回收。"""
+        with self._lock:
+            self._was_force_killed = True
+            if self._closed:
+                return
+            self._reap_and_sweep_locked()
 
 
 class PosixProcessTreeAdapter(ProcessTreeAdapter):
@@ -841,22 +863,39 @@ class PosixProcessTreeAdapter(ProcessTreeAdapter):
         return PosixManagedWorkerHandle(proc)
 
     def kill_unattached(self, proc: subprocess.Popen[Any]) -> None:
+        already_reaped = proc.returncode is not None
         killpg = getattr(os, "killpg", None)
         sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
         if killpg is not None:
             try:
                 killpg(proc.pid, sigkill)
-            except (ProcessLookupError, PermissionError):
+            except ProcessLookupError:
                 pass
-        else:
+            except PermissionError as exc:
+                logger.warning(
+                    f"kill_unattached: os.killpg(pgid={proc.pid}) raised PermissionError; "
+                    f"falling back to proc.kill(): {exc}"
+                )
+                if not already_reaped:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+        elif not already_reaped:
             try:
                 proc.kill()
             except OSError:
                 pass
-        try:
-            proc.wait(timeout=5.0)
-        except Exception:
-            pass
+
+        if not already_reaped:
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                logger.warning(
+                    f"kill_unattached: timed out waiting for pid={proc.pid} after SIGKILL"
+                )
+            except Exception:
+                pass
 
 
 def default_process_tree_adapter() -> ProcessTreeAdapter:

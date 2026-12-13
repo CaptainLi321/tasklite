@@ -1,0 +1,221 @@
+"""POSIX 进程树清扫、父死联动与 IPC 隔离加固的确定性测试。"""
+
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tasklite.engine import launcher as launcher_mod
+from tasklite.engine.launcher import (
+    PosixManagedWorkerHandle,
+    PosixProcessTreeAdapter,
+)
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """检查目标 PID 是否仍存活（忽略已退出或无权探测的进程）。"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_pid_gone(pid: int, timeout: float = 5.0) -> bool:
+    """在限定时间内等待目标 PID 彻底消失。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_is_alive(pid):
+            return True
+        time.sleep(0.02)
+    return not _pid_is_alive(pid)
+
+
+class _FakePosixPopen:
+    def __init__(self, pid: int = 54321, returncode: int | None = None) -> None:
+        self.pid = pid
+        self.returncode = returncode
+        self.kill_calls = 0
+        self.wait_calls: list[float | None] = []
+        self._wait_raises: BaseException | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.wait_calls.append(timeout)
+        if self._wait_raises is not None:
+            raise self._wait_raises
+        if self.returncode is None:
+            self.returncode = -9
+        return self.returncode
+
+    def kill(self) -> None:
+        self.kill_calls += 1
+        self.returncode = -9
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX 进程组清扫仅适用于 POSIX 平台")
+def test_posix_handle_sweeps_surviving_grandchild_when_leader_exits_first(
+    tmp_path: Path,
+) -> None:
+    """组长进程派生孙进程后自己先退出，调用 is_alive() 后存活孙进程必须被立即清扫。"""
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    leader_script = (
+        "import pathlib, subprocess, sys; "
+        "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(gc.pid), encoding='utf-8')"
+    )
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", leader_script],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+    )
+    handle = PosixManagedWorkerHandle(proc)
+    grandchild_pid: int | None = None
+    try:
+        # 等待组长写出孙进程 PID 并退出
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if grandchild_pid_file.exists():
+                raw = grandchild_pid_file.read_text(encoding="utf-8").strip()
+                if raw:
+                    grandchild_pid = int(raw)
+                    break
+            time.sleep(0.02)
+
+        assert grandchild_pid is not None, "未能获取到孙进程 PID"
+
+        # 轮询 is_alive() 直到组长退出触发统一清扫
+        exited = False
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if not handle.is_alive():
+                exited = True
+                break
+            time.sleep(0.02)
+
+        assert exited is True
+        assert handle.exitcode == 0
+        # 组长退出时已通过 os.killpg 清扫进程组，存活孙进程必须迅速终止
+        assert _wait_pid_gone(grandchild_pid, timeout=3.0), (
+            f"孙进程 pid={grandchild_pid} 未在组长退出后被清扫"
+        )
+    finally:
+        handle.close()
+        if grandchild_pid is not None and _pid_is_alive(grandchild_pid):
+            try:
+                os.kill(grandchild_pid, 9)
+            except OSError:
+                pass
+
+
+def test_posix_handle_sweeps_on_exit_and_close_without_infinite_repeats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """组长退出或关闭时各最多清扫一次进程组，且关闭后 kill_tree 不再发信号。"""
+    killpg_calls: list[int] = []
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append(pgid)
+
+    monkeypatch.setattr(launcher_mod.os, "killpg", fake_killpg, raising=False)
+
+    # 场景 1：组长退出后通过 is_alive 触发清扫，后续重复探测与 close 不再重复发信号
+    proc1 = _FakePosixPopen(pid=11111, returncode=0)
+    handle1 = PosixManagedWorkerHandle(proc1)  # type: ignore[arg-type]
+    assert handle1.is_alive() is False
+    assert handle1.exitcode == 0
+    handle1.kill_tree()
+    handle1.close()
+    assert killpg_calls == [11111]
+
+    # 场景 2：未经 is_alive / kill_tree 直接 close() 时，释放前清扫一次进程组
+    killpg_calls.clear()
+    proc2 = _FakePosixPopen(pid=22222, returncode=None)
+    handle2 = PosixManagedWorkerHandle(proc2)  # type: ignore[arg-type]
+    handle2.close()
+    handle2.kill_tree()
+    assert killpg_calls == [22222]
+
+
+def test_posix_handle_sweep_handles_esrch_and_eperm_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """killpg 遇 ESRCH 视作已清空；遇 PermissionError 记录告警并回退单进程 kill。"""
+    # ESRCH 静默视作进程组已清空
+    def raise_esrch(pgid: int, sig: int) -> None:
+        raise ProcessLookupError("No such process")
+
+    monkeypatch.setattr(launcher_mod.os, "killpg", raise_esrch, raising=False)
+    proc_esrch = _FakePosixPopen(pid=33333, returncode=None)
+    handle_esrch = PosixManagedWorkerHandle(proc_esrch)  # type: ignore[arg-type]
+    with caplog.at_level(logging.WARNING, logger="tasklite"):
+        handle_esrch.kill_tree()
+    assert proc_esrch.kill_calls == 0
+    assert not caplog.records
+
+    # PermissionError 记 warning 并回退 proc.kill()
+    def raise_eperm(pgid: int, sig: int) -> None:
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr(launcher_mod.os, "killpg", raise_eperm, raising=False)
+    proc_eperm = _FakePosixPopen(pid=44444, returncode=None)
+    handle_eperm = PosixManagedWorkerHandle(proc_eperm)  # type: ignore[arg-type]
+    with caplog.at_level(logging.WARNING, logger="tasklite"):
+        handle_eperm.kill_tree()
+    assert proc_eperm.kill_calls == 1
+    assert any("PermissionError" in rec.message for rec in caplog.records)
+
+
+def test_posix_adapter_kill_unattached_handles_running_reaped_eperm_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """kill_unattached 对未回收进程先 killpg 再 wait；已回收进程仅清扫不重复 wait。"""
+    adapter = PosixProcessTreeAdapter()
+    killpg_calls: list[int] = []
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append(pgid)
+
+    monkeypatch.setattr(launcher_mod.os, "killpg", fake_killpg, raising=False)
+
+    # 1. 未回收进程：killpg + wait(timeout=5.0)
+    running = _FakePosixPopen(pid=50001, returncode=None)
+    adapter.kill_unattached(running)  # type: ignore[arg-type]
+    assert killpg_calls == [50001]
+    assert running.wait_calls == [5.0]
+
+    # 2. 已提前被 poll() 回收的进程：仍执行一次 killpg 清扫孙进程，不重复 wait
+    killpg_calls.clear()
+    reaped = _FakePosixPopen(pid=50002, returncode=0)
+    adapter.kill_unattached(reaped)  # type: ignore[arg-type]
+    assert killpg_calls == [50002]
+    assert reaped.wait_calls == []
+
+    # 3. PermissionError 记 warning 并回退 proc.kill()；wait 超时记 warning
+    def raise_eperm(pgid: int, sig: int) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(launcher_mod.os, "killpg", raise_eperm, raising=False)
+    stuck = _FakePosixPopen(pid=50003, returncode=None)
+    stuck._wait_raises = subprocess.TimeoutExpired(cmd="worker", timeout=5.0)
+    with caplog.at_level(logging.WARNING, logger="tasklite"):
+        adapter.kill_unattached(stuck)  # type: ignore[arg-type]
+    assert stuck.kill_calls == 1
+    assert stuck.wait_calls == [5.0]
+    messages = [rec.message for rec in caplog.records]
+    assert any("PermissionError" in m for m in messages)
+    assert any("timed out" in m for m in messages)
