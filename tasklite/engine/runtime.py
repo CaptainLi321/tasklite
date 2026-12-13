@@ -126,6 +126,10 @@ class EngineRuntime:
         )
 
         self._is_running: bool = False
+        # 无锁待处理信号标志：仅由信号处理器写入、主循环安全点消费，
+        # 避免异步信号打断持锁点时触发不可重入锁自死锁。
+        self._pending_stop_signal: int | None = None
+        self._pending_repeat_signal: int | None = None
         self.channel.set_declaration_handler(self._handle_declaration)
         self.channel.set_authorization_queries(
             is_timeout_paused=self._authorization.is_timeout_paused,
@@ -231,6 +235,8 @@ class EngineRuntime:
             if self._is_running:
                 raise TaskLiteError("Pipeline run() already in progress on this instance.")
             self._session.begin(exclude=opts.exclude)
+            self._pending_stop_signal = None
+            self._pending_repeat_signal = None
             self._is_running = True
 
         try:
@@ -362,6 +368,7 @@ class EngineRuntime:
 
     def step(self, max_dispatch: int | None = None) -> StepOutcome:
         """非阻塞单步推进事件泵（主循环与单步测试共用的统一事件泵）。"""
+        self._consume_pending_signal()
         store = self.store
 
         # 0. 停机门：DRAINING 排空完毕与空闲完成早退
@@ -448,7 +455,7 @@ class EngineRuntime:
     def _wait(self, timeout: float | None, last_seq: int | None = None) -> None:
         """运行循环调度等待：统一经 _notifier 实现跨线程与 check-to-wait 唤醒。"""
         seq = self._notifier.snapshot() if last_seq is None else last_seq
-        self._notifier.wait(seq, timeout=timeout)
+        self._notifier.wait(seq, timeout=timeout, should_wake=self._has_pending_signal)
 
     def run_loop(self) -> None:
         """事件驱动主循环：以 step() 统一驱动填池、回收与等待（裸循环）。"""
@@ -456,7 +463,9 @@ class EngineRuntime:
         self._in_flight.clear_all(state=store.state)
         self._authorization.clear_all()
         self._notifier.clear()
+        self._consume_pending_signal()
         while not store.state.is_empty or self._in_flight:
+            self._consume_pending_signal()
             last_seq = self._notifier.snapshot()
             outcome = self.step()
             if outcome.should_terminate:
@@ -467,6 +476,7 @@ class EngineRuntime:
                     wait_time if wait_time != float("inf") else None,
                     last_seq=last_seq,
                 )
+                self._consume_pending_signal()
             elif store.state.is_empty and not self._in_flight:
                 break
 
@@ -523,13 +533,42 @@ class EngineRuntime:
         self.prepare_run_state()
         self._run_with_crash_net()
 
+    def _has_pending_signal(self) -> bool:
+        """无锁检查是否存在尚未消费的待处理停机信号。"""
+        return (
+            self._pending_stop_signal is not None
+            or self._pending_repeat_signal is not None
+        )
+
+    def _consume_pending_signal(self) -> bool:
+        """在主循环安全点消费待处理停机信号并执行日志与幂等排空。"""
+        signum = self._pending_stop_signal
+        if signum is not None:
+            self._pending_stop_signal = None
+        repeat_signum = self._pending_repeat_signal
+        if repeat_signum is not None:
+            self._pending_repeat_signal = None
+
+        if signum is None and repeat_signum is None:
+            return False
+
+        for sig in (signum, repeat_signum):
+            if sig is None:
+                continue
+            if self._session.stop_mode is StopMode.NONE:
+                logger.info(f"收到信号 {sig}，停止新派发并等待在途任务完成……")
+                self.request_stop()
+            else:
+                logger.info(f"再次收到信号 {sig}，正在等待在途任务完成，不强制终止。")
+        return True
+
     def _handle_signal(self, signum: int, frame: Any) -> None:
-        if self._session.stop_mode is StopMode.NONE:
-            logger.info(f"收到信号 {signum}，停止新派发并等待在途任务完成……")
-            self.request_stop()
+        """无锁信号处理器：仅记录待处理信号标志，交由主循环安全点消费。"""
+        # 信号处理器异步打断主线程任意持锁点，严禁调用 logger、Event.set() 或获取任何锁。
+        if self._pending_stop_signal is None:
+            self._pending_stop_signal = signum
         else:
-            logger.info(f"再次收到信号 {signum}，正在等待在途任务完成，不强制终止。")
-            self._notifier.notify()
+            self._pending_repeat_signal = signum
 
     def _preflight_picklable_handlers(self) -> None:
         """预检：全部已注册 Task 的 handler 必须可 pickle。

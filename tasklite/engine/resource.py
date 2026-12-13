@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -210,36 +209,54 @@ class RunNotifier:
         with self._lock:
             return self._seq
 
-    _WIN_WAIT_SLICE_SECONDS: float = 0.1
+    _WAIT_SLICE_SECONDS: float = 0.1
 
-    def wait(self, last_seq: int, timeout: float | None = None) -> bool:
-        """如果快照后已有新通知，立即返回 True；否则进入等待，直到到期或被新通知唤醒。
+    def wait(
+        self,
+        last_seq: int,
+        timeout: float | None = None,
+        *,
+        should_wake: Callable[[], bool] | None = None,
+    ) -> bool:
+        """如果快照后已有新通知，立即返回 True；否则进入有界切片等待。
 
-        Windows 下长超时或无限等待按 <= 0.1s 切片循环，确保主线程阻塞在长作业
-        等待期间也能在 100ms 内响应 SIGBREAK / SIGINT。
+        POSIX 与 Windows 统一按 <= 0.1s 切片循环等待，确保主循环在长超时或无限
+        等待期间也能在 100ms 内于安全点响应无锁信号标志或外部唤醒。
         """
+        if should_wake is not None and should_wake():
+            return True
         with self._lock:
             if self._seq != last_seq:
                 return True
             self._event.clear()
-        if os.name != "nt" or (timeout is not None and timeout <= self._WIN_WAIT_SLICE_SECONDS):
-            return self._event.wait(timeout=timeout)
+        if timeout is not None and timeout <= self._WAIT_SLICE_SECONDS:
+            if timeout > 0 and self._event.wait(timeout=timeout):
+                return True
+            if should_wake is not None and should_wake():
+                return True
+            with self._lock:
+                return self._seq != last_seq or self._event.is_set()
         if timeout is None:
             while True:
-                if self._event.wait(timeout=self._WIN_WAIT_SLICE_SECONDS):
+                if should_wake is not None and should_wake():
+                    return True
+                if self._event.wait(timeout=self._WAIT_SLICE_SECONDS):
                     return True
                 with self._lock:
-                    if self._seq != last_seq:
+                    if self._seq != last_seq or self._event.is_set():
                         return True
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
+            if should_wake is not None and should_wake():
+                return True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return self._event.is_set()
-            if self._event.wait(timeout=min(self._WIN_WAIT_SLICE_SECONDS, remaining)):
+                with self._lock:
+                    return self._seq != last_seq or self._event.is_set()
+            if self._event.wait(timeout=min(self._WAIT_SLICE_SECONDS, remaining)):
                 return True
             with self._lock:
-                if self._seq != last_seq:
+                if self._seq != last_seq or self._event.is_set():
                     return True
 
     def clear(self) -> None:

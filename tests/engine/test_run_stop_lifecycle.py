@@ -867,10 +867,13 @@ def test_repeat_ctrl_c_does_not_upgrade_to_force_abort(tmp_path):
     with running(p):
         assert runtime.stop_mode == StopMode.NONE
         runtime._handle_signal(signal.SIGINT, None)
+        assert runtime.stop_mode == StopMode.NONE
+        assert runtime._consume_pending_signal() is True
         assert runtime.stop_mode == StopMode.DRAINING
 
         # 第二次信号仍然是 DRAINING
         runtime._handle_signal(signal.SIGINT, None)
+        assert runtime._consume_pending_signal() is True
         assert runtime.stop_mode == StopMode.DRAINING
 
 
