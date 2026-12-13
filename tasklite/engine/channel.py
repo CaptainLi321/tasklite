@@ -1028,6 +1028,9 @@ class ExecutionChannel:
                 signal_name = f"SIGNO{-exitcode}"
             message = f"Worker exited on signal {signal_name} ({exitcode}) without a result"
             annotations["signal"] = signal_name
+            if was_force_killed:
+                # 与 Windows 强杀路径对齐：POSIX 框架强杀同时保留信号与 terminated 标记。
+                annotations["terminated"] = True
         elif was_force_killed:
             message = "Worker was forcefully terminated without a result"
             annotations["terminated"] = True

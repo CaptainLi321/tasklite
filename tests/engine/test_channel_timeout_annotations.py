@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 from tasklite.engine.channel import ExecutionChannel, WorkerLaunchSpec
@@ -12,6 +13,7 @@ from tasklite.engine.launcher import (
     WorkerLauncher,
     _WorkerLaunchCancelled,
 )
+from tasklite.engine.types import JobHandle
 from tasklite.models.context import JobContext
 from tasklite.models.job import Job
 from tasklite.models.result import TaskResult
@@ -217,3 +219,50 @@ class TestTimeoutReapNoPreJoin:
             assert worker_handle.calls[-1] == ("close", None)
         finally:
             channel.close()
+
+
+class TestForceKilledAnnotationsParity:
+    """跨平台强杀结果应统一写入 terminated 标记，并与外部信号终止区分。"""
+
+    @staticmethod
+    def _dummy_handle() -> JobHandle:
+        return JobHandle(
+            job_uid="parity_task::item",
+            process=SimpleNamespace(exitcode=None),
+            timeout_at_monotonic=1.0,
+            timeout_seconds=5.0,
+            job=Job("parity_task", "item"),
+        )
+
+    def test_posix_force_kill_sets_both_signal_and_terminated(self) -> None:
+        result = ExecutionChannel._build_terminal_failure(
+            SimpleNamespace(exitcode=-9, was_force_killed=True),
+            self._dummy_handle(),
+            is_timeout=False,
+        )
+        assert result.success is False
+        assert result.annotations["signal"] == "SIGKILL"
+        assert result.annotations["terminated"] is True
+        assert result.annotations["exitcode"] == -9
+
+    def test_external_posix_signal_does_not_set_terminated(self) -> None:
+        result = ExecutionChannel._build_terminal_failure(
+            SimpleNamespace(exitcode=-9, was_force_killed=False),
+            self._dummy_handle(),
+            is_timeout=False,
+        )
+        assert result.success is False
+        assert result.annotations["signal"] == "SIGKILL"
+        assert "terminated" not in result.annotations
+        assert result.annotations["exitcode"] == -9
+
+    def test_windows_force_kill_sets_terminated_without_signal(self) -> None:
+        result = ExecutionChannel._build_terminal_failure(
+            SimpleNamespace(exitcode=1, was_force_killed=True),
+            self._dummy_handle(),
+            is_timeout=False,
+        )
+        assert result.success is False
+        assert result.annotations["terminated"] is True
+        assert "signal" not in result.annotations
+        assert result.annotations["exitcode"] == 1
