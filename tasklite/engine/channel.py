@@ -315,18 +315,50 @@ class _ExecutionSession:
     error: Exception | None = None
 
 
+@dataclass
+class _DetachedSessionResources:
+    """从会话状态表原子摘除后的待回收资源快照。"""
+
+    label: str
+    health_stop: threading.Event | None = None
+    prepared_worker: PreparedWorker | None = None
+    process: Any = None
+    reply_sender: WorkerReplySender | None = None
+    receiver: WorkerPipeReceiver | None = None
+
+
 class ExecutionChannel:
     """标准子进程执行通道深模块实现。"""
 
     _JOIN_REAP_TIMEOUT: float = 5.0
+    _DEFAULT_LINGERING_SOFT_LIMIT: int = 8
+    _LINGERING_TIMEOUT_JOIN_GRACE: float = 0.1
 
     def __init__(
         self,
         *,
         launcher: WorkerLauncher | None = None,
+        lingering_soft_limit: int | None = None,
     ) -> None:
+        if lingering_soft_limit is not None:
+            if isinstance(lingering_soft_limit, bool) or not isinstance(
+                lingering_soft_limit, int
+            ):
+                raise TypeError(
+                    "lingering_soft_limit must be an int >= 1, "
+                    f"got {type(lingering_soft_limit).__name__}"
+                )
+            if lingering_soft_limit < 1:
+                raise ValueError(
+                    f"lingering_soft_limit must be >= 1, got {lingering_soft_limit}"
+                )
         self._launcher: WorkerLauncher = (
             launcher if launcher is not None else SubprocessWorkerLauncher()
+        )
+        self._lingering_soft_limit: int = (
+            self._DEFAULT_LINGERING_SOFT_LIMIT
+            if lingering_soft_limit is None
+            else lingering_soft_limit
         )
         self._sessions_lock = threading.RLock()
         self._sessions: dict[str, _ExecutionSession] = {}
@@ -368,6 +400,31 @@ class ExecutionChannel:
             return None
         with self._sessions_lock:
             return self._sessions.get(execution_id)
+
+    @property
+    def lingering_soft_limit(self) -> int:
+        """允许并发残留的 lingering 会话软上限。"""
+        return self._lingering_soft_limit
+
+    @property
+    def lingering_count(self) -> int:
+        """当前处于 lingering 状态的会话数量。"""
+        with self._sessions_lock:
+            return sum(
+                1
+                for session in self._sessions.values()
+                if session.state is _SessionState.LINGERING
+            )
+
+    def reap_lingering_workers(self) -> None:
+        """非阻塞回收已退出的 lingering 会话。"""
+        self._reap_lingering_workers()
+
+    @property
+    def is_lingering_backpressured(self) -> bool:
+        """先尝试回收已退出 lingering 会话，再判断是否触发软上限背压。"""
+        self._reap_lingering_workers()
+        return self.lingering_count >= self._lingering_soft_limit
 
     @property
     def has_active_workers(self) -> bool:
@@ -421,10 +478,19 @@ class ExecutionChannel:
         return bool(getattr(p, "is_closed", False))
 
     @staticmethod
-    def _terminate_and_join_process(p: Any) -> None:
+    def _terminate_and_join_process(
+        p: Any,
+        *,
+        join_timeout: float | None = None,
+    ) -> None:
         """终止并等待子进程退出（不调用 close，保留 exitcode 供解码读取）。"""
         if ExecutionChannel._is_process_closed(p):
             return
+        effective_timeout = (
+            ExecutionChannel._JOIN_REAP_TIMEOUT
+            if join_timeout is None
+            else max(0.0, join_timeout)
+        )
         try:
             is_alive_fn = getattr(p, "is_alive", None)
             if callable(is_alive_fn) and is_alive_fn():
@@ -434,16 +500,20 @@ class ExecutionChannel:
         try:
             join_fn = getattr(p, "join", None)
             if callable(join_fn):
-                join_fn(timeout=ExecutionChannel._JOIN_REAP_TIMEOUT)
+                join_fn(timeout=effective_timeout)
         except Exception as e:
             logger.warning(f"Process join failed during finalize: {e}")
 
     @staticmethod
-    def _finalize_process(p: Any) -> None:
+    def _finalize_process(
+        p: Any,
+        *,
+        join_timeout: float | None = None,
+    ) -> None:
         """清理单个子进程：kill_tree + join + close（各步失败降级但留痕，不阻断收割）。"""
         if ExecutionChannel._is_process_closed(p):
             return
-        ExecutionChannel._terminate_and_join_process(p)
+        ExecutionChannel._terminate_and_join_process(p, join_timeout=join_timeout)
         try:
             process_close = getattr(p, "close", None)
             if callable(process_close):
@@ -495,23 +565,18 @@ class ExecutionChannel:
             session.error = None
             session.state = _SessionState.LINGERING
 
-    def _close_session(
-        self,
-        session: _ExecutionSession | None,
-        *,
-        finalize_process: bool = True,
-        receiver_timeout: float | None = None,
-    ) -> None:
-        """幂等关闭单个会话：停止健康探测、关闭全部管道、按需回收进程并移出状态表。"""
-        if session is None:
-            return
+    def _detach_session(self, session: _ExecutionSession) -> _DetachedSessionResources:
+        """在会话锁内原子摘除会话资源并迁至 closed 终态。"""
         with self._sessions_lock:
-            health_stop = session.health_stop
+            detached = _DetachedSessionResources(
+                label=session.session_key,
+                health_stop=session.health_stop,
+                prepared_worker=session.prepared_worker,
+                process=session.process,
+                reply_sender=session.reply_sender,
+                receiver=session.receiver,
+            )
             session.health_stop = None
-            process = session.process
-            prepared_worker = session.prepared_worker
-            reply_sender = session.reply_sender
-            receiver = session.receiver
             session.prepared_worker = None
             session.handle = None
             session.process = None
@@ -521,28 +586,172 @@ class ExecutionChannel:
             session.error = None
             session.state = _SessionState.CLOSED
             self._sessions.pop(session.session_key, None)
+        return detached
 
-        if health_stop is not None:
-            health_stop.set()
-        if prepared_worker is not None:
+    def _close_session(
+        self,
+        session: _ExecutionSession | None,
+        *,
+        finalize_process: bool = True,
+        join_timeout: float | None = None,
+        receiver_timeout: float | None = None,
+    ) -> None:
+        """幂等关闭单个会话：停止健康探测、关闭全部管道、按需回收进程并移出状态表。"""
+        if session is None:
+            return
+        detached = self._detach_session(session)
+
+        if detached.health_stop is not None:
+            detached.health_stop.set()
+        if detached.prepared_worker is not None:
             try:
-                prepared_worker.abort()
+                detached.prepared_worker.abort()
             except Exception as exc:
-                logger.error(f"Prepared worker abort warning for {session.session_key}: {exc}")
-        if finalize_process and process is not None:
-            self._finalize_process(process)
-        if reply_sender is not None:
+                logger.error(f"Prepared worker abort warning for {detached.label}: {exc}")
+        if finalize_process and detached.process is not None:
+            self._finalize_process(detached.process, join_timeout=join_timeout)
+        if detached.reply_sender is not None:
             try:
-                reply_sender.close()
+                detached.reply_sender.close()
             except Exception as exc:
-                logger.debug(f"Reply sender close warning for {session.session_key}: {exc}")
-        if receiver is not None:
+                logger.debug(f"Reply sender close warning for {detached.label}: {exc}")
+        if detached.receiver is not None:
             try:
-                receiver.close(
+                detached.receiver.close(
                     timeout=self._JOIN_REAP_TIMEOUT if receiver_timeout is None else receiver_timeout
                 )
             except Exception as exc:
-                logger.debug(f"Receiver close warning for {session.session_key}: {exc}")
+                logger.debug(f"Receiver close warning for {detached.label}: {exc}")
+
+    def _batch_close_targets(
+        self,
+        *,
+        sessions: Sequence[_ExecutionSession],
+        orphan_processes: Sequence[tuple[str, Any]] = (),
+        join_timeout: float | None = None,
+        receiver_timeout: float | None = None,
+        log_errors: bool = True,
+    ) -> None:
+        """两阶段批量回收：先并发发出 kill_tree，再在共享总 deadline 内统一 join 与关管道。"""
+        detached: list[_DetachedSessionResources] = []
+        seen_session_ids: set[int] = set()
+        for session in sessions:
+            sid = id(session)
+            if sid in seen_session_ids:
+                continue
+            seen_session_ids.add(sid)
+            detached.append(self._detach_session(session))
+        for label, process in orphan_processes:
+            if process is not None:
+                detached.append(_DetachedSessionResources(label=label, process=process))
+        if not detached:
+            return
+
+        # 第一阶段：停止健康探测、中止未放行启动、关闭回复端，并批量对全部存活进程发 kill_tree。
+        processes: list[tuple[str, Any]] = []
+        receivers: list[tuple[str, WorkerPipeReceiver]] = []
+        for item in detached:
+            if item.health_stop is not None:
+                item.health_stop.set()
+            if item.prepared_worker is not None:
+                try:
+                    item.prepared_worker.abort()
+                except Exception as exc:
+                    if log_errors:
+                        logger.error(f"Prepared worker abort warning for {item.label}: {exc}")
+            if item.reply_sender is not None:
+                try:
+                    item.reply_sender.close()
+                except Exception as exc:
+                    logger.debug(f"Reply sender close warning for {item.label}: {exc}")
+            if item.process is not None and not self._is_process_closed(item.process):
+                processes.append((item.label, item.process))
+                try:
+                    is_alive_fn = getattr(item.process, "is_alive", None)
+                    if callable(is_alive_fn) and is_alive_fn():
+                        self._kill_process(item.process)
+                except Exception as exc:
+                    logger.warning(
+                        f"Process kill failed during batch finalize for {item.label}: {exc}"
+                    )
+            if item.receiver is not None:
+                receivers.append((item.label, item.receiver))
+
+        # 第二阶段（A）：在共享总 deadline 内统一轮询 join，随后关闭全部进程句柄。
+        effective_join_timeout = (
+            self._JOIN_REAP_TIMEOUT if join_timeout is None else max(0.0, join_timeout)
+        )
+        join_deadline = time.monotonic() + effective_join_timeout
+        pending_join: list[tuple[str, Any]] = []
+        for label, proc in processes:
+            if self._is_process_closed(proc):
+                continue
+            try:
+                is_alive_fn = getattr(proc, "is_alive", None)
+                alive = bool(callable(is_alive_fn) and is_alive_fn())
+            except Exception:
+                alive = False
+            if not alive:
+                try:
+                    join_fn = getattr(proc, "join", None)
+                    if callable(join_fn):
+                        join_fn(timeout=0.0)
+                except Exception as exc:
+                    logger.warning(
+                        f"Process join failed during batch finalize for {label}: {exc}"
+                    )
+            else:
+                pending_join.append((label, proc))
+
+        while pending_join:
+            remaining = join_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            next_pending: list[tuple[str, Any]] = []
+            for label, proc in pending_join:
+                if self._is_process_closed(proc):
+                    continue
+                remaining = join_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    join_fn = getattr(proc, "join", None)
+                    if callable(join_fn):
+                        join_fn(timeout=min(0.05, remaining))
+                    is_alive_fn = getattr(proc, "is_alive", None)
+                    if callable(is_alive_fn) and is_alive_fn():
+                        next_pending.append((label, proc))
+                except Exception as exc:
+                    logger.warning(
+                        f"Process join failed during batch finalize for {label}: {exc}"
+                    )
+            pending_join = next_pending
+
+        for label, proc in processes:
+            if self._is_process_closed(proc):
+                continue
+            try:
+                process_close = getattr(proc, "close", None)
+                if callable(process_close):
+                    process_close()
+            except Exception as exc:
+                logger.warning(
+                    f"Process close failed during batch finalize for {label}: {exc}"
+                )
+
+        # 第二阶段（B）：在共享总 deadline 内以透传的 receiver_timeout 关闭全部接收端。
+        effective_receiver_timeout = (
+            self._JOIN_REAP_TIMEOUT
+            if receiver_timeout is None
+            else max(0.0, receiver_timeout)
+        )
+        receiver_deadline = time.monotonic() + effective_receiver_timeout
+        for label, receiver in receivers:
+            rem = max(0.0, receiver_deadline - time.monotonic())
+            try:
+                receiver.close(timeout=rem)
+            except Exception as exc:
+                logger.debug(f"Receiver close warning for {label}: {exc}")
 
     # ── 线性两阶段启动协议（prepare_spawn -> release_spawn / abort_spawn）──
 
@@ -834,24 +1043,6 @@ class ExecutionChannel:
                 if s.state is _SessionState.LINGERING
             ]
 
-    def _cleanup_lingering_sessions(
-        self,
-        *,
-        receiver_timeout: float = 0.5,
-        log_errors: bool = True,
-    ) -> None:
-        """回收全部处于 ``lingering`` 状态的会话，异常收敛不阻断后续清理。"""
-        for session in self._lingering_sessions():
-            try:
-                self._close_session(
-                    session,
-                    finalize_process=True,
-                    receiver_timeout=receiver_timeout,
-                )
-            except Exception as e:
-                if log_errors:
-                    logger.error(f"Error cleaning up lingering worker {session.session_key}: {e}")
-
     def _reap_lingering_workers(self) -> None:
         """非阻塞轮询已结算但残留的 lingering 会话，进程死亡后回收句柄与接收端。"""
         for session in self._lingering_sessions():
@@ -861,34 +1052,82 @@ class ExecutionChannel:
             except Exception:
                 alive = False
             if not alive:
-                self._close_session(session, finalize_process=True, receiver_timeout=0.2)
+                self._close_session(
+                    session,
+                    finalize_process=True,
+                    join_timeout=0.0,
+                    receiver_timeout=0.2,
+                )
             elif session.receiver is not None and session.receiver.eof:
                 self._close_receiver(session, timeout=0.1)
 
     def wait_for_lingering_workers(self) -> None:
-        """正常 Run 收口前等待已结算 lingering 会话退出，超时后回收残留进程。"""
-        lingering = self._lingering_sessions()
-        if not lingering:
+        """正常 Run 收口前在共享 deadline 内等待 lingering 会话退出，超时后短收尾回收。"""
+        pending = self._lingering_sessions()
+        if not pending:
             return
         deadline = time.monotonic() + self._JOIN_REAP_TIMEOUT
-        for session in lingering:
-            process = session.process
-            if process is not None:
-                remaining = deadline - time.monotonic()
+        while pending:
+            next_pending: list[_ExecutionSession] = []
+            for session in pending:
+                process = session.process
+                if process is None or self._is_process_closed(process):
+                    self._close_session(
+                        session,
+                        finalize_process=True,
+                        join_timeout=0.0,
+                        receiver_timeout=0.2,
+                    )
+                    continue
                 try:
-                    while process.is_alive() and remaining > 0:
-                        process.join(timeout=min(0.05, remaining))
-                        remaining = deadline - time.monotonic()
-                        if process.is_alive() and remaining > 0:
-                            time.sleep(min(0.01, remaining))
+                    alive = bool(process.is_alive())
                 except Exception as exc:
                     logger.warning(f"Settled worker wait failed for {session.session_key}: {exc}")
+                    alive = False
+                if not alive:
+                    self._close_session(
+                        session,
+                        finalize_process=True,
+                        join_timeout=0.0,
+                        receiver_timeout=0.2,
+                    )
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    next_pending.append(session)
+                    continue
                 try:
-                    if process.is_alive():
-                        logger.warning(f"Settled worker {session.session_key} did not exit before Run end")
-                except Exception:
-                    pass
-            self._close_session(session, finalize_process=True, receiver_timeout=0.2)
+                    process.join(timeout=min(0.05, remaining))
+                    if not process.is_alive():
+                        self._close_session(
+                            session,
+                            finalize_process=True,
+                            join_timeout=0.0,
+                            receiver_timeout=0.2,
+                        )
+                        continue
+                except Exception as exc:
+                    logger.warning(f"Settled worker wait failed for {session.session_key}: {exc}")
+                next_pending.append(session)
+            pending = next_pending
+            if pending and time.monotonic() >= deadline:
+                break
+
+        if pending:
+            for session in pending:
+                logger.warning(
+                    f"Settled worker {session.session_key} did not exit before Run end"
+                )
+            # 共享总 deadline 已耗尽：先批量 kill_tree，再以短预算收尾，避免叠加第二轮 5s join。
+            self._batch_close_targets(
+                sessions=pending,
+                join_timeout=min(
+                    self._LINGERING_TIMEOUT_JOIN_GRACE,
+                    self._JOIN_REAP_TIMEOUT,
+                ),
+                receiver_timeout=0.2,
+                log_errors=True,
+            )
 
     def reap_completed(
         self, handles: Sequence[JobHandle]
@@ -1046,32 +1285,46 @@ class ExecutionChannel:
             annotations=annotations,
         )
 
-    def cleanup_in_flight(self, handles: Sequence[JobHandle]) -> None:
-        """主循环异常退出时取消未放行启动、终止并回收所有残留与在途会话。"""
+    def cleanup_in_flight(
+        self,
+        handles: Sequence[JobHandle],
+        *,
+        receiver_timeout: float | None = None,
+    ) -> None:
+        """主循环异常退出时取消未放行启动，并两阶段批量回收全部残留与在途会话。"""
         self.cancel_pending_launches()
-        self._cleanup_lingering_sessions(receiver_timeout=0.5, log_errors=True)
-
+        sessions: list[_ExecutionSession] = list(self._lingering_sessions())
+        orphan_processes: list[tuple[str, Any]] = []
         for handle in handles:
             try:
                 handle_session = self._find_session(handle)
                 if handle_session is not None:
-                    self._close_session(handle_session, finalize_process=True)
-                else:
-                    self._finalize_process(handle.process)
+                    sessions.append(handle_session)
+                elif handle.process is not None:
+                    orphan_processes.append((handle.job_uid, handle.process))
             except Exception as e:
                 logger.error(f"Error cleaning up in-flight job {handle.job_uid}: {e}")
+        self._batch_close_targets(
+            sessions=sessions,
+            orphan_processes=orphan_processes,
+            join_timeout=self._JOIN_REAP_TIMEOUT,
+            receiver_timeout=receiver_timeout,
+            log_errors=True,
+        )
 
     def close(self) -> None:
-        """关闭通道并回收所有准备中、在途与残留会话的进程和管道资源。"""
+        """关闭通道并两阶段批量回收所有准备中、在途与残留会话的进程和管道资源。"""
         self.cancel_pending_launches()
-        self.cleanup_in_flight(self.active_handles())
+        self.cleanup_in_flight(self.active_handles(), receiver_timeout=0.5)
         with self._sessions_lock:
             remaining = list(self._sessions.values())
-        for session in remaining:
-            try:
-                self._close_session(session, finalize_process=True, receiver_timeout=0.5)
-            except Exception as e:
-                logger.error(f"Error closing remaining session {session.session_key}: {e}")
+        if remaining:
+            self._batch_close_targets(
+                sessions=remaining,
+                join_timeout=self._JOIN_REAP_TIMEOUT,
+                receiver_timeout=0.5,
+                log_errors=True,
+            )
 
 
 __all__ = [

@@ -279,13 +279,17 @@ class EngineRuntime:
     def _fill_dispatch_pool(
         self, limit: int, draining: bool
     ) -> tuple[DispatchOutcome | None, int]:
-        """相二·填池派发（仅非 DRAINING、无在途授权等待且未超单步上限）。"""
+        """相二·填池派发（仅非 DRAINING、无在途授权等待、未触及 lingering 软上限且未超单步上限）。"""
         last_outcome: DispatchOutcome | None = None
         dispatched = 0
         if not draining:
             if self._authorization.has_in_flight_authorization_wait:
                 return last_outcome, dispatched
+            if self.channel.is_lingering_backpressured:
+                return last_outcome, dispatched
             while dispatched < limit and self._session.stop_mode is StopMode.NONE:
+                if self.channel.is_lingering_backpressured:
+                    break
                 outcome = self._dispatch.dispatch_next()
                 last_outcome = outcome
                 if outcome.kind is DispatchKind.SPAWNED:
@@ -345,6 +349,7 @@ class EngineRuntime:
     def _drain_and_settle(self) -> int:
         """相一·回收在途结果并统一结算，返回本轮完成计数（无在途为 0）。"""
         if not self._in_flight:
+            self.channel.reap_lingering_workers()
             return 0
         handles = [
             h
@@ -426,6 +431,9 @@ class EngineRuntime:
                 ),
                 in_flight_wait=self._next_in_flight_wait(),
                 authorization_wait=self._authorization.has_pending_authorization,
+                lingering_backpressure=(
+                    not draining and self.channel.is_lingering_backpressured
+                ),
                 deadlock_wait=arbitration.wait_seconds,
                 should_terminate=arbitration.should_terminate,
                 deadlock_detected=arbitration.deadlock_detected,

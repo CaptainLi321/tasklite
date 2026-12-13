@@ -13,6 +13,8 @@ from .types import StopMode
 
 # 异步 authorizer 返回 None 后无外部通知入口，只复查授权决策，不扫描资源。
 AUTHORIZATION_RECHECK_SECONDS = 0.05
+# lingering 会话达到软上限暂停新派发时的有界复查间隔，避免无限等待或忙旋。
+LINGERING_RECHECK_SECONDS = 0.05
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,8 @@ class LoopFacts:
     in_flight_wait: float | None = None
     # 存在等待外部 authorizer 再次决策的执行
     authorization_wait: bool = False
+    # lingering 会话达到软上限，暂停新派发等待其退出释放
+    lingering_backpressure: bool = False
     # governor gap 裁决等待
     deadlock_wait: float = 0.0
     # governor 仲裁的独立终止信号（区别于 is_idle）
@@ -67,6 +71,8 @@ def decide_wait(facts: LoopFacts) -> WaitDecision:
         deadlines.append(max(0.0, facts.in_flight_wait))
     if facts.authorization_wait:
         deadlines.append(AUTHORIZATION_RECHECK_SECONDS)
+    if facts.lingering_backpressure:
+        deadlines.append(LINGERING_RECHECK_SECONDS)
     if deadlines:
         return WaitDecision(should_wait=True, wait_time=min(deadlines))
     if facts.has_in_flight or (not facts.has_runnable and not facts.store_empty):
@@ -78,6 +84,7 @@ def decide_wait(facts: LoopFacts) -> WaitDecision:
 
 __all__ = [
     "AUTHORIZATION_RECHECK_SECONDS",
+    "LINGERING_RECHECK_SECONDS",
     "LoopFacts",
     "WaitDecision",
     "decide_wait",
