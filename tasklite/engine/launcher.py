@@ -458,11 +458,12 @@ class WindowsManagedWorkerHandle(_BasePopenWorkerHandle):
         with self._lock:
             self._was_force_killed = True
             h_jobs = () if self._closed else self._h_jobs
-        for h_job in h_jobs:
-            try:
-                self._kernel.TerminateJobObject(h_job, _WIN_TERMINATE_EXIT_CODE)
-            except Exception as exc:
-                logger.warning(f"TerminateJobObject failed for pid={self._proc.pid}: {exc}")
+            # 非阻塞 TerminateJobObject 必须在句柄锁内完成，防止并发 close() 提前 CloseHandle 引发句柄复用误杀
+            for h_job in h_jobs:
+                try:
+                    self._kernel.TerminateJobObject(h_job, _WIN_TERMINATE_EXIT_CODE)
+                except Exception as exc:
+                    logger.warning(f"TerminateJobObject failed for pid={self._proc.pid}: {exc}")
         try:
             if self._proc.poll() is None:
                 self._proc.kill()
