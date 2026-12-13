@@ -227,6 +227,9 @@ if __name__ == "__main__":
 
 `pipeline.run()` 正常返回时调度循环已经结束，无需再调用 `pipeline.stop()`。`stop()` 专用于**在 `run()` 执行期间**由其他线程或信号处理器请求优雅排空（立刻停止新派发，等待所有在途子进程自然结算后退出；`run(install_signals=True)` 默认已自动将 `SIGINT`/`SIGTERM`/Windows `SIGBREAK` 路由至 `stop()`）。在 `run()` 之外（包括 `run()` 启动前或正常返回后）调用 `stop()` 为无操作且**不会锁存**，不影响后续新启动的 `run()`。
 
+- **不支持终端作业控制挂起（`Ctrl+Z` / `SIGTSTP`）**：主进程被挂起时单调时钟继续推进，`SIGCONT` 恢复后不补偿超时，可能触发在途作业超时；如需暂停请使用 `Ctrl+C` / `stop()` 优雅排空后重跑。
+- **POSIX 父死联动回收边界**：POSIX 下主进程异常被 `SIGKILL`/OOM 终止时，框架通过每 Worker 独立管道联动清扫进程组（与 Windows `KILL_ON_JOB_CLOSE` 对等），但 C 扩展永久持有 GIL 卡死或业务代码主动调用 `setsid()` 脱离进程组的情形不在内核覆盖范围内。
+
 实例构造时捕获主进程当前工作目录，作为该实例固定且统一的相对路径基准。`enqueue`、`ctx.spawn` 与运行期 `ctx.declare_file` 都使用该基准，不读取主进程或 worker 后来改变的工作目录；worker 改变自身 CWD 不改变子作业相对路径的含义。使用同一状态库接续执行时，应保持相同的实例路径基准；跨目录接续不在本版支持范围内。
 
 ### Handler 返回值与 TaskResult

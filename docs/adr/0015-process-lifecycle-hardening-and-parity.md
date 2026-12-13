@@ -1,6 +1,6 @@
 # 0015 跨平台进程生命周期加固与对等性修订
 
-- **状态**：**已接受，实施中**（作为对 [ADR-0011](0011-stable-interface-baseline.md) 与 [ADR-0012](0012-graph-edit-snapshot-preauth-and-platform-parity.md) §3.5 的内部契约修订）
+- **状态**：**已接受并实施**（作为对 [ADR-0011](0011-stable-interface-baseline.md) 与 [ADR-0012](0012-graph-edit-snapshot-preauth-and-platform-parity.md) §3.5 的内部契约修订）
 - **适用版本基线**：`3.0.1` → `3.1.0`
 - **公开 API 与数据库 Schema 影响**：**零公开 API 变更、零表结构变更**（保持 `user_version = 6` 与零外部依赖红线）
 

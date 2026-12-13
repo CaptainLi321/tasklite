@@ -327,7 +327,7 @@ from tasklite.models.trigger import TriggerContext
 - 启动调度循环，驱动作业派发与执行，直至队列排空或停机；**返回值保留，当前为 `None`，调用方不应依赖**（未来 3.x 可返回 `RunReport`）。
 - **参数约束**：
   - `exclude`：必须为 `Exclude` 实例或 `None`，非法类型抛出 `TaskLiteError`；
-  - `install_signals`（`bool`，默认 `True`）：是否在主线程安装优雅停机信号处理器——POSIX 监听 `SIGTERM` 与 `SIGINT`，Windows 监听 `SIGTERM`、`SIGINT` 与 `SIGBREAK`（对应 `CTRL_BREAK_EVENT`），统一路由至线程安全的 `stop()`，退出时按 LIFO 逆序恢复原处理器；无关联控制台的 Windows 纯后台服务（如 `pythonw.exe` 或 Windows Service）无法接收 `CTRL_BREAK_EVENT`，须由宿主在进程内跨线程调用 `pipeline.stop()`。
+  - `install_signals`（`bool`，默认 `True`）：是否在主线程安装优雅停机信号处理器——POSIX 监听 `SIGTERM` 与 `SIGINT`，Windows 监听 `SIGTERM`、`SIGINT` 与 `SIGBREAK`（对应 `CTRL_BREAK_EVENT`），统一路由至线程安全的 `stop()`，退出时按 LIFO 逆序恢复原处理器；无关联控制台的 Windows 纯后台服务（如 `pythonw.exe` 或 Windows Service）无法接收 `CTRL_BREAK_EVENT`，须由宿主在进程内跨线程调用 `pipeline.stop()`。**不支持终端作业控制挂起（`Ctrl+Z` / `SIGTSTP`）**：主进程被挂起时单调时钟继续推进，`SIGCONT` 恢复后不补偿超时，可能触发在途作业超时；如需暂停请使用 `Ctrl+C` / `stop()` 优雅排空后重跑。
 - **内部核心执行流程**：
   1. **状态库排他锁定**：获取 `<state_path>.lock` 单库文件锁（例如 `state.db.lock`）与写事务互斥，确保单状态库同一时刻只有一个调度实例写入；
   2. **启动崩溃恢复（Recovery）**：启动预检扫描状态库。若发现上次运行异常崩溃遗留的 `running` 状态作业，将其原子收敛为失败 Attempt 并移入 `failed` 失败档案；保留处于 `pending` 状态的待办作业，不自动接续旧执行；
@@ -335,7 +335,7 @@ from tasklite.models.trigger import TriggerContext
   4. **四相事件泵调度循环**：
      - **准入与选择（Admission & Selection）**：评估 `trigger` 规则与 `exclude` 排除规则（被排除的作业原样留队）；
      - **拓扑依赖与资源仲裁（Scheduling & Resources）**：解析 DAG 依赖，检查 `CapacityResource` 与 `IntervalResource` 可用性；
-     - **物理派发与跨平台进程树隔离（Dispatching）**：通过独立引导子进程与双单向连接握手屏障派发执行——POSIX 以 `start_new_session=True` 建立独立进程组，超时或强杀时严格先 `os.killpg(..., SIGKILL)` 后 `wait` 原子回收整棵进程组；Windows 以 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 隔离主进程控制台信号穿透，并在放行用户代码前零竞态绑定仅含 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的匿名 Job Object，确保超时、中止或主进程退出时整棵子进程树（含多层外部孙进程）被内核原子回收；
+     - **物理派发与跨平台进程树隔离（Dispatching）**：通过独立引导子进程与双单向连接握手屏障派发执行——POSIX 以 `start_new_session=True` 建立独立进程组，组长退出、超时或强杀时统一经 `os.killpg(..., SIGKILL)` 清扫整棵进程组，并在主进程异常被 `SIGKILL`/OOM 终止时通过每 Worker 独立管道联动清扫进程组（与 Windows `KILL_ON_JOB_CLOSE` 对等；但 C 扩展永久持有 GIL 卡死或业务代码主动调用 `setsid()` 脱离进程组的情形不在内核覆盖范围内）；Windows 以 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 隔离主进程控制台信号穿透，并在放行用户代码前零竞态绑定含 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` 的匿名 Job Object，确保超时、中止或主进程退出时整棵子进程树（含多层外部孙进程）被内核原子回收；
      - **结算收口（Completion）**：在独立写事务中原子提交结果、推进 Attempt 轨迹、更新游标与释放资源。
 
 #### 3. `stop() -> None`
