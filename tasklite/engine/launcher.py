@@ -64,9 +64,13 @@ _POSIX_SOCKET_PATH_LIMIT: int = 95
 # Windows 强杀 Job Object 时的退出码（如实暴露给 OS 退出码字段，不伪造 -9）。
 _WIN_TERMINATE_EXIT_CODE: int = 1
 
-# Windows Job Object 常量：仅设 KILL_ON_JOB_CLOSE，严禁 BREAKAWAY_OK。
+# Windows Job Object 常量：启用 KILL_ON_JOB_CLOSE 与 DIE_ON_UNHANDLED_EXCEPTION，严禁 BREAKAWAY_OK。
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: int = 9
+_JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: int = 0x0400
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: int = 0x2000
+_JOB_OBJECT_LIMIT_FLAGS: int = (
+    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+)
 # OpenProcess 最小无特权权限（PROCESS_SET_QUOTA | PROCESS_TERMINATE），供嵌套 Job 绑定 venv 真实子进程。
 _WIN_PROCESS_JOB_ASSIGN_ACCESS: int = 0x0100 | 0x0001
 
@@ -427,8 +431,15 @@ def _get_win_kernel() -> tuple[Any, Any]:
 
 
 def _win_os_error(action: str, err_code: int) -> OSError:
-    message = ctypes.FormatError(err_code) if hasattr(ctypes, "FormatError") else f"error {err_code}"
-    return OSError(err_code, f"{action} failed: {message}")
+    """按 Win32 错误码构造 OSError，在 Windows 上保留真实 winerror 属性。"""
+    format_error = getattr(ctypes, "FormatError", None)
+    message = format_error(err_code) if callable(format_error) else f"error {err_code}"
+    detail = f"{action} failed: {message}"
+    win_error = getattr(ctypes, "WinError", None)
+    if callable(win_error):
+        err: OSError = win_error(err_code, detail)
+        return err
+    return OSError(detail)
 
 
 class WindowsManagedWorkerHandle(_BasePopenWorkerHandle):
@@ -461,7 +472,13 @@ class WindowsManagedWorkerHandle(_BasePopenWorkerHandle):
             # 非阻塞 TerminateJobObject 必须在句柄锁内完成，防止并发 close() 提前 CloseHandle 引发句柄复用误杀
             for h_job in h_jobs:
                 try:
-                    self._kernel.TerminateJobObject(h_job, _WIN_TERMINATE_EXIT_CODE)
+                    ok = self._kernel.TerminateJobObject(h_job, _WIN_TERMINATE_EXIT_CODE)
+                    if not ok:
+                        err = _win_get_last_error()
+                        logger.warning(
+                            f"TerminateJobObject returned 0 for pid={self._proc.pid}, "
+                            f"h_job={h_job}, winerror={err}"
+                        )
                 except Exception as exc:
                     logger.warning(f"TerminateJobObject failed for pid={self._proc.pid}: {exc}")
         try:
@@ -478,7 +495,13 @@ class WindowsManagedWorkerHandle(_BasePopenWorkerHandle):
     def _release_close_resources(self, resources: Any) -> None:
         for h_job in resources:
             try:
-                self._kernel.CloseHandle(h_job)
+                ok = self._kernel.CloseHandle(h_job)
+                if not ok:
+                    err = _win_get_last_error()
+                    logger.warning(
+                        f"CloseHandle(hJob) returned 0 for pid={self._proc.pid}, "
+                        f"h_job={h_job}, winerror={err}"
+                    )
             except Exception as exc:
                 logger.warning(f"CloseHandle(hJob) failed for pid={self._proc.pid}: {exc}")
 
@@ -508,14 +531,14 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
 
     @staticmethod
     def _create_kill_on_close_job(kernel: Any, extended_limit_cls: Any) -> int:
-        """创建仅启用 KILL_ON_JOB_CLOSE（严禁 BREAKAWAY_OK）的匿名 Job Object。"""
+        """创建启用 KILL_ON_JOB_CLOSE 与 DIE_ON_UNHANDLED_EXCEPTION 的匿名 Job Object。"""
         h_job = kernel.CreateJobObjectW(None, None)
         if not h_job:
             err = _win_get_last_error()
             raise _win_os_error("CreateJobObjectW", err)
         try:
             info = extended_limit_cls()
-            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_FLAGS
             ok = kernel.SetInformationJobObject(
                 h_job,
                 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
@@ -527,7 +550,9 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
                 raise _win_os_error("SetInformationJobObject", err)
         except BaseException:
             try:
-                kernel.CloseHandle(h_job)
+                if not kernel.CloseHandle(h_job):
+                    err = _win_get_last_error()
+                    logger.warning(f"CloseHandle(hJob) returned 0 during cleanup: winerror={err}")
             except Exception:
                 pass
             raise
@@ -587,7 +612,11 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
                     raise
                 finally:
                     try:
-                        kernel.CloseHandle(h_worker_proc)
+                        if not kernel.CloseHandle(h_worker_proc):
+                            err = _win_get_last_error()
+                            logger.warning(
+                                f"CloseHandle(hWorkerProc) returned 0 for worker_pid={worker_pid}: winerror={err}"
+                            )
                     except Exception:
                         pass
 
@@ -604,11 +633,19 @@ class WindowsProcessTreeAdapter(ProcessTreeAdapter):
         except BaseException:
             for h_job in created_jobs:
                 try:
-                    kernel.TerminateJobObject(h_job, _WIN_TERMINATE_EXIT_CODE)
+                    if not kernel.TerminateJobObject(h_job, _WIN_TERMINATE_EXIT_CODE):
+                        err = _win_get_last_error()
+                        logger.warning(
+                            f"TerminateJobObject returned 0 during rollback for pid={proc.pid}: winerror={err}"
+                        )
                 except Exception:
                     pass
                 try:
-                    kernel.CloseHandle(h_job)
+                    if not kernel.CloseHandle(h_job):
+                        err = _win_get_last_error()
+                        logger.warning(
+                            f"CloseHandle(hJob) returned 0 during rollback for pid={proc.pid}: winerror={err}"
+                        )
                 except Exception:
                     pass
             self.kill_unattached(proc)

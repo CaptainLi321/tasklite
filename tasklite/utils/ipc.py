@@ -50,6 +50,9 @@ HANDSHAKE_ROLE_UPLINK = "uplink"
 HANDSHAKE_ROLE_DOWNLINK = "downlink"
 HANDSHAKE_ROLE_CANCEL = "cancel"
 _PIPE_EOF = object()
+# Windows 命名管道对端关闭时可能抛出的正常 EOF 类 winerror：
+# 109=ERROR_BROKEN_PIPE, 232=ERROR_NO_DATA, 233=ERROR_PIPE_NOT_CONNECTED
+_WIN_PIPE_EOF_ERRORS = frozenset({109, 232, 233})
 
 
 def encode_json_frame(payload: Any) -> bytes:
@@ -276,12 +279,7 @@ class WorkerPipeReceiver:
         try:
             while not self._stop.is_set():
                 try:
-                    try:
-                        ready = self._conn.poll(0.05)
-                    except BrokenPipeError as exc:
-                        if getattr(exc, "winerror", None) == 109:
-                            break
-                        raise
+                    ready = self._conn.poll(0.05)
                     if not ready:
                         continue
                     self._delivering = True
@@ -294,6 +292,8 @@ class WorkerPipeReceiver:
                 except EOFError:
                     break
                 except OSError as exc:
+                    if getattr(exc, "winerror", None) in _WIN_PIPE_EOF_ERRORS:
+                        break
                     if not self._stop.is_set():
                         self._put_item(exc)
                     break
