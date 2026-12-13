@@ -234,6 +234,15 @@ class TestForceKilledAnnotationsParity:
             job=Job("parity_task", "item"),
         )
 
+    @staticmethod
+    def _expected_sig9_name() -> str:
+        import signal
+
+        try:
+            return signal.Signals(9).name
+        except ValueError:
+            return "SIGNO9"
+
     def test_posix_force_kill_sets_both_signal_and_terminated(self) -> None:
         result = ExecutionChannel._build_terminal_failure(
             SimpleNamespace(exitcode=-9, was_force_killed=True),
@@ -241,7 +250,7 @@ class TestForceKilledAnnotationsParity:
             is_timeout=False,
         )
         assert result.success is False
-        assert result.annotations["signal"] == "SIGKILL"
+        assert result.annotations["signal"] == self._expected_sig9_name()
         assert result.annotations["terminated"] is True
         assert result.annotations["exitcode"] == -9
 
@@ -252,7 +261,7 @@ class TestForceKilledAnnotationsParity:
             is_timeout=False,
         )
         assert result.success is False
-        assert result.annotations["signal"] == "SIGKILL"
+        assert result.annotations["signal"] == self._expected_sig9_name()
         assert "terminated" not in result.annotations
         assert result.annotations["exitcode"] == -9
 

@@ -249,27 +249,30 @@ def test_execute_resets_stale_pending_signal_before_new_run() -> None:
         assert (snap.get_job("t::j1") or {}).get("status") == "succeeded"
 
 
-def test_run_notifier_sliced_wait_timeout_checks_seq() -> None:
+def test_run_notifier_sliced_wait_timeout_checks_seq(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """RunNotifier.wait() 全平台按有界切片等待，超时返回前持锁核验 seq/event。"""
+    import tasklite.engine.resource as resource_mod
+
     notifier = RunNotifier()
+    fake_now = [100.0]
+    monkeypatch.setattr(resource_mod.time, "monotonic", lambda: fake_now[0])
 
     # 长超时切片到期时若并发发生 notify（seq 递增），超时分支必须返回 True
     seq_timeout = notifier.snapshot()
-    original_event_wait = notifier._event.wait
     calls = 0
 
     def wait_then_notify_on_last_slice(timeout: float | None = None) -> bool:
         nonlocal calls
         calls += 1
+        assert timeout is not None
+        fake_now[0] += timeout
         # 模拟在最后一次切片刚超时返回 False 瞬间，另一线程完成了 notify()
-        res = original_event_wait(timeout=timeout)
         if calls >= 2:
             notifier.notify()
-        return res
+        return False
 
     notifier._event.wait = wait_then_notify_on_last_slice  # type: ignore[method-assign]
-    try:
-        assert notifier.wait(seq_timeout, timeout=0.15) is True
-        assert calls >= 2
-    finally:
-        notifier._event.wait = original_event_wait  # type: ignore[method-assign]
+    assert notifier.wait(seq_timeout, timeout=0.15) is True
+    assert calls == 2
