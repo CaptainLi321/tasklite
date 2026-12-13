@@ -13,8 +13,9 @@ MYPY := $(PYTHON) -m mypy
 help:  ## 显示所有可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-typecheck:  ## 运行 mypy 静态类型检查（配置见 pyproject.toml [tool.mypy]）
+typecheck:  ## 运行 mypy 静态类型检查（Linux 与 Windows 平台，配置见 pyproject.toml [tool.mypy]）
 	$(MYPY)
+	$(MYPY) --platform win32
 
 test:  ## 运行全部测试（含 hypothesis 属性测试；数量以 pytest --collect-only 实测为准）
 	$(PYTEST) tests/ -q -p no:cacheprovider --timeout=60
@@ -28,6 +29,7 @@ test-hypothesis:  ## 仅跑 hypothesis 属性测试
 test-matrix:  ## 多解释器矩阵冒烟 + mypy 静态类型检查（遍历本地 3.10..3.14 执行快速测试与类型提示求值冒烟）
 	@echo "=== Running mypy static type check ==="
 	$(MYPY)
+	$(MYPY) --platform win32
 	@for py in python3.10 python3.11 python3.12 python3.13 python3.14; do \
 		if command -v $$py >/dev/null 2>&1; then \
 			echo "=== Testing import, typing & multi-process E2E with $$py ==="; \
