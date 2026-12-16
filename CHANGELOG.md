@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [3.0.3] - 2026-12-16
+
+### 文档
+
+- 重写 `README.md`：移除与其他项目的对比表格，改用「保证 / 机制」与显性设计边界正面阐述定位；前置快速上手示例（展示 `FileSpec.from_output` 具名产物传递），补全「运行、中断与重跑」情形表、`Task / Job / Attempt` 三层表与四种 `Trigger` 真值表；修正 `snap.report(baseline=...)` 调用形态、崩溃恢复语义、CLI 必填参数、`wrappers.*` 稳定性声明与 macOS 支持口径。
+
 ## [3.0.2] - 2026-12-14
 
 跨平台进程生命周期加固与对等性修订（[ADR-0015](docs/adr/0015-process-lifecycle-hardening-and-parity.md)），零公开 API 变更、零数据库 Schema 变更（保持 SQLite Schema 6）。
