@@ -880,7 +880,7 @@ class TestCompositeWaitSemantics:
             with StateSnapshot.open(p) as snap:
                 rec = snap.get_job("work::j1")
                 assert rec is not None and rec["status"] == "succeeded"
-            # 第二次等待（wake 后重查）必须为有限剩余定时，而非无限等待或任务执行超时
+            # 第二次等待（wake 后重查）必须为有限剩余定时，而非无限等待或作业执行超时
             assert len(observed_waits) >= 2
             second_wait = observed_waits[1]
             assert second_wait is not None and 0.0 < second_wait <= 0.30
@@ -1122,3 +1122,219 @@ class TestLifecycleAcrossRunsAndClose:
             assert spy.runtimes[0].closed is False
 
         assert spy.runtimes[0].closed is True
+
+
+# ── 9. 资源等待与下游依赖 / Exclude / 依赖环交互 ────────────────────────
+
+
+class _EventGateRuntime(ResourceRuntime):
+    """测试辅助：初始暂不可用（wait_seconds=None），调用 signal_ready() 后变为可用并 wake()。"""
+
+    def __init__(self, wake: Callable[[], None]) -> None:
+        self._wake = wake
+        self._ready = False
+        self.queries = 0
+
+    def can_acquire(self, amount: float) -> Availability:
+        self.queries += 1
+        if self._ready:
+            return Availability.available()
+        return Availability.unavailable()
+
+    def acquire(self, amount: float) -> None:
+        pass
+
+    def release(self, amount: float) -> None:
+        pass
+
+    def signal_ready(self) -> None:
+        self._ready = True
+        self._wake()
+
+
+class _EventGateResource(Resource):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.rt: _EventGateRuntime | None = None
+
+    def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
+        self.rt = _EventGateRuntime(wake)
+        return self.rt
+
+
+class TestResourceWaitWithDownstreamDependencies:
+    """上游等待事件型或复合资源且存在下游依赖时，不得误触 0.5s 缺口轮询或全队列熔断。"""
+
+    def test_event_wait_with_downstream_dependency_does_not_deadlock_or_poll(self):
+        gate = _EventGateResource("gate")
+        with TaskLite(MemoryBackend()) as p:
+            p.register_resource(gate)
+            p.register_task(Task("upstream", _ok_handler, resources={"gate": 1.0}))
+            p.register_task(Task("downstream", _ok_handler))
+            p.enqueue(Job("upstream", "a"))
+            p.enqueue(Job("downstream", "b", depends_on=["upstream::a"]))
+
+            first_wait = threading.Event()
+            observed_waits: list[float | None] = []
+
+            def _on_wait(timeout: float | None) -> None:
+                observed_waits.append(timeout)
+                first_wait.set()
+
+            def _run() -> None:
+                with in_process_workers(p), observe_wait(p, _on_wait):
+                    p.run(install_signals=False)
+
+            t = threading.Thread(target=_run)
+            t.start()
+            assert first_wait.wait(5.0)
+            # 必须直接进入无限等待（None），而非 0.5s 缺口重试轮询
+            assert observed_waits[0] is None
+            assert gate.rt is not None and gate.rt.queries == 1
+            with StateSnapshot.open(p) as snap:
+                up_rec = snap.get_job("upstream::a")
+                dn_rec = snap.get_job("downstream::b")
+                assert up_rec is not None and up_rec["status"] == "pending"
+                assert dn_rec is not None and dn_rec["status"] == "pending"
+
+            gate.rt.signal_ready()
+            t.join(timeout=5.0)
+            assert not t.is_alive()
+
+            with StateSnapshot.open(p) as snap:
+                up_rec = snap.get_job("upstream::a")
+                dn_rec = snap.get_job("downstream::b")
+                assert up_rec is not None and up_rec["status"] == "succeeded"
+                assert dn_rec is not None and dn_rec["status"] == "succeeded"
+
+    def test_composite_inf_wait_with_downstream_dependency_zero_spurious_wake(self):
+        class TimedRuntime(ResourceRuntime):
+            def __init__(self, initial_wait: float) -> None:
+                self._deadline = time.monotonic() + initial_wait
+                self.queries = 0
+
+            def set_remaining(self, seconds: float) -> None:
+                self._deadline = time.monotonic() + seconds
+
+            def can_acquire(self, amount: float) -> Availability:
+                self.queries += 1
+                remaining = self._deadline - time.monotonic()
+                if remaining <= 0:
+                    return Availability.available()
+                return Availability.unavailable(wait_seconds=remaining)
+
+            def acquire(self, amount: float) -> None:
+                pass
+
+            def release(self, amount: float) -> None:
+                pass
+
+        class TimedResource(Resource):
+            def __init__(self, name: str, initial_wait: float) -> None:
+                super().__init__(name)
+                self._initial_wait = initial_wait
+                self.rt: TimedRuntime | None = None
+
+            def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
+                self.rt = TimedRuntime(self._initial_wait)
+                return self.rt
+
+        timed = TimedResource("timed", initial_wait=0.05)
+        event = _EventGateResource("event")
+        with TaskLite(MemoryBackend()) as p:
+            p.register_resource(timed)
+            p.register_resource(event)
+            p.register_task(
+                Task("upstream", _ok_handler, resources={"timed": 1.0, "event": 1.0})
+            )
+            p.register_task(Task("downstream", _ok_handler))
+            p.enqueue(Job("upstream", "a"))
+            p.enqueue(Job("downstream", "b", depends_on=["upstream::a"]))
+
+            first_wait = threading.Event()
+            observed_waits: list[float | None] = []
+
+            def _on_wait(timeout: float | None) -> None:
+                observed_waits.append(timeout)
+                first_wait.set()
+
+            def _run() -> None:
+                with in_process_workers(p), observe_wait(p, _on_wait):
+                    p.run(install_signals=False)
+
+            t = threading.Thread(target=_run)
+            t.start()
+            assert first_wait.wait(5.0)
+            assert observed_waits[0] is None
+            # 超过 timed 初始 0.05s 仍不提前空醒，也不落入 0.5s 缺口轮询
+            time.sleep(0.12)
+            assert timed.rt is not None and timed.rt.queries == 1
+
+            timed.rt.set_remaining(0.15)
+            assert event.rt is not None
+            event.rt.signal_ready()
+            t.join(timeout=5.0)
+            assert not t.is_alive()
+
+            with StateSnapshot.open(p) as snap:
+                assert (snap.get_job("upstream::a") or {}).get("status") == "succeeded"
+                assert (snap.get_job("downstream::b") or {}).get("status") == "succeeded"
+            assert len(observed_waits) >= 2
+            second_wait = observed_waits[1]
+            assert second_wait is not None and 0.0 < second_wait <= 0.25
+
+    def test_event_wait_with_downstream_coexists_with_exclude_and_real_cycle(self):
+        from tasklite.selection import Exclude
+
+        gate = _EventGateResource("gate")
+        with TaskLite(MemoryBackend()) as p:
+            p.register_resource(gate)
+            p.register_task(Task("upstream", _ok_handler, resources={"gate": 1.0}))
+            p.register_task(Task("downstream", _ok_handler))
+            p.register_task(Task("excluded", _ok_handler))
+            p.register_task(Task("cyc", _ok_handler))
+
+            p.enqueue(Job("upstream", "a"))
+            p.enqueue(Job("downstream", "b", depends_on=["upstream::a"]))
+            p.enqueue(Job("excluded", "e"))
+            # 经公开 API 构造独立依赖环（cyc::c1 <-> cyc::c2）：
+            # 必须被立即熔断，同时不得破坏等待中的 upstream->downstream 链
+            p.enqueue(Job("cyc", "c1"))
+            p.enqueue(Job("cyc", "c2", depends_on=["cyc::c1"]))
+            with p.edit(apply=True) as tx:
+                tx.replace("cyc::c1", Job("cyc", "c1"), status="succeeded")
+            p.enqueue(Job("cyc", "c1", depends_on=["cyc::c2"]))
+
+            wait_entered = threading.Event()
+            observed_waits: list[float | None] = []
+
+            def _on_wait(timeout: float | None) -> None:
+                observed_waits.append(timeout)
+                wait_entered.set()
+
+            def _run() -> None:
+                with in_process_workers(p), observe_wait(p, _on_wait):
+                    p.run(exclude=Exclude(task_type="excluded"), install_signals=False)
+
+            t = threading.Thread(target=_run)
+            t.start()
+            assert wait_entered.wait(5.0)
+            assert observed_waits[0] is None
+
+            # 真实依赖环已被熔断，而等待资源的链与被排除作业均保持 pending
+            with StateSnapshot.open(p) as snap:
+                assert (snap.get_job("cyc::c1") or {}).get("status") == "failed"
+                assert (snap.get_job("cyc::c2") or {}).get("status") == "failed"
+                assert (snap.get_job("upstream::a") or {}).get("status") == "pending"
+                assert (snap.get_job("downstream::b") or {}).get("status") == "pending"
+                assert (snap.get_job("excluded::e") or {}).get("status") == "pending"
+
+            assert gate.rt is not None
+            gate.rt.signal_ready()
+            t.join(timeout=5.0)
+            assert not t.is_alive()
+
+            with StateSnapshot.open(p) as snap:
+                assert (snap.get_job("upstream::a") or {}).get("status") == "succeeded"
+                assert (snap.get_job("downstream::b") or {}).get("status") == "succeeded"
+                assert (snap.get_job("excluded::e") or {}).get("status") == "pending"

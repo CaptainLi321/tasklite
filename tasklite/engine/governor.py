@@ -284,7 +284,12 @@ class DeadlockGovernor:
                 )
             else:
                 cycle_uids = store.state.find_dependency_cycles()
-            if cycle_uids or facts.min_wait == float("inf"):
+            # 仅在存在真实依赖环，或无资源等待者却无限停摆时才进入死锁归因；
+            # 若存在等待外部事件/复合资源的作业，交由后续 has_resource_waiters 分支正常等待，
+            # 避免无环 DAG 在上游等待事件资源时误触 0.5s 缺口轮询与全队列熔断。
+            if cycle_uids or (
+                facts.min_wait == float("inf") and not facts.has_resource_waiters
+            ):
                 if cycle_uids:
                     logger.error(
                         f"Deadlock detected during wait: dependency cycle "

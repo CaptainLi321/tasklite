@@ -96,9 +96,8 @@ class TaskLite:
             self._cleanup_failed_init()
             raise
 
-    def _cleanup_failed_init(self) -> None:
-        """初始化失败时释放本次创建的资源，不删除原有数据库文件。"""
-        self._closed = True
+    def _close_components(self) -> None:
+        """依次容错关闭资源运行时、执行通道、运行期与后端句柄。"""
         if hasattr(self, "_resources") and self._resources is not None:
             try:
                 self._resources.close_all()
@@ -119,6 +118,11 @@ class TaskLite:
                 self._backend_handle.close()
             except Exception:
                 pass
+
+    def _cleanup_failed_init(self) -> None:
+        """初始化失败时释放本次创建的资源，不删除原有数据库文件。"""
+        self._closed = True
+        self._close_components()
 
     def __enter__(self) -> TaskLite:
         if self._closed:
@@ -140,26 +144,7 @@ class TaskLite:
         if self._closed:
             return
         self._closed = True
-        if hasattr(self, "_resources") and self._resources is not None:
-            try:
-                self._resources.close_all()
-            except Exception:
-                pass
-        if hasattr(self, "_channel") and self._channel is not None:
-            try:
-                self._channel.close()
-            except Exception:
-                pass
-        if hasattr(self, "_runtime") and self._runtime is not None:
-            try:
-                self._runtime.close()
-            except Exception:
-                pass
-        if self._backend_handle is not None:
-            try:
-                self._backend_handle.close()
-            except Exception:
-                pass
+        self._close_components()
 
     # ── 构造期装配分区 ────────────────────────────────────────────
 

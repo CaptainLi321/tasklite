@@ -22,16 +22,20 @@ def _validate_resource_name(name: str) -> str:
     return name
 
 
+def _validate_positive_finite_float(value: float, field_name: str) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise TaskLiteError(
+            f"{field_name} must be a number, got {type(value).__name__}"
+        )
+    if not math.isfinite(value) or value <= 0:
+        raise TaskLiteError(
+            f"{field_name} must be finite and > 0, got {value!r}"
+        )
+    return float(value)
+
+
 def _validate_interval_seconds(interval_seconds: float) -> float:
-    if not isinstance(interval_seconds, (int, float)) or isinstance(interval_seconds, bool):
-        raise TaskLiteError(
-            f"interval_seconds must be a number, got {type(interval_seconds).__name__}"
-        )
-    if not math.isfinite(interval_seconds) or interval_seconds <= 0:
-        raise TaskLiteError(
-            f"interval_seconds must be finite and > 0, got {interval_seconds!r}"
-        )
-    return float(interval_seconds)
+    return _validate_positive_finite_float(interval_seconds, "interval_seconds")
 
 
 def _validate_capacity(capacity: float) -> float:
@@ -51,11 +55,7 @@ def _validate_wait_seconds(wait_seconds: float | None) -> float | None:
         raise TaskLiteError(
             f"wait_seconds must be a number or None, got {type(wait_seconds).__name__}"
         )
-    if not math.isfinite(wait_seconds) or wait_seconds <= 0:
-        raise TaskLiteError(
-            f"wait_seconds must be finite and > 0, got {wait_seconds!r}"
-        )
-    return float(wait_seconds)
+    return _validate_positive_finite_float(wait_seconds, "wait_seconds")
 
 
 def _validate_reason(reason: str | None) -> str | None:
