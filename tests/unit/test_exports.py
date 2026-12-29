@@ -208,20 +208,67 @@ class TestMainSurfaceExports:
         assert not hasattr(backend, "SQLiteStateBackend")
         assert not hasattr(backend, "InMemoryStateBackend")
         assert "sqlite3" not in _imported_module_names(PACKAGE_ROOT / "backend" / "__init__.py")
-        assert resource.__all__ == ["CapacityResource", "IntervalResource"]
+        assert resource.__all__ == [
+            "Availability",
+            "CapacityResource",
+            "IntervalResource",
+            "Resource",
+            "ResourceRuntime",
+        ]
         assert selection.__all__ == ["Exclude"]
+        assert hasattr(resource, "Availability")
         assert hasattr(resource, "CapacityResource")
         assert hasattr(resource, "IntervalResource")
-        assert not hasattr(resource, "Resource")
+        assert hasattr(resource, "Resource")
+        assert hasattr(resource, "ResourceRuntime")
         assert hasattr(selection, "Exclude")
+
+    def test_resource_final_annotations(self):
+        """Availability / CapacityResource / IntervalResource 为 @final，Resource / ResourceRuntime 可继承。"""
+        from tasklite.resource import (
+            Availability,
+            CapacityResource,
+            IntervalResource,
+            Resource,
+            ResourceRuntime,
+        )
+
+        # AST 检查确保在 Python 3.10+ 均锁定 @final 装饰器契约
+        tree = ast.parse((PACKAGE_ROOT / "resource.py").read_text(encoding="utf-8"))
+        class_decorators: dict[str, set[str]] = {}
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                names = {
+                    dec.id
+                    for dec in node.decorator_list
+                    if isinstance(dec, ast.Name)
+                } | {
+                    dec.attr
+                    for dec in node.decorator_list
+                    if isinstance(dec, ast.Attribute)
+                }
+                class_decorators[node.name] = names
+
+        for final_name in ("Availability", "CapacityResource", "IntervalResource"):
+            assert "final" in class_decorators[final_name], f"{final_name} 必须标注 @final"
+        for base_name in ("Resource", "ResourceRuntime"):
+            assert "final" not in class_decorators[base_name], f"{base_name} 不得标注 @final"
+
+        if sys.version_info >= (3, 11):
+            for cls in (Availability, CapacityResource, IntervalResource):
+                assert getattr(cls, "__final__", False) is True
+            for cls in (Resource, ResourceRuntime):
+                assert getattr(cls, "__final__", False) is False
 
     def test_non_core_and_deleted_symbols_not_in_root(self):
         import tasklite as tasklite_pkg
 
         banned_from_root = [
+            "Availability",
             "CapacityResource",
             "IntervalResource",
             "Resource",
+            "ResourceRuntime",
             "Exclude",
             "Selection",
             "Skip",
@@ -374,7 +421,7 @@ class TestMainSurfaceExports:
             parse_job_uid,
         )
         from tasklite.edit import EditTransaction
-        from tasklite.resource import CapacityResource, IntervalResource
+        from tasklite.resource import CapacityResource, IntervalResource, Resource
         from tasklite.selection import Exclude
 
         pos_only_cases = [
@@ -399,6 +446,7 @@ class TestMainSurfaceExports:
             (TaskLite.register_resource, ["resource"]),
             (TaskLite.register_task, ["task"]),
             (TaskLite.register_trigger, ["name", "fn"]),
+            (Resource.__init__, ["name"]),
             (CapacityResource.__init__, ["name"]),
             (IntervalResource.__init__, ["name"]),
         ]
@@ -451,6 +499,7 @@ class TestMainSurfaceExports:
         from types import MappingProxyType
         from tasklite import Job, Task, TaskLiteError, TaskResult
         from tasklite.edit import EditTransaction
+        from tasklite.resource import Availability
         from tasklite.testing import fake_ctx
 
         job = Job("work", "1", timeout_seconds=15)
@@ -478,6 +527,9 @@ class TestMainSurfaceExports:
 
         with pytest.raises(TaskLiteError, match="cannot be instantiated directly"):
             EditTransaction()
+
+        with pytest.raises(TaskLiteError, match="cannot be instantiated directly"):
+            Availability()
 
     def test_stable_public_signature_types_are_importable(self):
         """稳定公开签名中的所有非内置具名类型均可从某个稳定模块的 __all__ 导入。"""
@@ -526,6 +578,7 @@ class TestMainSurfaceExports:
             tasklite.JobContext,
             tasklite.StateSnapshot,
             tasklite.edit.EditTransaction,
+            tasklite.resource.Availability,
         }
         allowed_non_stable_types = {TriggerContext}
 
@@ -618,10 +671,17 @@ class TestMainSurfaceExports:
             TaskLite,
         )
         from tasklite.edit import EditTransaction
-        from tasklite.resource import CapacityResource, IntervalResource
+        from tasklite.resource import (
+            Availability,
+            CapacityResource,
+            IntervalResource,
+            Resource,
+            ResourceRuntime,
+        )
 
         P_POS = inspect.Parameter.POSITIONAL_ONLY
         P_KW = inspect.Parameter.KEYWORD_ONLY
+        P_POS_KW = inspect.Parameter.POSITIONAL_OR_KEYWORD
 
         expected_signatures: dict[Any, list[tuple[str, inspect._ParameterKind]]] = {
             TaskLite.__init__: [("backend", P_POS), ("max_workers", P_KW)],
@@ -681,8 +741,19 @@ class TestMainSurfaceExports:
                 ("status", P_KW),
             ],
             EditTransaction.diff: [],
+            Availability.available: [],
+            Availability.unavailable: [("wait_seconds", P_KW)],
+            Availability.impossible: [("reason", P_POS_KW)],
+            Resource.__init__: [("name", P_POS)],
+            Resource.open: [("wake", P_KW)],
+            ResourceRuntime.can_acquire: [("amount", P_POS_KW)],
+            ResourceRuntime.acquire: [("amount", P_POS_KW)],
+            ResourceRuntime.release: [("amount", P_POS_KW)],
+            ResourceRuntime.close: [],
             CapacityResource.__init__: [("name", P_POS), ("capacity", P_KW)],
+            CapacityResource.open: [("wake", P_KW)],
             IntervalResource.__init__: [("name", P_POS), ("interval_seconds", P_KW)],
+            IntervalResource.open: [("wake", P_KW)],
         }
 
         for fn, expected in expected_signatures.items():

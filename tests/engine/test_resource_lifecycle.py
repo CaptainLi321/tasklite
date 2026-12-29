@@ -24,13 +24,14 @@ from tasklite import (
 )
 from tasklite.engine.resource import (
     IntervalLimiter as _InternalIntervalResource,
-    ResourceRuntime as Resource,
-    ResourceQueryResult,
     RunNotifier,
 )
 from tasklite.resource import (
+    Availability,
     CapacityResource,
     IntervalResource,
+    Resource,
+    ResourceRuntime,
 )
 from tasklite._testing_internal import get_resource, inject_resource
 from tasklite.testing import in_process_workers, observe_wait
@@ -122,9 +123,28 @@ def test_check_to_wait_race_does_not_lose_notification():
 
 def test_extra_notification_wakes_earlier_than_timer(tmp_path):
     """额外通知可早于原计时唤醒。"""
+    class WakeableIntervalRuntime(_InternalIntervalResource):
+        def __init__(self, name: str, interval_seconds: float, wake) -> None:
+            super().__init__(name, interval_seconds=interval_seconds)
+            self._wake = wake
+
+        def reset_and_wake(self) -> None:
+            self.next_available = time.monotonic()
+            self._wake()
+
+    class WakeableIntervalResource(Resource):
+        def __init__(self, name: str, interval_seconds: float) -> None:
+            super().__init__(name)
+            self._interval_seconds = interval_seconds
+            self.runtime: WakeableIntervalRuntime | None = None
+
+        def open(self, *, wake) -> ResourceRuntime:
+            self.runtime = WakeableIntervalRuntime(self.name, self._interval_seconds, wake)
+            return self.runtime
+
+    gate = WakeableIntervalResource("gate", interval_seconds=100.0)
     p = TaskLite(MemoryBackend(), max_workers=2)
-    p.register_resource(IntervalResource("gate", interval_seconds=100.0))
-    res = get_resource(p, "gate")
+    p.register_resource(gate)
     p.register_task(Task("fast", _fast_handler, resources={"gate": 1.0}))
 
     p.enqueue(Job("fast", "j1"))
@@ -144,9 +164,9 @@ def test_extra_notification_wakes_earlier_than_timer(tmp_path):
         time.sleep(0.01)
     assert (StateSnapshot.open(p).get_job("fast::j1") or {}).get("status") == "succeeded"
 
-    # 此时 j2 需等待 100s。外部提前放行（重设 next_available 并通知唤醒）
-    res.next_available = time.monotonic()
-    res.notify()
+    # 此时 j2 需等待 100s。外部提前放行并经 wake() 通知唤醒
+    assert gate.runtime is not None
+    gate.runtime.reset_and_wake()
 
     # 主循环应早于 100s（< 2s）被提前唤醒并完成 j2
     deadline = time.monotonic() + 5.0
@@ -167,7 +187,7 @@ def test_long_wait_uses_single_deadline_without_resource_polling(tmp_path):
             self.queries = 0
             self.queried = threading.Event()
 
-        def can_acquire(self, amount: float) -> ResourceQueryResult:
+        def can_acquire(self, amount: float) -> Availability:
             self.queries += 1
             self.queried.set()
             return super().can_acquire(amount)
@@ -205,16 +225,16 @@ def test_long_wait_uses_single_deadline_without_resource_polling(tmp_path):
 
 def test_unknown_wait_time_not_treated_as_impossible(tmp_path):
     """无恢复时间不能被当永久不可满足：等待外部状态变更通知，不误判死锁/失败。"""
-    class ExternalNotifierResource(Resource):
-        def __init__(self, name: str):
-            super().__init__(name)
+    class ExternalNotifierRuntime(ResourceRuntime):
+        def __init__(self, wake) -> None:
+            self._wake = wake
             self.ready = False
 
-        def can_acquire(self, amount: float) -> ResourceQueryResult:
+        def can_acquire(self, amount: float) -> Availability:
             if self.ready:
-                return ResourceQueryResult(is_available=True, wait_seconds=0.0)
+                return Availability.available()
             # 无恢复时间，等待通知
-            return ResourceQueryResult(is_available=False, wait_seconds=None, is_impossible=False)
+            return Availability.unavailable()
 
         def acquire(self, amount: float) -> None:
             pass
@@ -222,8 +242,22 @@ def test_unknown_wait_time_not_treated_as_impossible(tmp_path):
         def release(self, amount: float) -> None:
             pass
 
+        def mark_ready(self) -> None:
+            self.ready = True
+            self._wake()
+
+    class ExternalNotifierResource(Resource):
+        def __init__(self, name: str) -> None:
+            super().__init__(name)
+            self.runtime: ExternalNotifierRuntime | None = None
+
+        def open(self, *, wake) -> ResourceRuntime:
+            self.runtime = ExternalNotifierRuntime(wake)
+            return self.runtime
+
     p = TaskLite(MemoryBackend(), max_workers=2)
     ext_res = ExternalNotifierResource("ext")
+    p.register_resource(ext_res)
     p.register_task(Task("fast", _fast_handler, resources={"ext": 1.0}))
     p.enqueue(Job("fast", "j1"))
 
@@ -237,23 +271,22 @@ def test_unknown_wait_time_not_treated_as_impossible(tmp_path):
         with in_process_workers(p), observe_wait(p, _on_wait):
             p.run(install_signals=False)
 
-    with inject_resource(p, "ext", ext_res):
-        run_thread = threading.Thread(target=_run)
-        run_thread.start()
+    run_thread = threading.Thread(target=_run)
+    run_thread.start()
 
-        # 处于暂不可用且无恢复时间，不能被推断为死锁或失败
-        assert wait_entered.wait(5.0)
-        assert (StateSnapshot.open(p).get_job("fast::j1") or {}).get("status") != "failed"
+    # 处于暂不可用且无恢复时间，不能被推断为死锁或失败
+    assert wait_entered.wait(5.0)
+    assert (StateSnapshot.open(p).get_job("fast::j1") or {}).get("status") != "failed"
 
-        # 外部状态就绪并触发通知
-        ext_res.ready = True
-        ext_res.notify()
+    # 外部状态就绪并触发通知
+    assert ext_res.runtime is not None
+    ext_res.runtime.mark_ready()
 
-        deadline = time.monotonic() + 5.0
-        while (StateSnapshot.open(p).get_job("fast::j1") or {}).get("status") != "succeeded" and time.monotonic() < deadline:
-            time.sleep(0.01)
+    deadline = time.monotonic() + 5.0
+    while (StateSnapshot.open(p).get_job("fast::j1") or {}).get("status") != "succeeded" and time.monotonic() < deadline:
+        time.sleep(0.01)
 
-        run_thread.join(timeout=5.0)
+    run_thread.join(timeout=5.0)
     assert (StateSnapshot.open(p).get_job("fast::j1") or {}).get("status") == "succeeded"
 
 
@@ -281,8 +314,8 @@ def test_impossible_resource_fails_job_without_unexecuted_attempt(tmp_path):
 
 def test_resource_exception_fails_run(tmp_path):
     """查询/获取/释放异常使 Run 失败（框架级故障）。"""
-    class BadQueryResource(Resource):
-        def can_acquire(self, amount: float) -> ResourceQueryResult:
+    class BadQueryResource(ResourceRuntime):
+        def can_acquire(self, amount: float) -> Availability:
             raise RuntimeError("query exploded")
 
         def acquire(self, amount: float) -> None:
@@ -295,13 +328,13 @@ def test_resource_exception_fails_run(tmp_path):
     p.register_task(Task("fast", _fast_handler, resources={"bad_q": 1.0}))
     p.enqueue(Job("fast", "j1"))
 
-    with inject_resource(p, "bad_q", BadQueryResource("bad_q")):
+    with inject_resource(p, "bad_q", BadQueryResource()):
         with pytest.raises(RuntimeError, match="query exploded"):
             p.run(install_signals=False)
 
-    class BadAcquireResource(Resource):
-        def can_acquire(self, amount: float) -> ResourceQueryResult:
-            return ResourceQueryResult(is_available=True)
+    class BadAcquireResource(ResourceRuntime):
+        def can_acquire(self, amount: float) -> Availability:
+            return Availability.available()
 
         def acquire(self, amount: float) -> None:
             raise RuntimeError("acquire exploded")
@@ -313,13 +346,13 @@ def test_resource_exception_fails_run(tmp_path):
     p2.register_task(Task("fast", _fast_handler, resources={"bad_acq": 1.0}))
     p2.enqueue(Job("fast", "j2"))
 
-    with inject_resource(p2, "bad_acq", BadAcquireResource("bad_acq")):
+    with inject_resource(p2, "bad_acq", BadAcquireResource()):
         with pytest.raises(RuntimeError, match="acquire exploded"):
             p2.run(install_signals=False)
 
-    class BadReleaseResource(Resource):
-        def can_acquire(self, amount: float) -> ResourceQueryResult:
-            return ResourceQueryResult(is_available=True)
+    class BadReleaseResource(ResourceRuntime):
+        def can_acquire(self, amount: float) -> Availability:
+            return Availability.available()
 
         def acquire(self, amount: float) -> None:
             pass
@@ -331,7 +364,7 @@ def test_resource_exception_fails_run(tmp_path):
     p3.register_task(Task("fast", _fast_handler, resources={"bad_rel": 1.0}))
     p3.enqueue(Job("fast", "j3"))
 
-    with inject_resource(p3, "bad_rel", BadReleaseResource("bad_rel")):
+    with inject_resource(p3, "bad_rel", BadReleaseResource()):
         with pytest.raises(RuntimeError, match="release exploded"):
             p3.run(install_signals=False)
 

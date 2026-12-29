@@ -19,10 +19,11 @@ from .models.trigger import BUILTIN_TRIGGER_FUNCTIONS, TriggerContext
 from .engine.channel import ExecutionChannel
 from .engine.config import RunConfig
 from .engine.governor import DeadlockGovernor
-from .engine.resource import CapacityLimiter, ResourceManager, adapt_resource
+from .engine.resource import CapacityLimiter, ResourceManager
 from .resource import (
-    CapacityResource as PublicCapacityResource,
-    IntervalResource as PublicIntervalResource,
+    Resource,
+    ResourceRuntime,
+    _validate_resource_name,
 )
 from .engine.runtime import EngineRuntime
 from .engine.types import ExecutionOptions, is_importing_mp_main
@@ -98,6 +99,11 @@ class TaskLite:
     def _cleanup_failed_init(self) -> None:
         """初始化失败时释放本次创建的资源，不删除原有数据库文件。"""
         self._closed = True
+        if hasattr(self, "_resources") and self._resources is not None:
+            try:
+                self._resources.close_all()
+            except Exception:
+                pass
         if hasattr(self, "_channel") and self._channel is not None:
             try:
                 self._channel.close()
@@ -134,6 +140,11 @@ class TaskLite:
         if self._closed:
             return
         self._closed = True
+        if hasattr(self, "_resources") and self._resources is not None:
+            try:
+                self._resources.close_all()
+            except Exception:
+                pass
         if hasattr(self, "_channel") and self._channel is not None:
             try:
                 self._channel.close()
@@ -157,7 +168,9 @@ class TaskLite:
         """资源管理器装配：注入 Task 默认资源读口与 worker 容量资源。"""
         resources = ResourceManager(tasks=tasks)
         resources[WORKER_RESOURCE] = CapacityLimiter(
-            WORKER_RESOURCE, capacity=float(max_workers)
+            WORKER_RESOURCE,
+            capacity=float(max_workers),
+            wake=resources.make_wake_callback(),
         )
         return resources
 
@@ -224,29 +237,40 @@ class TaskLite:
 
     def register_resource(
         self,
-        resource: PublicCapacityResource | PublicIntervalResource,
+        resource: Resource,
         /,
     ) -> None:
-        """注册一个官方内置资源配置（CapacityResource 或 IntervalResource）。
+        """注册一个资源配置（内置或自定义 Resource 子类）。
 
-        同名资源重复注册明确拒绝，内部 worker 容量不能通过资源注册覆盖，
-        最大并发只通过 max_workers 配置。
+        所有前置校验在调用 ``open()`` 之前完成以防泄漏；同名资源重复注册明确拒绝，
+        内部 worker 容量不能通过资源注册覆盖，最大并发只通过 max_workers 配置。
         """
         self._ensure_active("register_resource")
-        adapted = adapt_resource(resource)
-        if adapted.name.startswith("__"):
-            if adapted.name == WORKER_RESOURCE:
+        if not isinstance(resource, Resource):
+            raise TaskLiteError(
+                f"register_resource expects a Resource instance, "
+                f"got {type(resource).__name__}"
+            )
+        name = _validate_resource_name(resource.name)
+        if name.startswith("__"):
+            if name == WORKER_RESOURCE:
                 raise TaskLiteError(
                     f"Cannot register internal worker resource {WORKER_RESOURCE!r}; "
                     f"worker concurrency must be configured via max_workers."
                 )
             raise TaskLiteError(
-                f"Cannot register resource {adapted.name!r}: "
+                f"Cannot register resource {name!r}: "
                 f"resource names starting with '__' are reserved for framework internals."
             )
-        if adapted.name in self._resources:
-            raise TaskLiteError(f"Resource {adapted.name!r} already registered")
-        self._resources[adapted.name] = adapted
+        if name in self._resources:
+            raise TaskLiteError(f"Resource {name!r} already registered")
+        runtime = resource.open(wake=self._resources.make_wake_callback())
+        if not isinstance(runtime, ResourceRuntime):
+            raise TaskLiteError(
+                f"Resource {name!r} open() must return a ResourceRuntime instance, "
+                f"got {type(runtime).__name__}"
+            )
+        self._resources[name] = runtime
 
     def register_task(self, task: Task, /) -> None:
         """注册一个 Task 规格。"""

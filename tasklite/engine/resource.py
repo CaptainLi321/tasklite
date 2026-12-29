@@ -2,83 +2,29 @@
 
 ResourceManager 是统一资源管理器深模块：资源注册表（Dict-like）、
 Task 默认资源单点合并、三态可用性评估（可用、暂不可用、明确不可满足）、
-串行连续获取与释放、每 Run 通知器绑定与唤醒。
+串行连续获取与释放、每 Run 通知器绑定与线程安全唤醒闭包分发。
 """
 from __future__ import annotations
 
 import logging
-import math
 import threading
 import time
-from abc import ABC, abstractmethod
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
+from dataclasses import dataclass
 from typing import Any
 
 from ..exceptions import TaskLiteError
 from ..models.job import WORKER_RESOURCE
 from ..models.task import TaskRegistry
 from ..resource import (
-    CapacityResource as PublicCapacityResource,
-    IntervalResource as PublicIntervalResource,
+    Availability,
+    ResourceRuntime,
     _validate_capacity,
     _validate_interval_seconds,
     _validate_resource_name,
 )
 
 logger = logging.getLogger("tasklite")
-
-
-@dataclass(frozen=True)
-class ResourceQueryResult:
-    """资源可用性三态查询结果（不可变值对象）。
-
-    三态定义：
-    1. is_available=True: 资源当前可用；
-    2. is_available=False, is_impossible=False: 暂不可用（带 wait_seconds 或 None 等待通知）；
-    3. is_impossible=True: 明确不可满足（附带 reason，收敛失败不执行）。
-    """
-
-    is_available: bool
-    wait_seconds: float | None = None
-    is_impossible: bool = False
-    reason: str | None = None
-
-
-class ResourceRuntime(ABC):
-    """统一内部资源运行时基类。"""
-
-    def __init__(self, name: str) -> None:
-        self.name = _validate_resource_name(name)
-        self._notifier: Any = None
-
-    def bind_notifier(self, notifier: Any) -> None:
-        """绑定当前 Run 的唤醒通知器。"""
-        self._notifier = notifier
-
-    def unbind_notifier(self) -> None:
-        """解除通知器绑定（不清空自身资源状态）。"""
-        self._notifier = None
-
-    def _notify(self) -> None:
-        if self._notifier is not None:
-            self._notifier.notify()
-
-    def notify(self) -> None:
-        """主动通知可用性变化（线程安全，供外部适配器调用）。"""
-        self._notify()
-
-    @abstractmethod
-    def can_acquire(self, amount: float) -> ResourceQueryResult:
-        """返回资源可用性查询结果（三态：可用、暂不可用、明确不可能）。"""
-
-    @abstractmethod
-    def acquire(self, amount: float) -> None:
-        """占用 amount 个单位的资源。"""
-
-    @abstractmethod
-    def release(self, amount: float) -> None:
-        """归还 amount 个单位的资源（job 终结时由框架调用）。"""
 
 
 class IntervalLimiter(ResourceRuntime):
@@ -89,21 +35,17 @@ class IntervalLimiter(ResourceRuntime):
     """
 
     def __init__(self, name: str, *, interval_seconds: float) -> None:
-        super().__init__(name)
+        self.name = _validate_resource_name(name)
         self.interval_seconds = _validate_interval_seconds(interval_seconds)
         self.next_available = time.monotonic()
 
-    def can_acquire(self, amount: float) -> ResourceQueryResult:
+    def can_acquire(self, amount: float) -> Availability:
         if amount < 0:
             raise TaskLiteError(f"amount must be non-negative, got {amount}")
         now = time.monotonic()
         if now >= self.next_available:
-            return ResourceQueryResult(is_available=True, wait_seconds=0.0)
-        return ResourceQueryResult(
-            is_available=False,
-            wait_seconds=self.next_available - now,
-            is_impossible=False,
-        )
+            return Availability.available()
+        return Availability.unavailable(wait_seconds=self.next_available - now)
 
     def acquire(self, amount: float) -> None:
         if amount < 0:
@@ -122,26 +64,30 @@ class IntervalLimiter(ResourceRuntime):
 class CapacityLimiter(ResourceRuntime):
     """控制并发量，如最多 4 个并发 worker 或 8000 MB 显存。"""
 
-    def __init__(self, name: str, *, capacity: float) -> None:
-        super().__init__(name)
+    def __init__(
+        self,
+        name: str,
+        *,
+        capacity: float,
+        wake: Callable[[], None] | None = None,
+    ) -> None:
+        self.name = _validate_resource_name(name)
         self.capacity = _validate_capacity(capacity)
+        self._wake = wake
         self.used = 0.0
         self.release_overruns = 0
 
-    def can_acquire(self, amount: float) -> ResourceQueryResult:
+    def can_acquire(self, amount: float) -> Availability:
         if amount < 0:
             raise TaskLiteError(f"amount must be non-negative, got {amount}")
         if amount > self.capacity:
-            return ResourceQueryResult(
-                is_available=False,
-                wait_seconds=None,
-                is_impossible=True,
-                reason=f"amount {amount} exceeds resource capacity {self.capacity}",
+            return Availability.impossible(
+                f"amount {amount} exceeds resource capacity {self.capacity}"
             )
         if self.used + amount <= self.capacity:
-            return ResourceQueryResult(is_available=True, wait_seconds=0.0)
+            return Availability.available()
         # 容量不足，等待其他任务释放通知（无周期轮询）
-        return ResourceQueryResult(is_available=False, wait_seconds=None, is_impossible=False)
+        return Availability.unavailable()
 
     def acquire(self, amount: float) -> None:
         if amount < 0:
@@ -166,7 +112,8 @@ class CapacityLimiter(ResourceRuntime):
                 f"Possible double-release. Clamping to 0."
             )
         self.used = max(0.0, self.used - amount)
-        self._notify()
+        if self._wake is not None:
+            self._wake()
 
     def __repr__(self) -> str:
         return (
@@ -254,11 +201,11 @@ class ResourceManager(MutableMapping[str, ResourceRuntime]):
     """统一资源管理器深模块。
 
     统一负责：
-    1. 资源注册表与生命周期管理（Dict-like 访问）；
+    1. 资源注册表与生命周期管理（Dict-like 访问与统一关闭）；
     2. Task 默认资源与 Job 声明资源的单点合并；
     3. 三态可用性与合法性评估（可用、暂不可用、明确不可满足）；
     4. 串行连续获取与异常安全释放；
-    5. 每 Run 通知机制绑定与唤醒。
+    5. 每 Run 通知机制绑定与线程安全唤醒闭包分发。
     """
 
     def __init__(
@@ -273,30 +220,45 @@ class ResourceManager(MutableMapping[str, ResourceRuntime]):
             tasks if tasks is not None else {}
         )
         self._notifier: RunNotifier | None = None
+        self._notifier_lock = threading.Lock()
 
     def bind_notifier(self, notifier: RunNotifier) -> None:
         """按 Run 绑定通知器，旧通知不作用于新 Run。"""
-        self._notifier = notifier
-        for res in self._resources.values():
-            res.bind_notifier(notifier)
+        with self._notifier_lock:
+            self._notifier = notifier
 
     def unbind_notifier(self) -> None:
         """解除通知器绑定（不清空资源内部状态）。"""
-        self._notifier = None
-        for res in self._resources.values():
-            res.unbind_notifier()
+        with self._notifier_lock:
+            self._notifier = None
 
     def notify(self) -> None:
-        """主动触发主进程唤醒。"""
-        if self._notifier is not None:
-            self._notifier.notify()
+        """主动触发主进程唤醒（仅在活跃 Run 绑定通知器时生效，Run 外安全空操作）。"""
+        # 在 _notifier_lock 内调用叶子锁 RunNotifier.notify()，保证 unbind_notifier()
+        # 返回后不会有在途旧唤醒泄漏到下一次 Run。
+        with self._notifier_lock:
+            if self._notifier is not None:
+                self._notifier.notify()
+
+    def make_wake_callback(self) -> Callable[[], None]:
+        """返回供资源运行时使用的线程安全唤醒闭包。"""
+        def _wake() -> None:
+            self.notify()
+
+        return _wake
+
+    def close_all(self) -> None:
+        """遍历已注册资源统一调用 close()，单资源异常不阻塞其余资源关闭。"""
+        for name, res in list(self._resources.items()):
+            try:
+                res.close()
+            except Exception as exc:
+                logger.warning(f"Resource '{name}' close() failed: {exc}")
 
     def __getitem__(self, key: str) -> ResourceRuntime:
         return self._resources[key]
 
     def __setitem__(self, key: str, value: ResourceRuntime) -> None:
-        if self._notifier is not None:
-            value.bind_notifier(self._notifier)
         self._resources[key] = value
 
     def __delitem__(self, key: str) -> None:
@@ -355,8 +317,9 @@ class ResourceManager(MutableMapping[str, ResourceRuntime]):
     ) -> ResourceEvaluation:
         """评估作业所需资源的可用性与合法性（三态：可用、暂不可用、明确不可满足）。"""
         eff = self._resolve_runtime_resources(task_type, declared_resources)
-        min_wait = 0.0
+        max_wait = 0.0
         has_waiting = False
+        has_indefinite_wait = False
         for res_name, amount in eff.items():
             res = self._resources.get(res_name)
             if res is None:
@@ -369,6 +332,11 @@ class ResourceManager(MutableMapping[str, ResourceRuntime]):
                     reason=f"Resource '{res_name}' is not registered",
                 )
             query = res.can_acquire(amount)
+            if not isinstance(query, Availability):
+                raise TaskLiteError(
+                    f"Resource '{res_name}' can_acquire() must return an Availability instance, "
+                    f"got {type(query).__name__}"
+                )
             if query.is_impossible:
                 return ResourceEvaluation(
                     is_available=False,
@@ -378,13 +346,18 @@ class ResourceManager(MutableMapping[str, ResourceRuntime]):
                 )
             if not query.is_available:
                 has_waiting = True
-                if query.wait_seconds is not None:
-                    min_wait = max(min_wait, query.wait_seconds)
+                if query.wait_seconds is None:
+                    has_indefinite_wait = True
+                else:
+                    max_wait = max(max_wait, query.wait_seconds)
 
         if has_waiting:
+            # 只要任一暂不可用资源在等外部事件唤醒（wait_seconds=None），整体等待取 inf，
+            # 避免被同作业的其他定时资源无意义提前空醒；全为有限等待时取最大值。
+            wait_time = float("inf") if has_indefinite_wait else max_wait
             return ResourceEvaluation(
                 is_available=False,
-                wait_time=min_wait if min_wait > 0.0 else float("inf"),
+                wait_time=wait_time,
             )
         return ResourceEvaluation(
             is_available=True,
@@ -428,32 +401,19 @@ class ResourceManager(MutableMapping[str, ResourceRuntime]):
                 continue
             res.release(amount)
 
-    def can_acquire_worker(self, amount: float = 1.0) -> ResourceQueryResult:
+    def can_acquire_worker(self, amount: float = 1.0) -> Availability:
         """检查工作者槽位可用性。"""
         worker_res = self._resources.get(WORKER_RESOURCE)
         if worker_res is None:
-            return ResourceQueryResult(is_available=True, wait_seconds=0.0)
+            return Availability.available()
         return worker_res.can_acquire(amount)
 
 
-def adapt_resource(resource: PublicCapacityResource | PublicIntervalResource) -> ResourceRuntime:
-    """将公开资源配置规格适配为引擎内部可调度资源实例。"""
-    if isinstance(resource, PublicCapacityResource):
-        return CapacityLimiter(resource.name, capacity=resource.capacity)
-    if isinstance(resource, PublicIntervalResource):
-        return IntervalLimiter(resource.name, interval_seconds=resource.interval_seconds)
-    raise TaskLiteError(
-        f"register_resource expects a CapacityResource or IntervalResource instance, "
-        f"got {type(resource).__name__}"
-    )
-
-
 __all__ = [
+    "Availability",
     "ResourceRuntime",
     "IntervalLimiter",
     "CapacityLimiter",
-    "adapt_resource",
-    "ResourceQueryResult",
     "ResourceEvaluation",
     "ResourceManager",
     "RunNotifier",

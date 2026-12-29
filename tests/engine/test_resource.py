@@ -19,17 +19,19 @@ from tasklite import TaskLiteError
 from tasklite.engine.resource import (
     CapacityLimiter,
     IntervalLimiter,
-    ResourceRuntime,
     ResourceEvaluation,
     ResourceManager,
-    ResourceQueryResult,
+    ResourceRuntime as InternalResourceRuntime,
     RunNotifier,
 )
 from tasklite.models.job import WORKER_RESOURCE
 from tasklite.models.task import Task
 from tasklite.resource import (
+    Availability,
     CapacityResource as PublicCapacityResource,
     IntervalResource as PublicIntervalResource,
+    Resource,
+    ResourceRuntime,
 )
 
 # monkeypatch 目标：resource.py 模块级 ``import time``
@@ -63,6 +65,11 @@ class TestPublicImport:
         assert cap.capacity == 2.0
         assert interval.name == "rate"
         assert interval.interval_seconds == 1.5
+        assert isinstance(cap, Resource)
+        assert isinstance(interval, Resource)
+        assert InternalResourceRuntime is ResourceRuntime
+        for attr in ("notify", "bind_notifier", "unbind_notifier", "_notifier"):
+            assert not hasattr(ResourceRuntime, attr), f"ResourceRuntime 不应暴露 {attr}"
         for attr in (
             "can_acquire",
             "acquire",
@@ -74,8 +81,8 @@ class TestPublicImport:
             "release_overruns",
             "next_available",
         ):
-            assert not hasattr(cap, attr), f"CapacityLimiter 不应暴露 {attr}"
-            assert not hasattr(interval, attr), f"IntervalLimiter 不应暴露 {attr}"
+            assert not hasattr(cap, attr), f"CapacityResource 不应暴露 {attr}"
+            assert not hasattr(interval, attr), f"IntervalResource 不应暴露 {attr}"
 
 
 class TestIntervalResource:
@@ -104,7 +111,7 @@ class TestIntervalResource:
         clock.advance(2.0)
         query = res.can_acquire(1.0)
         assert query.is_available is True
-        assert query.wait_seconds == 0.0
+        assert query.wait_seconds is None
 
     def test_can_acquire_immediate(self, monkeypatch):
         clock = FakeClock()
@@ -113,7 +120,7 @@ class TestIntervalResource:
         res = IntervalLimiter("test", interval_seconds=2.0)
         query = res.can_acquire(1.0)
         assert query.is_available is True
-        assert query.wait_seconds == 0.0
+        assert query.wait_seconds is None
 
     def test_amount_multiplies_interval(self, monkeypatch):
         clock = FakeClock()
@@ -206,7 +213,7 @@ class TestCapacityResource:
         res.release(3.0)
         query = res.can_acquire(5.0)
         assert query.is_available is True
-        assert query.wait_seconds == 0.0
+        assert query.wait_seconds is None
 
     def test_impossible_request(self):
         res = CapacityLimiter("test", capacity=5.0)
@@ -228,14 +235,20 @@ class TestCapacityResource:
 
     def test_release_notifies_bound_notifier(self):
         notifier = RunNotifier()
-        res = CapacityLimiter("test", capacity=2.0)
-        res.bind_notifier(notifier)
+        mgr = ResourceManager()
+        res = CapacityLimiter("test", capacity=2.0, wake=mgr.make_wake_callback())
+        mgr["test"] = res
+        mgr.bind_notifier(notifier)
 
         res.acquire(2.0)
         assert notifier.snapshot() == 0
 
         res.release(1.0)
-        assert notifier.snapshot() == 1, "释放容量必须通知 RunNotifier"
+        assert notifier.snapshot() == 1, "释放容量必须经 wake 闭包通知 RunNotifier"
+
+        mgr.unbind_notifier()
+        res.release(1.0)
+        assert notifier.snapshot() == 1, "解绑后释放应安全空操作，不得触达旧通知器"
 
     @pytest.mark.parametrize("bad_capacity", [-1.0, float("nan"), float("inf")])
     def test_invalid_capacity_rejected(self, bad_capacity):
@@ -349,8 +362,8 @@ class TestResourceManager:
 
     def test_release_all_exception_propagates(self):
         class FaultyResource(ResourceRuntime):
-            def can_acquire(self, amount: float) -> ResourceQueryResult:
-                return ResourceQueryResult(is_available=True)
+            def can_acquire(self, amount: float) -> Availability:
+                return Availability.available()
 
             def acquire(self, amount: float) -> None:
                 pass
@@ -358,6 +371,6 @@ class TestResourceManager:
             def release(self, amount: float) -> None:
                 raise RuntimeError("Release failed!")
 
-        mgr = ResourceManager({"faulty": FaultyResource("faulty")})
+        mgr = ResourceManager({"faulty": FaultyResource()})
         with pytest.raises(RuntimeError, match="Release failed!"):
             mgr.release_all([("faulty", 1.0)])

@@ -530,13 +530,13 @@ def broken_trigger(ctx):
 
 from tasklite.engine.resource import (
     CapacityLimiter as _InternalCapacityResource,
-    ResourceQueryResult as _ResourceQueryResult,
 )
+from tasklite.resource import Availability as _Availability
 
 
 class NeverAvailableResource(_InternalCapacityResource):
-    def can_acquire(self, amount: float) -> _ResourceQueryResult:
-        return _ResourceQueryResult(is_available=False, wait_seconds=5.0)
+    def can_acquire(self, amount: float) -> _Availability:
+        return _Availability.unavailable(wait_seconds=5.0)
 
 
 # ── 测试用例 ──────────────────────────────────────────────────────────
