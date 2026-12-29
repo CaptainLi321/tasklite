@@ -276,8 +276,7 @@ with TaskLite(SQLiteBackend("./state.db")) as pipeline:
   4. **保留命名空间防护**：严禁注册任何以 `__` 开头的资源名（包括 `"__workers__"`），违规抛出 `TaskLiteError`；
   5. **重名拒绝**：若同名资源已存在，直接抛出 `TaskLiteError`，拒绝静默覆盖；
   上述校验全部通过后，引擎才调用 `resource.open(wake=...)` 创建该 `TaskLite` 实例专属的运行时实例，并严格校验返回值为 `ResourceRuntime` 实例（否则抛出 `TaskLiteError`）；
-- **受控门控唤醒（`wake`）与生命周期**：引擎传入的 `wake: Callable[[], None]` 线程安全，仅在当前实例活跃 `run()` 期间唤醒主调度器，在 `run()` 之外安全无操作，且旧 `run()` 的迟到通知不会泄漏至后续新 `run()`；跨 `run()` **不重置** `ResourceRuntime` 内部状态；`TaskLite.close()` 时统一调用各已注册 `ResourceRuntime.close()`（单资源关闭异常隔离记录）；
-- **运行期故障语义**：调度期间 `can_acquire()` 返回非 `Availability` 对象，或 `can_acquire()` / `acquire()` / `release()` 抛出任何异常，一律直接触发 Run 级框架故障（不承诺多资源部分获取的自动回滚）；
+- `wake` 门控唤醒、跨 `run()` 状态保持、`close()` 容错清理及运行期故障语义的完整规范见 [§6.2](#62-resource-不可变资源配置基类)–[§6.3](#63-resourceruntime-运行时协议基类)；
 - **`"__workers__"` 公开多槽位语义**：框架自动按 `max_workers` 注册隐式的 `CapacityResource("__workers__", capacity=max_workers)`（不导出额外常量，字面量 `"__workers__"` 本身即冻结契约）。每个 Job 默认占 1 槽；可在 `Task` / `Job` 的 `resources` 中声明 `{"__workers__": n}`（`n` 必须为整数值——`int` 或满足 `is_integer()` 的 `float`——且 `n >= 1`，其余 `__*` 键一律拒绝）。`n > max_workers` 在 `register_task` 或 `enqueue` 时直接报错，运行期 `spawn` 出的 Job 走“资源不可满足 → `failed`”。
 
 #### 2. `register_task(task: Task, /) -> None`

@@ -512,17 +512,12 @@ tasklite remove ./state.db fetch::item_2 --scope failed --no-recursive --apply
 
 ### 自定义资源扩展（Resource / ResourceRuntime）
 
-内置的 `CapacityResource` 与 `IntervalResource` 之外，TaskLite 通过 `tasklite.resource` 公开稳定的**配置 / 运行时分离**扩展协议（详见 [ADR-0016](adr/0016-custom-resource-extension-protocol.md) 与 [`docs/API.md` §6](API.md#6-资源协议内置资源与运行排除)）：
+除内置的 `CapacityResource` 与 `IntervalResource` 外，可通过 `tasklite.resource` 中的 `Resource`、`ResourceRuntime` 与 `Availability` 编写自定义资源（参数校验、生命周期与故障契约权威定义见 [`docs/API.md` §6](API.md#6-资源协议内置资源与运行排除)，架构取舍见 [ADR-0016](adr/0016-custom-resource-extension-protocol.md)）。
 
-- **`Resource`**（不可变配置基类）：持有配置参数与只读 `name`，实现 `open(self, *, wake)`；每次注册到 `TaskLite` 时调用一次，产出独立的 `ResourceRuntime`，同一配置实例可安全复用于多个 `TaskLite`；
-- **`ResourceRuntime`**（运行时协议基类，无隐藏状态）：由主控制线程串行调用 `can_acquire(amount) -> Availability`（纯查询，不预占）、`acquire(amount)`、`release(amount)`，并在 `TaskLite.close()` 时调用可选清理钩子 `close()`；
-- **`Availability`**（不可变三态值对象）：经 `Availability.available()`、`Availability.unavailable(*, wait_seconds=None)` 与 `Availability.impossible(reason=None)` 构造。
-
-编写自定义资源须遵守以下关键调度约束：
+编写自定义资源的核心实践要点：
 1. **Worker 与 Resource 彻底分离**：`ResourceRuntime` 仅存活于主进程，不跨子进程传递；
-2. **主线程判定必须 O(1) 非阻塞**：`can_acquire` / `acquire` / `release` 严禁睡眠或执行阻塞 I/O；需要探测慢速外部状态时，应由后台线程更新内存快照并在状态恢复时调用 `wake()`，在 `close()` 中回收后台线程；
-3. **事件驱动唤醒，禁止短超时轮询**：恢复时间未知时必须返回 `Availability.unavailable()`（`wait_seconds=None`）配合 `wake()`，严禁捏造短 `wait_seconds` 模拟轮询；单作业同时依赖定时资源与未知事件资源时引擎等待 `inf`（零提前空醒），待 `wake()` 后再精算剩余定时；
-4. **故障与跨 Run 语义**：`can_acquire` 返回非 `Availability` 或任一协议方法抛异常均直接触发 Run 级框架故障；跨 Run 不重置 `ResourceRuntime` 内部状态。
+2. **主线程 O(1) 非阻塞 + 后台异步探测**：`can_acquire` / `acquire` / `release` 严禁睡眠或阻塞 I/O；慢速外部状态应由后台线程更新内存快照并在恢复时调用 `wake()`，在 `close()` 中回收后台线程；
+3. **事件驱动优先，禁止短超时轮询**：恢复时刻未知时返回 `Availability.unavailable()` 配合 `wake()`，不以固定短 `wait_seconds` 模拟轮询。
 
 #### 最小可运行示例：外部状态门控资源
 
