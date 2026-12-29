@@ -10,7 +10,13 @@
 
 set -e
 
-PYTHON="${PYTHON:-python3}"
+if [ -z "${PYTHON:-}" ]; then
+    if [ -x ".venv/bin/python" ]; then
+        PYTHON=".venv/bin/python"
+    else
+        PYTHON="python3"
+    fi
+fi
 LOG_FILE="/tmp/tasklite_pre-push.log"
 
 # pre-push 通过 stdin 接收要 push 的 ref 信息
