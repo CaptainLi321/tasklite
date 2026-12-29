@@ -43,6 +43,76 @@ def _ok_handler(job: Job, ctx: Any) -> TaskResult:
     return TaskResult.success(metadata={"job_id": job.job_id})
 
 
+class _EventGateRuntime(ResourceRuntime):
+    """测试辅助：初始暂不可用（wait_seconds=None），signal_ready() 后变为可用并 wake()。"""
+
+    def __init__(self, wake: Callable[[], None]) -> None:
+        self._wake = wake
+        self._ready = False
+        self.queries = 0
+
+    def can_acquire(self, amount: float) -> Availability:
+        self.queries += 1
+        if self._ready:
+            return Availability.available()
+        return Availability.unavailable()
+
+    def acquire(self, amount: float) -> None:
+        pass
+
+    def release(self, amount: float) -> None:
+        pass
+
+    def signal_ready(self) -> None:
+        self._ready = True
+        self._wake()
+
+
+class _EventGateResource(Resource):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.rt: _EventGateRuntime | None = None
+
+    def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
+        self.rt = _EventGateRuntime(wake)
+        return self.rt
+
+
+class _TimedGateRuntime(ResourceRuntime):
+    """测试辅助：按单调截止点返回定时 unavailable(wait_seconds=remaining) 或 available()。"""
+
+    def __init__(self, initial_wait: float) -> None:
+        self._deadline = time.monotonic() + initial_wait
+        self.queries = 0
+
+    def set_remaining(self, seconds: float) -> None:
+        self._deadline = time.monotonic() + seconds
+
+    def can_acquire(self, amount: float) -> Availability:
+        self.queries += 1
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            return Availability.available()
+        return Availability.unavailable(wait_seconds=remaining)
+
+    def acquire(self, amount: float) -> None:
+        pass
+
+    def release(self, amount: float) -> None:
+        pass
+
+
+class _TimedGateResource(Resource):
+    def __init__(self, name: str, initial_wait: float) -> None:
+        super().__init__(name)
+        self._initial_wait = initial_wait
+        self.rt: _TimedGateRuntime | None = None
+
+    def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
+        self.rt = _TimedGateRuntime(self._initial_wait)
+        return self.rt
+
+
 # ── 1. Availability 与协议基类契约 ────────────────────────────────────
 
 
@@ -127,11 +197,30 @@ class TestAvailabilityContract:
 
     @pytest.mark.parametrize(
         "bad_wait",
-        [0, 0.0, -0.001, -5, float("nan"), float("inf"), float("-inf"), True, False, "1.0"],
+        [
+            0,
+            0.0,
+            -0.001,
+            -5,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            10**400,
+            -(10**400),
+            True,
+            False,
+            "1.0",
+        ],
     )
     def test_unavailable_invalid_wait_seconds_rejected(self, bad_wait: Any):
         with pytest.raises(TaskLiteError, match="wait_seconds"):
             Availability.unavailable(wait_seconds=bad_wait)
+
+    def test_builtin_resources_reject_overflowing_integers(self):
+        with pytest.raises(TaskLiteError, match="interval_seconds"):
+            IntervalResource("rate", interval_seconds=10**400)
+        with pytest.raises(TaskLiteError, match="capacity"):
+            CapacityResource("slots", capacity=10**400)
 
     def test_unavailable_requires_keyword_only_wait_seconds(self):
         with pytest.raises(TypeError):
@@ -404,36 +493,7 @@ class TestCustomResourceThreeStates:
             assert res.rt is not None and res.rt.queries == 1
 
     def test_indefinite_unavailable_waits_for_wake_without_deadlock(self):
-        class GateRuntime(ResourceRuntime):
-            def __init__(self, wake: Callable[[], None]) -> None:
-                self._wake = wake
-                self._ready = False
-
-            def can_acquire(self, amount: float) -> Availability:
-                if self._ready:
-                    return Availability.available()
-                return Availability.unavailable()
-
-            def acquire(self, amount: float) -> None:
-                pass
-
-            def release(self, amount: float) -> None:
-                pass
-
-            def open_gate(self) -> None:
-                self._ready = True
-                self._wake()
-
-        class GateResource(Resource):
-            def __init__(self, name: str) -> None:
-                super().__init__(name)
-                self.rt: GateRuntime | None = None
-
-            def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
-                self.rt = GateRuntime(wake)
-                return self.rt
-
-        gate = GateResource("gate")
+        gate = _EventGateResource("gate")
         with TaskLite(MemoryBackend()) as p:
             p.register_resource(gate)
             p.register_task(Task("work", _ok_handler, resources={"gate": 1.0}))
@@ -457,7 +517,7 @@ class TestCustomResourceThreeStates:
                 assert rec is not None and rec["status"] == "pending"
 
             assert gate.rt is not None
-            gate.rt.open_gate()
+            gate.rt.signal_ready()
             t.join(timeout=5.0)
             assert not t.is_alive()
 
@@ -777,69 +837,8 @@ class TestCompositeWaitSemantics:
 
     def test_composite_timed_and_indefinite_end_to_end(self):
         """单作业同时依赖定时资源与事件资源时先无限等待不空醒，wake 后按剩余定时推进。"""
-
-        class TimedGateRuntime(ResourceRuntime):
-            def __init__(self, initial_wait: float) -> None:
-                self._deadline = time.monotonic() + initial_wait
-                self.queries = 0
-
-            def set_remaining(self, seconds: float) -> None:
-                self._deadline = time.monotonic() + seconds
-
-            def can_acquire(self, amount: float) -> Availability:
-                self.queries += 1
-                remaining = self._deadline - time.monotonic()
-                if remaining <= 0:
-                    return Availability.available()
-                return Availability.unavailable(wait_seconds=remaining)
-
-            def acquire(self, amount: float) -> None:
-                pass
-
-            def release(self, amount: float) -> None:
-                pass
-
-        class EventGateRuntime(ResourceRuntime):
-            def __init__(self, wake: Callable[[], None]) -> None:
-                self._wake = wake
-                self._ready = False
-
-            def can_acquire(self, amount: float) -> Availability:
-                if self._ready:
-                    return Availability.available()
-                return Availability.unavailable()
-
-            def acquire(self, amount: float) -> None:
-                pass
-
-            def release(self, amount: float) -> None:
-                pass
-
-            def signal_ready(self) -> None:
-                self._ready = True
-                self._wake()
-
-        class TimedGateResource(Resource):
-            def __init__(self, name: str, initial_wait: float) -> None:
-                super().__init__(name)
-                self._initial_wait = initial_wait
-                self.rt: TimedGateRuntime | None = None
-
-            def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
-                self.rt = TimedGateRuntime(self._initial_wait)
-                return self.rt
-
-        class EventGateResource(Resource):
-            def __init__(self, name: str) -> None:
-                super().__init__(name)
-                self.rt: EventGateRuntime | None = None
-
-            def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
-                self.rt = EventGateRuntime(wake)
-                return self.rt
-
-        timed = TimedGateResource("timed", initial_wait=0.05)
-        event = EventGateResource("event")
+        timed = _TimedGateResource("timed", initial_wait=0.05)
+        event = _EventGateResource("event")
 
         with TaskLite(MemoryBackend()) as p:
             p.register_resource(timed)
@@ -1127,41 +1126,6 @@ class TestLifecycleAcrossRunsAndClose:
 # ── 9. 资源等待与下游依赖 / Exclude / 依赖环交互 ────────────────────────
 
 
-class _EventGateRuntime(ResourceRuntime):
-    """测试辅助：初始暂不可用（wait_seconds=None），调用 signal_ready() 后变为可用并 wake()。"""
-
-    def __init__(self, wake: Callable[[], None]) -> None:
-        self._wake = wake
-        self._ready = False
-        self.queries = 0
-
-    def can_acquire(self, amount: float) -> Availability:
-        self.queries += 1
-        if self._ready:
-            return Availability.available()
-        return Availability.unavailable()
-
-    def acquire(self, amount: float) -> None:
-        pass
-
-    def release(self, amount: float) -> None:
-        pass
-
-    def signal_ready(self) -> None:
-        self._ready = True
-        self._wake()
-
-
-class _EventGateResource(Resource):
-    def __init__(self, name: str) -> None:
-        super().__init__(name)
-        self.rt: _EventGateRuntime | None = None
-
-    def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
-        self.rt = _EventGateRuntime(wake)
-        return self.rt
-
-
 class TestResourceWaitWithDownstreamDependencies:
     """上游等待事件型或复合资源且存在下游依赖时，不得误触 0.5s 缺口轮询或全队列熔断。"""
 
@@ -1208,38 +1172,7 @@ class TestResourceWaitWithDownstreamDependencies:
                 assert dn_rec is not None and dn_rec["status"] == "succeeded"
 
     def test_composite_inf_wait_with_downstream_dependency_zero_spurious_wake(self):
-        class TimedRuntime(ResourceRuntime):
-            def __init__(self, initial_wait: float) -> None:
-                self._deadline = time.monotonic() + initial_wait
-                self.queries = 0
-
-            def set_remaining(self, seconds: float) -> None:
-                self._deadline = time.monotonic() + seconds
-
-            def can_acquire(self, amount: float) -> Availability:
-                self.queries += 1
-                remaining = self._deadline - time.monotonic()
-                if remaining <= 0:
-                    return Availability.available()
-                return Availability.unavailable(wait_seconds=remaining)
-
-            def acquire(self, amount: float) -> None:
-                pass
-
-            def release(self, amount: float) -> None:
-                pass
-
-        class TimedResource(Resource):
-            def __init__(self, name: str, initial_wait: float) -> None:
-                super().__init__(name)
-                self._initial_wait = initial_wait
-                self.rt: TimedRuntime | None = None
-
-            def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
-                self.rt = TimedRuntime(self._initial_wait)
-                return self.rt
-
-        timed = TimedResource("timed", initial_wait=0.05)
+        timed = _TimedGateResource("timed", initial_wait=0.05)
         event = _EventGateResource("event")
         with TaskLite(MemoryBackend()) as p:
             p.register_resource(timed)

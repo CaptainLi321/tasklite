@@ -29,7 +29,6 @@ from tasklite.engine.resource import (
 from tasklite.resource import (
     Availability,
     CapacityResource,
-    IntervalResource,
     Resource,
     ResourceRuntime,
 )
