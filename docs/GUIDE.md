@@ -21,7 +21,7 @@ from tasklite import (
 
 **命名与参数约定**：
 - 布尔状态属性沿用 stdlib 惯例，不强加 `is_` 前缀（如 `closed`、`is_running`、`HttpResponse.ok`）；
-- **仅位置参数（`/`）规则**：门面（`TaskLite`）、事务（`EditTransaction`）、上下文（`JobContext`）、快照（`StateSnapshot`）和配置对象（`SQLiteBackend`、`CapacityResource`、`IntervalResource`）的身份与主对象参数一律使用仅位置参数（`/`），其形参名不属于契约，不可按关键字传入；字段同名的领域记录构造器与编解码器（`Task`、`Job`、`make_job_uid`、`FileSpec`、`FileSpec.from_output`）保持可用关键字传参。
+- **仅位置参数（`/`）规则**：门面（`TaskLite`）、事务（`EditTransaction`）、上下文（`JobContext`）、快照（`StateSnapshot`）和配置对象（`SQLiteBackend`、`Resource`、`CapacityResource`、`IntervalResource`）的身份与主对象参数一律使用仅位置参数（`/`），其形参名不属于契约，不可按关键字传入；字段同名的领域记录构造器与编解码器（`Task`、`Job`、`make_job_uid`、`FileSpec`、`FileSpec.from_output`）保持可用关键字传参。
 - **三套词形对照**：状态（形容词）、单次物理执行事件（名词）与档案集合（复数）各司其职，互不混用：
 
 | 维度 | 对应字段 / 参数 | 合法取值 | 含义与归属 |
@@ -30,10 +30,16 @@ from tasklite import (
 | **单次结果** | `outcome`（`Outcome`） | `"success"` \| `"failure"` \| `"retry"` | `TaskResult.outcome` 与 `Attempt` 单次物理执行结果（名词） |
 | **档案分区** | `scope` | `"queue"` \| `"successes"` \| `"failed"` | `EditTransaction.remove(scope=...)` 与 CLI `--scope` 目标分区集合（底层物理表 `failed`） |
 
-内置资源、运行排除规则与领域值类型别名从各自职责模块导入，不在根包重复导出：
+资源协议、内置资源、运行排除规则与领域值类型别名从各自职责模块导入，不在根包重复导出：
 
 ```python
-from tasklite.resource import CapacityResource, IntervalResource
+from tasklite.resource import (
+    Availability,
+    CapacityResource,
+    IntervalResource,
+    Resource,
+    ResourceRuntime,
+)
 from tasklite.selection import Exclude
 from tasklite.models import AuthorizationRecord, FileRole, JobStatus, Outcome
 ```
@@ -503,6 +509,107 @@ tasklite remove ./state.db fetch::item_2 --scope failed --no-recursive --apply
 - 命中作业本次 run 不派发、不执行、不消耗重试预算，**原样保留在队列中**；
 - 命中作业及受影响下游本次留队；规则不改变排序，也不终止已经派发的执行；
 - 下次未指定排除规则的 `run()` 启动时，留队作业重新参与候选与 Trigger 判断。
+
+### 自定义资源扩展（Resource / ResourceRuntime）
+
+内置的 `CapacityResource` 与 `IntervalResource` 之外，TaskLite 通过 `tasklite.resource` 公开稳定的**配置 / 运行时分离**扩展协议（详见 [ADR-0016](adr/0016-custom-resource-extension-protocol.md) 与 [`docs/API.md` §6](API.md#6-资源协议内置资源与运行排除)）：
+
+- **`Resource`**（不可变配置基类）：持有配置参数与只读 `name`，实现 `open(self, *, wake)`；每次注册到 `TaskLite` 时调用一次，产出独立的 `ResourceRuntime`，同一配置实例可安全复用于多个 `TaskLite`；
+- **`ResourceRuntime`**（运行时协议基类，无隐藏状态）：由主控制线程串行调用 `can_acquire(amount) -> Availability`（纯查询，不预占）、`acquire(amount)`、`release(amount)`，并在 `TaskLite.close()` 时调用可选清理钩子 `close()`；
+- **`Availability`**（不可变三态值对象）：经 `Availability.available()`、`Availability.unavailable(*, wait_seconds=None)` 与 `Availability.impossible(reason=None)` 构造。
+
+编写自定义资源须遵守以下关键调度约束：
+1. **Worker 与 Resource 彻底分离**：`ResourceRuntime` 仅存活于主进程，不跨子进程传递；
+2. **主线程判定必须 O(1) 非阻塞**：`can_acquire` / `acquire` / `release` 严禁睡眠或执行阻塞 I/O；需要探测慢速外部状态时，应由后台线程更新内存快照并在状态恢复时调用 `wake()`，在 `close()` 中回收后台线程；
+3. **事件驱动唤醒，禁止短超时轮询**：恢复时间未知时必须返回 `Availability.unavailable()`（`wait_seconds=None`）配合 `wake()`，严禁捏造短 `wait_seconds` 模拟轮询；单作业同时依赖定时资源与未知事件资源时引擎等待 `inf`（零提前空醒），待 `wake()` 后再精算剩余定时；
+4. **故障与跨 Run 语义**：`can_acquire` 返回非 `Availability` 或任一协议方法抛异常均直接触发 Run 级框架故障；跨 Run 不重置 `ResourceRuntime` 内部状态。
+
+#### 最小可运行示例：外部状态门控资源
+
+下面演示一个基于后台监控线程与 `wake()` 门控唤醒的自定义外部状态资源：
+
+```python
+import threading
+from collections.abc import Callable
+from tasklite import Job, MemoryBackend, Task, TaskLite, TaskResult
+from tasklite.resource import Availability, Resource, ResourceRuntime
+
+
+class ExternalGateRuntime(ResourceRuntime):
+    """基于内存快照与后台探测线程的外部开关资源运行时。"""
+
+    def __init__(
+        self,
+        *,
+        wake: Callable[[], None],
+        check_ready: Callable[[], bool],
+    ) -> None:
+        self._wake = wake
+        self._check_ready = check_ready
+        self._lock = threading.Lock()
+        self._ready = check_ready()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._probe_loop, daemon=True)
+        self._thread.start()
+
+    def _probe_loop(self) -> None:
+        while not self._stop.wait(0.05):
+            now_ready = self._check_ready()
+            with self._lock:
+                became_ready = now_ready and not self._ready
+                self._ready = now_ready
+            if became_ready:
+                self._wake()  # 线程安全门控唤醒，仅在活跃 Run 期间生效
+
+    def can_acquire(self, amount: float) -> Availability:
+        if amount > 1.0:
+            return Availability.impossible("gate resource supports amount <= 1.0")
+        if amount <= 0:
+            return Availability.available()
+        with self._lock:
+            if self._ready:
+                return Availability.available()
+        # 恢复时间未知：返回 wait_seconds=None，由后台线程调用 wake() 唤醒
+        return Availability.unavailable()
+
+    def acquire(self, amount: float) -> None:
+        pass
+
+    def release(self, amount: float) -> None:
+        pass
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+
+
+class ExternalGateResource(Resource):
+    """不可变配置对象：可安全复用注册到多个 TaskLite 实例。"""
+
+    def __init__(self, name: str, /, *, check_ready: Callable[[], bool]) -> None:
+        super().__init__(name)
+        self._check_ready = check_ready
+
+    def open(self, *, wake: Callable[[], None]) -> ResourceRuntime:
+        return ExternalGateRuntime(wake=wake, check_ready=self._check_ready)
+
+
+def work(job: Job, ctx) -> TaskResult:
+    return TaskResult.success(metadata={"item": job.job_id})
+
+
+if __name__ == "__main__":
+    gate_open = threading.Event()
+    threading.Timer(0.15, gate_open.set).start()
+
+    with TaskLite(MemoryBackend()) as pipeline:
+        pipeline.register_resource(
+            ExternalGateResource("upstream", check_ready=gate_open.is_set)
+        )
+        pipeline.register_task(Task("work", work, resources={"upstream": 1.0}))
+        pipeline.enqueue(Job("work", "1"))
+        pipeline.run()
+```
 
 ---
 

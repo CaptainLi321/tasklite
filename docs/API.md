@@ -1,7 +1,7 @@
 # TaskLite 公开 API 参考手册
 
 > 本文档是 TaskLite 3.0.0（Schema 6 稳定接口基线版本）的权威公开 API 参考手册。系统定义所有公开类、构造器、方法、属性、参数约束、默认值、状态转移规则、精确异常边界、命令行运维契约以及数据字典结构。  
-> 概念架构、核心模型与使用指南参见 [`docs/GUIDE.md`](GUIDE.md)，架构决策背景参见 [`docs/adr/0011-stable-interface-baseline.md`](adr/0011-stable-interface-baseline.md)、[`docs/adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md`](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md)、[`docs/adr/0013-pre-3.0-api-naming-finalization.md`](adr/0013-pre-3.0-api-naming-finalization.md) 与 [`docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md`](adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)，领域术语规范参见 [`CONTEXT.md`](../CONTEXT.md)。
+> 概念架构、核心模型与使用指南参见 [`docs/GUIDE.md`](GUIDE.md)，架构决策背景参见 [`docs/adr/0011-stable-interface-baseline.md`](adr/0011-stable-interface-baseline.md)、[`docs/adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md`](adr/0012-graph-edit-snapshot-preauth-and-platform-parity.md)、[`docs/adr/0013-pre-3.0-api-naming-finalization.md`](adr/0013-pre-3.0-api-naming-finalization.md)、[`docs/adr/0014-discovery-archive-seen-and-dispatch-cleanup.md`](adr/0014-discovery-archive-seen-and-dispatch-cleanup.md)、[`docs/adr/0015-process-lifecycle-hardening-and-parity.md`](adr/0015-process-lifecycle-hardening-and-parity.md) 与 [`docs/adr/0016-custom-resource-extension-protocol.md`](adr/0016-custom-resource-extension-protocol.md)，领域术语规范参见 [`CONTEXT.md`](../CONTEXT.md)。
 
 ---
 
@@ -34,10 +34,13 @@
 5. [单射编码工具与公开异常](#5-单射编码工具与公开异常)
    - [5.1 规范 UID 单射编解码（make_job_uid, parse_job_uid）](#51-规范-uid-单射编解码make_job_uid-parse_job_uid)
    - [5.2 公开异常 TaskLiteError](#52-公开异常-taskliteerror)
-6. [内置资源与运行排除](#6-内置资源与运行排除)
-   - [6.1 CapacityResource 并发容量资源](#61-capacityresource-并发容量资源)
-   - [6.2 IntervalResource 时间间隔资源](#62-intervalresource-时间间隔资源)
-   - [6.3 Exclude 运行排除规则](#63-exclude-运行排除规则)
+6. [资源协议、内置资源与运行排除](#6-资源协议内置资源与运行排除)
+   - [6.1 Availability 三态可用性值对象](#61-availability-三态可用性值对象)
+   - [6.2 Resource 不可变资源配置基类](#62-resource-不可变资源配置基类)
+   - [6.3 ResourceRuntime 运行时协议基类](#63-resourceruntime-运行时协议基类)
+   - [6.4 CapacityResource 并发容量资源](#64-capacityresource-并发容量资源)
+   - [6.5 IntervalResource 时间间隔资源](#65-intervalresource-时间间隔资源)
+   - [6.6 Exclude 运行排除规则](#66-exclude-运行排除规则)
 7. [极简运维命令行入口](#7-极简运维命令行入口)
    - [7.1 子命令语法与行为契约](#71-子命令语法与行为契约)
    - [7.2 安全守卫、退出码与非目标](#72-安全守卫退出码与非目标)
@@ -85,11 +88,19 @@ from tasklite import (
 from tasklite.backend import SQLiteBackend, MemoryBackend
 ```
 
-3. **内置资源（`tasklite.resource`）**：
+3. **资源协议与内置资源（`tasklite.resource`）**：
 
 ```python
-from tasklite.resource import CapacityResource, IntervalResource
+from tasklite.resource import (
+    Availability,
+    CapacityResource,
+    IntervalResource,
+    Resource,
+    ResourceRuntime,
+)
 ```
+
+   > `tasklite.resource.__all__` 精确导出上述 5 项；根包 `tasklite.__all__` 不导出资源类。
 
 4. **运行排除（`tasklite.selection`）**：
 
@@ -105,7 +116,7 @@ from tasklite.models import AuthorizationRecord, FileRole, JobStatus, Outcome
 
    > 稳定公开签名中出现的具名类型均可在稳定模块导入：`AuthorizationRecord`（`TypedDict`，含 `path`、`target_type`、`authorized_at` 三字段）、`FileRole`（`Literal["input", "output", "cache"]`）、`JobStatus`（`Literal["pending", "running", "succeeded", "failed"]`）与 `Outcome`（`Literal["success", "failure", "retry"]`）。
    >
-   > **不可继承声明（`@typing.final`）**：全部 13 个公开具体类均标注 `@typing.final`（`TaskLite`、`SQLiteBackend`、`MemoryBackend`、`Task`、`Job`、`FileSpec`、`TaskResult`、`JobContext`、`StateSnapshot`、`EditTransaction`、`CapacityResource`、`IntervalResource`、`Exclude`），禁止外部继承。
+   > **不可继承声明（`@typing.final`）与可扩展抽象基类**：14 个公开具体类均标注 `@typing.final`（`TaskLite`、`SQLiteBackend`、`MemoryBackend`、`Task`、`Job`、`FileSpec`、`TaskResult`、`JobContext`、`StateSnapshot`、`EditTransaction`、`Availability`、`CapacityResource`、`IntervalResource`、`Exclude`），禁止外部继承；`Resource` 与 `ResourceRuntime` 为公开可扩展抽象基类（`ABC`，非 `@final`），供用户实现自定义资源扩展（见 [§6](#6-资源协议内置资源与运行排除) 与 [ADR-0016](adr/0016-custom-resource-extension-protocol.md)）。
 
 > [!IMPORTANT]
 > **主包隔离保证**：执行 `import tasklite` 保证**不隐式加载**任何可选适配层（`tasklite.wrappers`）。`tasklite.__all__` 仅含上述 12 个顶层名称。
@@ -131,7 +142,7 @@ from tasklite.models import AuthorizationRecord, FileRole, JobStatus, Outcome
 
 #### 3.x 预留名字
 
-下列名字在 3.0 不导出、不可依赖，仅保留给后续版本：`Backend`（后端配置基类）、`StateBackend`（运行时后端协议）、`Resource`（自定义资源基类）、`Availability`（资源三态查询结果）、`RunReport`、`AuthorizationRequest`、`AuthorizationDecision`。`TaskLite` 另保留 kw-only 参数名 `base_dir`、`authorizer`、`ordering_policy`、`requeue_policy`、`admission_policy`，3.0 不实现。取舍背景见 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md)。
+下列名字当前不导出、不可依赖，仅保留给后续版本：`Backend`（后端配置基类）、`StateBackend`（运行时后端协议）、`RunReport`、`AuthorizationRequest`、`AuthorizationDecision`（原预留的 `Resource`、`Availability` 及配套的 `ResourceRuntime` 已由 [ADR-0016](adr/0016-custom-resource-extension-protocol.md) 落地）。`TaskLite` 另保留 kw-only 参数名 `base_dir`、`authorizer`、`ordering_policy`、`requeue_policy`、`admission_policy`，当前不实现。取舍背景见 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md)。
 
 ---
 
@@ -245,7 +256,7 @@ with TaskLite(SQLiteBackend("./state.db")) as pipeline:
 - **`__enter__() -> TaskLite`**：若实例已关闭（`closed is True`），抛出 `TaskLiteError("Cannot enter context of a closed TaskLite instance.")`。
 - **`__exit__(...) -> None`**：自动调用 `self.close()`。
 - **`close() -> None`**：
-  - 释放底层执行通道通道、进程池与数据库句柄；
+  - 释放底层执行通道、进程池、已注册资源的运行时实例与数据库句柄：统一调用全部已注册 `ResourceRuntime.close()` 清理钩子（单个资源的关闭异常会被隔离并记录日志，不阻断其余资源或底层后端关闭）；
   - 若当前管线正在执行中（`self.is_running is True`），抛出 `TaskLiteError("Cannot close TaskLite while run() is in progress.")`；
   - 幂等操作：对已关闭的实例重复调用 `close()` 静默无操作；
   - 关闭后，调用任何管理、入队或注册接口均抛出 `TaskLiteError`。
@@ -256,12 +267,18 @@ with TaskLite(SQLiteBackend("./state.db")) as pipeline:
 
 所有注册接口必须在 `run()` 运行之外调用。
 
-#### 1. `register_resource(resource: CapacityResource | IntervalResource, /) -> None`
-- 注册内置容量或时间间隔资源（仅位置参数；`Resource` 名称保留给未来自定义资源抽象基类，本版不导出）；
-- `resource` 必须为 `CapacityResource` 或 `IntervalResource` 实例，否则抛出 `TaskLiteError`；
-- **保留命名空间防护**：严禁注册任何以 `__` 开头的资源名（包括 `"__workers__"`），违规抛出 `TaskLiteError`；
-- **`"__workers__"` 公开多槽位语义**：框架自动按 `max_workers` 注册隐式的 `CapacityResource("__workers__", capacity=max_workers)`（不导出额外常量，字面量 `"__workers__"` 本身即冻结契约）。每个 Job 默认占 1 槽；可在 `Task` / `Job` 的 `resources` 中声明 `{"__workers__": n}`（`n` 必须为整数值——`int` 或满足 `is_integer()` 的 `float`——且 `n >= 1`，其余 `__*` 键一律拒绝）。`n > max_workers` 在 `register_task` 或 `enqueue` 时直接报错，运行期 `spawn` 出的 Job 走“资源不可满足 → `failed`”；
-- **重名拒绝**：若同名资源已存在，直接抛出 `TaskLiteError`，拒绝静默覆盖。
+#### 1. `register_resource(resource: Resource, /) -> None`
+- 注册内置资源（`CapacityResource` / `IntervalResource`）或用户自定义的 `Resource` 子类实例（仅位置参数，协议细节见 [§6](#6-资源协议内置资源与运行排除) 与 [ADR-0016](adr/0016-custom-resource-extension-protocol.md)）；
+- **先全量校验、后调用 `open()`（防泄漏顺序）**：严格按序完成以下校验：
+  1. 活跃/非运行/非编辑/未关闭状态守卫；
+  2. 类型校验：`resource` 必须为 `Resource` 实例，否则抛出 `TaskLiteError`；
+  3. 名称非空校验：`resource.name` 必须为非空 `str`，否则抛出 `TaskLiteError`；
+  4. **保留命名空间防护**：严禁注册任何以 `__` 开头的资源名（包括 `"__workers__"`），违规抛出 `TaskLiteError`；
+  5. **重名拒绝**：若同名资源已存在，直接抛出 `TaskLiteError`，拒绝静默覆盖；
+  上述校验全部通过后，引擎才调用 `resource.open(wake=...)` 创建该 `TaskLite` 实例专属的运行时实例，并严格校验返回值为 `ResourceRuntime` 实例（否则抛出 `TaskLiteError`）；
+- **受控门控唤醒（`wake`）与生命周期**：引擎传入的 `wake: Callable[[], None]` 线程安全，仅在当前实例活跃 `run()` 期间唤醒主调度器，在 `run()` 之外安全无操作，且旧 `run()` 的迟到通知不会泄漏至后续新 `run()`；跨 `run()` **不重置** `ResourceRuntime` 内部状态；`TaskLite.close()` 时统一调用各已注册 `ResourceRuntime.close()`（单资源关闭异常隔离记录）；
+- **运行期故障语义**：调度期间 `can_acquire()` 返回非 `Availability` 对象，或 `can_acquire()` / `acquire()` / `release()` 抛出任何异常，一律直接触发 Run 级框架故障（不承诺多资源部分获取的自动回滚）；
+- **`"__workers__"` 公开多槽位语义**：框架自动按 `max_workers` 注册隐式的 `CapacityResource("__workers__", capacity=max_workers)`（不导出额外常量，字面量 `"__workers__"` 本身即冻结契约）。每个 Job 默认占 1 槽；可在 `Task` / `Job` 的 `resources` 中声明 `{"__workers__": n}`（`n` 必须为整数值——`int` 或满足 `is_integer()` 的 `float`——且 `n >= 1`，其余 `__*` 键一律拒绝）。`n > max_workers` 在 `register_task` 或 `enqueue` 时直接报错，运行期 `spawn` 出的 Job 走“资源不可满足 → `failed`”。
 
 #### 2. `register_task(task: Task, /) -> None`
 - 单一形态注册：仅接受预先构造好的 `Task` 实例（仅位置参数），不提供简式多参覆盖形态：
@@ -334,7 +351,7 @@ from tasklite.models.trigger import TriggerContext
   3. **预检 Handler 可序列化性**：验证所有注册任务的 handler 均可被隔离子进程安全 pickle；
   4. **四相事件泵调度循环**：
      - **准入与选择（Admission & Selection）**：评估 `trigger` 规则与 `exclude` 排除规则（被排除的作业原样留队）；
-     - **拓扑依赖与资源仲裁（Scheduling & Resources）**：解析 DAG 依赖，检查 `CapacityResource` 与 `IntervalResource` 可用性；
+     - **拓扑依赖与资源仲裁（Scheduling & Resources）**：解析 DAG 依赖，经各已注册资源的 `ResourceRuntime.can_acquire()` 评估三态可用性（含内置 `CapacityResource`、`IntervalResource` 与自定义 `Resource`；单作业同时依赖定时资源与未知事件资源时复合等待为 `inf`，零提前空醒，待 `wake()` 后再精算剩余定时）；
      - **物理派发与跨平台进程树隔离（Dispatching）**：通过独立引导子进程与双单向连接握手屏障派发执行——POSIX 以 `start_new_session=True` 建立独立进程组，组长退出、超时或强杀时统一经 `os.killpg(..., SIGKILL)` 清扫整棵进程组，并在主进程异常被 `SIGKILL`/OOM 终止时通过每 Worker 独立管道联动清扫进程组（与 Windows `KILL_ON_JOB_CLOSE` 对等；但 C 扩展永久持有 GIL 卡死或业务代码主动调用 `setsid()` 脱离进程组的情形不在内核覆盖范围内）；Windows 以 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 隔离主进程控制台信号穿透，并在放行用户代码前零竞态绑定含 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` 的匿名 Job Object，确保超时、中止或主进程退出时整棵子进程树（含多层外部孙进程）被内核原子回收；
      - **结算收口（Completion）**：在独立写事务中原子提交结果、推进 Attempt 轨迹、更新游标与释放资源。
 
@@ -833,53 +850,138 @@ class TaskLiteError(Exception):
 
 ---
 
-## 6. 内置资源与运行排除
+## 6. 资源协议、内置资源与运行排除
 
-### 6.1 CapacityResource 并发容量资源
+`tasklite.resource` 公开资源协议与官方内置实现（`__all__ = ["Availability", "CapacityResource", "IntervalResource", "Resource", "ResourceRuntime"]`），采用**配置与运行时分离**模型（[ADR-0016](adr/0016-custom-resource-extension-protocol.md)）。
 
-从 `tasklite.resource` 导入，用于管理最大并发上限（如并发连接数、显存容量）：
+### 6.1 Availability 三态可用性值对象
+
+位于 [`tasklite/resource.py`](../tasklite/resource.py)，标注 `@typing.final`，是 `ResourceRuntime.can_acquire()` 的唯一合法返回类型。
+
+#### 构造约定（禁止直接实例化）
+与 `TaskResult` 风格一致，直接调用 `Availability(...)` 会抛出 `TaskLiteError`。必须且只能通过以下三个**类方法构造器**创建：
+
+```text
+Availability.available() -> Availability
+Availability.unavailable(*, wait_seconds: float | None = None) -> Availability
+Availability.impossible(reason: str | None = None) -> Availability
+```
+
+- **`Availability.available()`**：表示资源当前可立即获取（`is_available=True, is_impossible=False, wait_seconds=None, reason=None`）。
+- **`Availability.unavailable(*, wait_seconds=None)`**：表示资源暂不可用，作业保留 `pending` 等待恢复：
+  - `wait_seconds` 为**仅关键字参数**，必须为 `None` 或严格 `> 0` 的有限实数（`int | float`，归一化为 `float`）；传入 `bool`、`<= 0`、`NaN`、`inf` / `-inf` 或其他类型均抛出 `TaskLiteError`；
+  - `wait_seconds=None` 表示恢复时间未知，由 `wake()` 事件驱动唤醒；
+  - `wait_seconds > 0` 表示预计等待对应秒数后可重新检查；
+  - 属性取值为 `is_available=False, is_impossible=False, reason=None`。
+- **`Availability.impossible(reason=None)`**：表示请求量明确不可满足（例如超过硬上限），调度器将直接收敛作业为失败并级联下游：
+  - `reason` 必须为 `str | None`，非法类型抛出 `TaskLiteError`；
+  - 属性取值为 `is_available=False, is_impossible=True, wait_seconds=None`。
+
+#### 只读属性与不可变性
+- `is_available: bool`、`is_impossible: bool`、`wait_seconds: float | None`、`reason: str | None` 均为只读属性；
+- 尝试对实例属性赋值或删除将抛出 `AttributeError`。
+
+---
+
+### 6.2 Resource 不可变资源配置基类
+
+位于 [`tasklite/resource.py`](../tasklite/resource.py)，为公开可扩展抽象基类（`ABC`，非 `@final`）。
+
+```text
+class Resource(ABC):
+    def __init__(self, name: str, /) -> None: ...
+
+    @property
+    def name(self) -> str: ...
+
+    @abstractmethod
+    def open(self, *, wake: Callable[[], None]) -> ResourceRuntime: ...
+```
+
+- **`__init__(self, name: str, /) -> None`**：`name` 为仅位置参数，必须为非空 `str`（否则抛出 `TaskLiteError`）；
+- **`name`**（`str`，只读 `@property`）：资源的声明名称（`__*` 保留前缀在 `register_resource()` 阶段拦截）；
+- **`open(self, *, wake: Callable[[], None]) -> ResourceRuntime`**（抽象方法）：
+  - 每次将该 `Resource` 注册到 `TaskLite` 实例时调用一次，返回该实例独享的 `ResourceRuntime`；
+  - `wake` 是引擎注入的线程安全门控唤醒回调：仅在所属 `TaskLite` 处于活跃 `run()` 期间唤醒主调度器，在 `run()` 之外调用安全无操作，且旧 `run()` 的通知绝不泄漏至新 `run()`；
+  - 最佳实践：`Resource` 子类本身应保持不可变、不持有运行状态，使同一配置对象可安全复用注册到多个 `TaskLite` 实例。
+
+---
+
+### 6.3 ResourceRuntime 运行时协议基类
+
+位于 [`tasklite/resource.py`](../tasklite/resource.py)，为公开可扩展抽象基类（`ABC`，非 `@final`）。**无隐藏基类状态，不提供 `notify()` 或 `bind_notifier()` 方法**（异步唤醒统一经由 `Resource.open(*, wake=...)` 传入的 `wake` 回调完成）。
+
+```text
+class ResourceRuntime(ABC):
+    @abstractmethod
+    def can_acquire(self, amount: float) -> Availability: ...
+
+    @abstractmethod
+    def acquire(self, amount: float) -> None: ...
+
+    @abstractmethod
+    def release(self, amount: float) -> None: ...
+
+    def close(self) -> None: ...
+```
+
+- **主线程串行方法（严禁内部睡眠或阻塞 I/O）**：
+  - **`can_acquire(self, amount: float) -> Availability`**：纯查询，返回三态 `Availability`；严禁在此方法内预占、扣减或改变配额状态；
+  - **`acquire(self, amount: float) -> None`**：在调度器确认作业所需的全部资源均可用后串行调用，正式扣减/占用 `amount` 单位资源；
+  - **`release(self, amount: float) -> None`**：作业结算收尾时串行调用，归还已占用资源（单向消费型资源可为空操作）。
+- **可选清理钩子**：
+  - **`close(self) -> None`**：默认空操作；在 `TaskLite.close()` 时由框架统一调用，用于回收后台线程或外部句柄；单资源 `close()` 抛出的异常会被隔离并记录日志，不阻断其他资源与后端关闭。
+- **故障、生命周期与调度不变式**：
+  - **Run 级框架故障**：`can_acquire()` 返回非 `Availability` 值，或 `can_acquire()` / `acquire()` / `release()` 抛出任何异常，均直接触发 Run 级框架故障（不承诺多资源部分获取的自动回滚）；
+  - **跨 Run 不重置**：框架不会在 Run 边界自动清空或重置 `ResourceRuntime` 内部状态；
+  - **Worker 与 Resource 彻底分离**：`ResourceRuntime` 仅存活于主调度进程内，绝不跨越子进程边界 pickle 传递；
+  - **O(1) 非阻塞与后台快照模式**：主线程判定必须 $O(1)$ 非阻塞；探测慢速外部状态应由后台线程更新内存快照并在恢复时调用 `wake()`，并在 `close()` 中优雅回收线程；
+  - **零轮询与复合等待不变式**：恢复时间未知时必须返回 `Availability.unavailable()` 配合 `wake()`，严禁返回短 `wait_seconds` 模拟轮询；单作业同时依赖定时恢复资源与未知事件资源时等待 `inf`（零提前空醒），待 `wake()` 触发后再精算剩余定时等待。
+
+---
+
+### 6.4 CapacityResource 并发容量资源
+
+从 `tasklite.resource` 导入，继承自 `Resource` 且标注 `@typing.final`（不可变配置规格，同一实例可安全复用注册到多个 `TaskLite` 实例），用于管理最大并发上限（如并发连接数、显存容量）：
 
 ```text
 CapacityResource(name: str, /, *, capacity: float)
 ```
 
-- **参数约束**：
+- **参数与只读属性**：
   - `name`（`str`，**仅位置参数**）：非空资源名称，不得以 `__` 开头（`register_resource` 会拦截全部 `__*` 保留名）；
-  - `capacity`（`float`，**仅关键字参数**）：非 `bool` 的有限数值且 `>= 0`，非法值抛出 `TaskLiteError`。
+  - `capacity`（`float`，**仅关键字参数**）：非 `bool` 的有限数值且 `>= 0`，非法值抛出 `TaskLiteError`；
+  - 只读属性：`name: str`、`capacity: float`。
 - **调度语义与准入规则**：
-  - 调度引擎在派发作业前检查当前可用容量；
-  - **明确不可满足**：若作业声明的请求用量 `amount > capacity`，调度引擎判定为明确不可满足，直接将该作业收敛为失败并级联下游；
-  - **容量可用**：若 `当前占用 + amount <= capacity`，准予获取容量并启动作业；
-  - **暂不可用等待**：若当前可用容量不足，作业保持 `pending` 留队，等待在途作业执行完成释放容量后自动唤醒调度循环重新评估；
-  - 作业执行完毕完成结算后，占用的容量由主进程自动归还。
-- **内部协议说明**：
-  - 底层资源查询与获取协议（`can_acquire`, `acquire`, `release`）由调度引擎内部在主进程调度线程串行调用，**不作为对外公开接口**；用户仅需通过 `pipeline.register_resource()` 注册并在 Task/Job 的 `resources` 中声明用量。
+  - 每次 `register_resource()` 调用 `open(*, wake=...)` 创建独立的内部 `ResourceRuntime` 实例；
+  - **明确不可满足**：若作业声明的请求用量 `amount > capacity`，返回 `Availability.impossible(...)`，调度引擎直接将该作业收敛为失败并级联下游；
+  - **容量可用**：若 `当前占用 + amount <= capacity`，返回 `Availability.available()` 并准予获取容量启动作业；
+  - **暂不可用等待**：若当前可用容量不足，返回 `Availability.unavailable()`（`wait_seconds=None`），作业保持 `pending` 留队；在途作业结算调用 `release()` 归还容量时自动调用 `wake()` 唤醒主调度循环重新评估。
 
 ---
 
-### 6.2 IntervalResource 时间间隔资源
+### 6.5 IntervalResource 时间间隔资源
 
-从 `tasklite.resource` 导入，用于控制全局请求调用频率（速率限制）：
+从 `tasklite.resource` 导入，继承自 `Resource` 且标注 `@typing.final`（不可变配置规格，同一实例可安全复用注册到多个 `TaskLite` 实例），用于控制全局请求调用频率（速率限制）：
 
 ```text
 IntervalResource(name: str, /, *, interval_seconds: float)
 ```
 
-- **参数约束**：
+- **参数与只读属性**：
   - `name`（`str`，**仅位置参数**）：非空资源名称，不得以 `__` 开头；
-  - `interval_seconds`（`float`，**仅关键字参数**）：有限正数（`> 0`），非法值抛出 `TaskLiteError`。
+  - `interval_seconds`（`float`，**仅关键字参数**）：有限正数（`> 0`），非法值抛出 `TaskLiteError`；
+  - 只读属性：`name: str`、`interval_seconds: float`。
 - **调度语义与准入规则**：
-  - 基于 `time.monotonic()` 跟踪下一次允许获取的时间基准；
-  - 首次请求可立即获准派发；
-  - 每次获准后，基于单调时间按 `interval_seconds * amount` 顺延下次允许获取的时间点；
-  - 若当前单调时间尚未达到下一次可用时间点，作业保持 `pending` 留队等待计时器到期唤醒，主循环在此期间可继续处理其他无冲突事件；
-  - **配额不可撤销**：时间配额为纯单向推进机制，作业执行完成不返还时间配额。
-- **内部协议说明**：
-  - 底层间隔查询与配额推进由调度引擎内部串行调度，**不作为对外公开接口**。
+  - 每次 `register_resource()` 调用 `open(*, wake=...)` 创建独立的内部 `ResourceRuntime` 实例，基于 `time.monotonic()` 跟踪下一次允许获取的时间基准；
+  - 首次请求可立即返回 `Availability.available()` 获准派发；
+  - 每次 `acquire(amount)` 获准后，基于单调时间按 `interval_seconds * amount` 顺延下次允许获取的时间点；
+  - 若当前单调时间尚未达到下一次可用时间点，返回 `Availability.unavailable(wait_seconds=剩余秒数)`，作业保持 `pending` 留队等待计时器到期唤醒，主循环在此期间可继续处理其他无冲突事件；
+  - **配额不可撤销**：时间配额为纯单向推进机制，`release()` 为空操作，作业执行完成不返还时间配额。
 
 ---
 
-### 6.3 Exclude 运行排除规则
+### 6.6 Exclude 运行排除规则
 
 从 `tasklite.selection` 导入，用于单次 `run()` 中排除指定任务类型的派发：
 

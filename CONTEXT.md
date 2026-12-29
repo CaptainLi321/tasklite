@@ -76,6 +76,18 @@ _Avoid_: BackoffGovernor, RetryTimer, BackoffSchedule
 流水线运行排除规则值对象：`Exclude(task_type=...)`，命中作业本次 Run 不派发、原样留队，后续未排除的 Run 重新参与候选判断。
 _Avoid_: SkipRule, FilterRule, IgnoreSpec
 
+**Resource（资源配置）**:
+归属 `tasklite.resource` 的公开不可变资源配置抽象基类（非 `@final`），仅持有只读 `name` 与配置参数，经 `open(*, wake=...) -> ResourceRuntime` 在每次注册到 `TaskLite` 时产出独立运行时实例；内置 `@final` 子类为 `CapacityResource` 与 `IntervalResource`，同一配置实例可安全跨实例复用（ADR-0016）。
+_Avoid_: ResourcePlugin, ResourceDriver, QuotaConfig, LimiterSpec
+
+**ResourceRuntime（资源运行时）**:
+归属 `tasklite.resource` 的公开运行时协议抽象基类（非 `@final`，无隐藏基类状态，无 `notify()`/`bind_notifier()`）：由主控制线程串行调用 `can_acquire`（纯查询）、`acquire`、`release`（严禁内部睡眠或阻塞 I/O），并在 `TaskLite.close()` 时调用可选 `close()` 清理钩子；仅存活于主进程，与 Worker 子进程彻底分离，跨 Run 不重置状态。
+_Avoid_: ResourceInstance, ResourceState, ResourceHandler, LimiterRuntime
+
+**Availability（资源可用性）**:
+归属 `tasklite.resource` 的 `@final` 不可变三态值对象（禁止直接实例化），由 `Availability.available()`、`Availability.unavailable(*, wait_seconds=None)` 与 `Availability.impossible(reason=None)` 构造，表达资源当前可用、暂不可用（定时等待或事件唤醒）或明确不可满足。
+_Avoid_: ResourceQueryResult, AcquireResult, QuotaStatus, AvailabilityState
+
 ### Engine Machines & Runtime
 
 **DispatchMachine**:

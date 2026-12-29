@@ -2,7 +2,7 @@
 
 > 本文件记录**已分析、未实施**的未来演进方向。每项实施前按 ADR 程序立项；
 > 状态分：`分析完备`（方案已论证，待立项 ADR）/ `已搁置`（库主明确暂缓）/ `质量投资`。
-> 已落地特性（如执行选择 [ADR-0006](adr/0006-selection-scheduling-seam.md)、make 式 `mtime` 触发器级联更新 [ADR-0008](adr/0008-trigger-contract-and-trusted-success.md)、具名磁盘产物 [ADR-0009](adr/0009-artifact-authorization-and-cleanup.md)、瞬时 Pipe 通信 [ADR-0010](adr/0010-ephemeral-worker-pipe.md)）已移出待办，详见 [adr/](adr/)、[GUIDE.md](GUIDE.md) 与 [README.md](../README.md)。
+> 已落地特性（如执行选择 [ADR-0006](adr/0006-selection-scheduling-seam.md)、make 式 `mtime` 触发器级联更新 [ADR-0008](adr/0008-trigger-contract-and-trusted-success.md)、具名磁盘产物 [ADR-0009](adr/0009-artifact-authorization-and-cleanup.md)、瞬时 Pipe 通信 [ADR-0010](adr/0010-ephemeral-worker-pipe.md)、自定义 Resource 扩展协议 [ADR-0016](adr/0016-custom-resource-extension-protocol.md)）已移出待办，详见 [adr/](adr/)、[GUIDE.md](GUIDE.md) 与 [README.md](../README.md)。
 
 ---
 
@@ -166,15 +166,9 @@ GUIDE 须有 Trigger 行为表、结果与提交效果表、文件类型与清�
 
 后续可考虑队列非空时拒绝换目录执行，但仅检查队列长度不足：队列为空仍可能通过失败档案恢复历史 Job。立项时必须一起明确 pending/running 接续、历史失败重跑的检查范围、目录绑定时机及解除条件。按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留构造参数 `TaskLite(..., *, base_dir: str | Path | None = None)`（绑定信息写入 `engine_metadata`，不改 Schema）与运维解绑入口 `tasklite rebind <state_path> --base-dir …`。实施前另立 ADR，本轮不增加检查或持久化机制。
 
-## 6. 自定义 Resource 扩展协议 — 后续候选
+## 6. 自定义 Resource 扩展协议 —— `已实施（ADR-0016）`
 
-当前基线（ADR-0011 / ADR-0013）仅提供官方内置 `CapacityResource` 与 `IntervalResource`，公开类仅暴露不可变、可复用的配置规格，内部调度协议（`can_acquire`/`acquire`/`release`、三态查询结果、变更通知）与可变运行账目均封装在引擎内部运行时类中。按 [ADR-0013](adr/0013-pre-3.0-api-naming-finalization.md) 预留**配置 / 运行时分离**架构（与 `Backend.open(base_dir) -> StateBackend` 一致）：公开配置基类 `tasklite.resource.Resource` 提供 `open() -> ResourceRuntime`，`tasklite.resource.Availability` 作为运行时三态查询结果（替代内部 `ResourceQueryResult`），届时 `register_resource(resource, /)` 注解放宽为 `Resource`，两个内置配置类成为 `Resource` 子类且继续保持不可变、跨实例复用不共享运行状态。
-
-后续若开放用户自定义 `Resource` 扩展，需专门立项 ADR 并解决以下契约：
-- **配置与运行时分离**：`Resource` 为不可变配置基类，提供 `open() -> ResourceRuntime` 在每次 `TaskLite` 装配时创建独立运行时实例，不在配置对象上挂有状态方法（保证同一配置实例注册到多个 `TaskLite` 互不污染）；
-- **三态查询返回协议**：冻结公开的可用性查询结构 `Availability`（可用 / 暂不可用并给出预计下次检查时间 / 明确不可满足并附原因），替代内部 `ResourceQueryResult`。
-- **主线程唯一入口与线程安全通知**：明确 `ResourceRuntime` 的 `can_acquire` / `acquire` / `release` 仅由主控制线程串行调用、禁止内部睡眠；同时开放线程安全的变更通知入口，并保证检查与等待之间不丢失唤醒。
-- **异常与跨 Run 生命周期**：明确扩展方法抛异常直接触发 Run 级框架故障（不承诺多资源部分获取回滚），且框架不在 Run 边界自动重置运行时对象内部状态。
+已由 [ADR-0016](adr/0016-custom-resource-extension-protocol.md) 正式立项并实施，移出待办：在 `tasklite.resource` 公开配置 / 运行时分离协议（`Resource`、`ResourceRuntime`、`Availability`）与门控唤醒回调 `open(*, wake=...)`，`CapacityResource` 与 `IntervalResource` 成为 `Resource` 的 `@final` 不可变子类，`TaskLite.register_resource(resource: Resource, /)` 完成先校验后 `open()` 装配并在 `TaskLite.close()` 时统一调用 `ResourceRuntime.close()`。完整接口规范与使用示例见 [docs/API.md §6](API.md#6-资源协议内置资源与运行排除) 与 [docs/GUIDE.md §6](GUIDE.md#6-候选顺序重试节奏与运行排除)。
 
 ## 7. 宿主交互授权回调（`authorizer`） — 后续候选
 
