@@ -57,9 +57,9 @@ flowchart LR
     AC["AuthorizationCoordinator (单一 FileSpec 深模块)"]
     NH["Null*Hook (纯状态机隔离单测)"]
 
-    RT -->|"emit(RunStarted / RunStopping / RunAborted)"| BUS
+    RT -->|"emit(RunStarted / RunStopping)"| BUS
     DM -->|"emit(JobSpawned)"| BUS
-    CM -->|"emit(ExecutionSettled)"| BUS
+    CM -->|"emit(ExecutionSettled / RunAborted)"| BUS
 
     DM --> DH
     CM --> SH
@@ -82,7 +82,7 @@ flowchart LR
   2. `RunStopping`：`request_stop()` 完成停机态推进、未放行启动取消与停机句柄终止后广播；
   3. `JobSpawned`：作业在放行门锁内登记在途（`InFlightTracker.track`）后发出；
   4. `ExecutionSettled`：作业在 `CompletionMachine.complete_job()` 完成结算提交并注销在途后发出，携带执行身份供订阅者清理该次执行关联状态；
-  5. `RunAborted`：Run 异常承重网清扫或运行结束退出时发出，供订阅者彻底释放运行期暂挂状态。
+  5. `RunAborted`：Run 异常承重网经 `CompletionMachine.discard_in_flight()` 清扫在途时发出，供订阅者彻底释放运行期暂挂状态（正常完成或优雅停机排空退出时，在途已全部结算并经 `ExecutionSettled` 逐项清理，不发射 `RunAborted`；新一轮进入 `run_loop()` 前由 `RunStarted` 统一复位）。
 - **防短路铁律**：`emit()` 必须始终遍历该事件类型的全部订阅者，不得因某个订阅者抛异常而提前中止循环；遍历过程中仅捕获并保留**首个异常**，待全部订阅者执行完毕后再将该首个异常原样上抛，防止辅助订阅者异常阻断核心状态复位与清理。
 - **`request_stop()` 严格执行序**：
   1. 先在 `dispatch_start_lock` 内检查运行状态并单调推进 `stop_mode`；
@@ -101,10 +101,10 @@ flowchart LR
 
 2. **`SettlementHook`（供 `CompletionMachine` 调用）**：
    - 阶段协作顺序固定为：
-     `validate_completion`（合并运行期动态声明结局、执行 `output` 严格验盘并生成阶段结算上下文） → 引擎校验 `spawned_jobs` 与 `cursor_updates` → `finalize_settlement`（评估收尾清理授权、指示存活进程终止或暂挂、执行成功/失败物理清理并提取 `declared_inputs` / `declared_artifacts` 投影） / `defer_settlement`（登记待决暂挂项） / `pending_settlements`（枚举待复查暂挂项）；
-   - **单一异常保护块**：整个结算流转收归 `CompletionMachine.apply_result()` 单一 `try...except BaseException` 保护块内，保证资源释放恰好执行一次；
-   - **暂挂重入跳过前置校验**：经 `defer_settlement` 暂挂并在后续事件泵节拍重入时，直接复用已验证上下文并跳过 `validate_completion` 与派生/游标前置校验，仅续行授权评估与最终结算；
-   - **纯数据决策与同拍等价**：Hook 严禁持有或调用 `ExecutionChannel`；`finalize_settlement` 返回纯数据决策 `SettlementDecision`，需终止存活进程时由 `CompletionMachine` 调用 `channel.terminate_process(...)`，并在同一节拍内保持与旧实现等价的存活判定与暂挂行为。
+     `validate_completion`（合并运行期动态声明结局、执行 `output` 严格验盘并生成阶段结算上下文） → 引擎校验 `spawned_jobs` 与 `cursor_updates` → `evaluate_settlement`（纯授权与存活进程就绪评估，指示暂挂或存活进程终止，不执行物理删除） / `defer_settlement`（登记待决暂挂项） / `pending_settlements`（枚举待复查暂挂项） → 授权放行后仅调用一次 `complete_job()` 进入 `apply_result()` 单一 `try...except BaseException` 保护块，执行 `execute_cleanup`（成败物理清理并提取 `declared_inputs` / `declared_artifacts` 投影）与资源释放；
+   - **单一异常保护块**：授权待决期间不进入 `complete_job()`、不执行物理删除、不释放资源；全部物理清理与兜底资源释放均收归 `CompletionMachine.apply_result()` 单一 `try...except BaseException` 保护块内且严格晚于 `expect_in_flight` 断言，保证资源释放恰好执行一次；
+   - **暂挂重入跳过前置校验**：经 `defer_settlement` 暂挂并在后续事件泵节拍重入时，直接复用已验证上下文并跳过 `validate_completion` 与派生/游标前置校验，仅续行 `evaluate_settlement` 授权评估与最终结算；
+   - **纯数据决策与同拍等价**：Hook 严禁持有或调用 `ExecutionChannel`；`evaluate_settlement` 返回纯数据决策 `SettlementDecision`，需终止存活进程时由 `CompletionMachine` 调用 `channel.terminate_process(...)`，并在同一节拍内保持与旧实现等价的存活判定与暂挂行为。
 
 3. **`RuntimeControlHook`（供 `EngineRuntime` 主事件泵与通道装配调用，7 方法）**：
    - `poll_in_flight`：轮询在途待决动态文件声明，返回需由 `EngineRuntime` 落地的通道指令（终止句柄与/或下发管道回复）；
@@ -128,8 +128,8 @@ flowchart LR
 1. **事件总线防短路与纯通知不变式**：`EngineEventBus` 仅承载 5 类不可变单向只读通知事件（`RunStarted`、`RunStopping`、`JobSpawned`、`ExecutionSettled`、`RunAborted`），严禁返回值控制流或运行态查询聚合；`emit()` 始终遍历全部订阅者并保留首个异常于遍历结束后上抛，杜绝观察者异常阻断核心复位与清理。
 2. **停机锁序与保底唤醒不变式**：`request_stop()` 严格先在 `dispatch_start_lock` 内单调推进 `stop_mode`，释锁后按序取消未放行启动、调用 `RuntimeControlHook.notify_stop()` 终止返回句柄并广播 `RunStopping`，且必须在 `finally` 块保底唤醒 `RunNotifier`；`AuthorizationCoordinator` 不重复订阅 `RunStopping`。
 3. **屏障 3 禁暂挂与唯一收尾出口不变式**：`DispatchHook.prepare_launch` 处于持久化 `running` 且获取全部资源之后的屏障 3，严禁返回 `DEFER` 或 `STOP`；任何启动前文件准备失败必须构造无 worker（`handle=None`）的 `InFlightJob` 交由 `CompletionMachine` 唯一收尾出口结算，确保已获取资源释放、在途注销与 Attempt 持久化完全同构。
-4. **结算单一保护块与暂挂重入跳过不变式**：结算全流程统一收归 `CompletionMachine.apply_result()` 单一 `try...except BaseException` 保护块，确保资源在提交前或异常兜底路径恰好释放一次；经 `defer_settlement` 暂挂后重入时必须跳过 `validate_completion` 与派生/游标前置校验，杜绝重复验盘或二次变更业务结果。
-5. **零通道持锁调用与纯数据决策同拍等价不变式**：`SettlementHook` 与 `RuntimeControlHook` 严禁持有或调用 `ExecutionChannel`，且不得在内部状态锁内执行外部 `authorizer` 回调、文件系统 I/O 或进程终止；`finalize_settlement` 返回纯数据 `SettlementDecision`，由 `CompletionMachine` 落地存活进程终止并在同一事件泵节拍内保持与旧实现等价的暂挂/收尾语义。
+4. **结算单一保护块与暂挂重入跳过不变式**：授权待决期间不进入 `complete_job()`、不执行物理删除、不释放资源；全部物理清理（`execute_cleanup`）与兜底资源释放统一收归 `CompletionMachine.apply_result()` 单一 `try...except BaseException` 保护块且严格晚于 `expect_in_flight` 断言，确保资源在提交前或异常兜底路径恰好释放一次；经 `defer_settlement` 暂挂后重入时必须跳过 `validate_completion` 与派生/游标前置校验，杜绝重复验盘或二次变更业务结果。
+5. **零通道持锁调用与纯数据决策同拍等价不变式**：`SettlementHook` 与 `RuntimeControlHook` 严禁持有或调用 `ExecutionChannel`，且不得在内部状态锁内执行外部 `authorizer` 回调、文件系统 I/O 或进程终止；`evaluate_settlement` 返回纯数据 `SettlementDecision`，由 `CompletionMachine` 落地存活进程终止并在同一事件泵节拍内保持与旧实现等价的暂挂/收尾语义。
 6. **公开面零扩张与测试接缝兼容不变式**：`EngineEventBus`、5 类事件与 3 个 Hook `Protocol` 严格限定为 `tasklite/engine/` 内部模块，绝不导出至 `tasklite` 根包或任何稳定公开模块，绝不恢复 [ADR-0011](0011-stable-interface-baseline.md) 移除的公开生命周期回调；保留 `EngineRuntime.authorization` 兼容 `tasklite.testing.patch_authorizer`。
 7. **纯状态机隔离与离线领域边界不变式**：通过 `NullDispatchHook` / `NullSettlementHook` / `NullRuntimeControlHook` 注入，核心调度状态机必须可在无 `FileSpec` 编排下独立运行与单测；提交期、Run 外运维、持久化事务与恢复等离线领域契约严禁泛化或迁入运行期事件系统。
 
