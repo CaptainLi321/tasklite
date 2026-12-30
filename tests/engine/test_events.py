@@ -161,6 +161,8 @@ class TestEngineEventBus:
             events[2].entry = entry  # type: ignore[misc]
         with pytest.raises(FrozenInstanceError):
             events[3].job_uid = "other"  # type: ignore[misc]
+        with pytest.raises(FrozenInstanceError):
+            events[4].extra = "mutated"  # type: ignore[attr-defined]
 
     def test_exact_type_routing_and_subscriber_order(self) -> None:
         bus = EngineEventBus()
@@ -1171,3 +1173,111 @@ class TestHookSeamInvariants:
 
         assert mode is StopMode.DRAINING
         assert lock_probe == {"notify_stop": True, "run_stopping": True}
+
+    def test_barrier3_prepare_launch_failure_settles_via_workerless_in_flight_entry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tasklite.engine.hooks import LaunchPreparation
+
+        class FailingPrepareLaunchHook(NullDispatchHook):
+            def prepare_launch(
+                self,
+                job: Job,
+                resolved_files: Any,
+            ) -> LaunchPreparation:
+                return LaunchPreparation(
+                    resolved_files=dict(resolved_files),
+                    error={
+                        "type": "OSError",
+                        "message": "barrier-3 pre-launch blocked",
+                        "traceback": "",
+                    },
+                )
+
+        backend = InMemoryStateBackend()
+        tasks = TaskRegistry()
+        tasks.register(Task("work", _simple_success_handler))
+        tasks.register(Task("child", _simple_success_handler))
+        resources = ResourceManager(tasks=tasks)
+        resources[WORKER_RESOURCE] = CapacityLimiter(WORKER_RESOURCE, capacity=2.0)
+        session = RunSession()
+        session.begin()
+        session.run_id = "run_barrier3"
+        triggers = TriggerRegistry(functions=BUILTIN_TRIGGER_FUNCTIONS)
+        store = StateStore(
+            backend,
+            tasks=tasks,
+            trigger_registry=triggers,
+            session=session,
+        )
+        in_flight = InFlightTracker()
+        channel = ExecutionChannel()
+        events = EngineEventBus()
+        completion = CompletionMachine(
+            store=store,
+            channel=channel,
+            resources=resources,
+            in_flight=in_flight,
+            session=session,
+            settlement_hook=NullSettlementHook(),
+            events=events,
+        )
+        scheduler = JobScheduler(resources=resources, session=session)
+        dispatch = DispatchMachine(
+            store=store,
+            scheduler=scheduler,
+            trigger_registry=triggers,
+            resources=resources,
+            channel=channel,
+            in_flight=in_flight,
+            session=session,
+            completion=completion,
+            tasks=tasks,
+            dispatch_hook=FailingPrepareLaunchHook(),
+            events=events,
+        )
+
+        spawned: list[JobSpawned] = []
+        settled: list[ExecutionSettled] = []
+        events.subscribe(JobSpawned, spawned.append)
+        events.subscribe(ExecutionSettled, settled.append)
+
+        completed_entries: list[InFlightJob] = []
+        orig_complete = completion.complete_job
+
+        def spy_complete(entry: InFlightJob, result: ExecutionResult, **kwargs: Any) -> bool:
+            completed_entries.append(entry)
+            return orig_complete(entry, result, **kwargs)
+
+        monkeypatch.setattr(completion, "complete_job", spy_complete)
+
+        store.enqueue_job(Job("work", "w1"))
+        store.enqueue_job(Job("child", "c1", depends_on=["work::w1"]))
+
+        outcome = dispatch.dispatch_next()
+        assert outcome.kind is DispatchKind.HANDLED_NO_SUBPROCESS
+        assert spawned == []
+        assert len(completed_entries) == 1
+        workerless_entry = completed_entries[0]
+        assert workerless_entry.handle is None
+        assert workerless_entry.job_uid == "work::w1"
+        assert workerless_entry.attempt_no == 1
+        assert workerless_entry.execution_id == "run_barrier3.1"
+
+        # 唯一收尾出口已归还全部资源、注销在途、发射 ExecutionSettled 并持久化 Attempt 与级联失败
+        assert resources[WORKER_RESOURCE].used == 0.0
+        assert not in_flight
+        assert len(settled) == 1
+        assert settled[0] == ExecutionSettled(
+            execution_id="run_barrier3.1",
+            job_uid="work::w1",
+        )
+
+        snap = backend.load_consistent_snapshot()
+        assert "work::w1" in snap["failed"]
+        assert "child::c1" in snap["failed"]
+        attempts = [a for a in snap["attempts"] if a["job_uid"] == "work::w1"]
+        assert len(attempts) == 1
+        assert attempts[0]["outcome"] == "failure"
+        assert "barrier-3 pre-launch blocked" in (attempts[0]["error_message"] or "")
+        channel.close()
