@@ -24,11 +24,11 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from ..exceptions import TaskLiteError
+from ..exceptions import TaskLiteError, _ArtifactIOError
 from ..models.artifact import (
     FileSpec,
     merge_named_file_spec,
@@ -40,6 +40,7 @@ from .session import RunSession
 from .types import AuthorizationOutcome, AuthorizationStatus, JobHandle, StopMode
 
 if TYPE_CHECKING:
+    from .channel import ExecutionResult
     from .store import StateStore
 
 logger = logging.getLogger("tasklite")
@@ -54,6 +55,14 @@ class CleanupAuthorizationDecision(str, enum.Enum):
     PENDING = "pending"
 
 
+class SettlementAction(str, enum.Enum):
+    """收尾钩子返回给完成机器的显式结算动作。"""
+
+    COMMIT = "commit"
+    DEFERRED = "deferred"
+    REQUEUE_PENDING = "requeue_pending"
+
+
 @dataclass(frozen=True)
 class DispatchAuthorizationPoll:
     """派发前挂起授权复查决策（队列出队、失败提交与链排除由调用方执行）。"""
@@ -61,6 +70,56 @@ class DispatchAuthorizationPoll:
     status: AuthorizationStatus
     job_uid: str | None = None
     error: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class LaunchPreparation:
+    """派发屏障 3（获取资源后、冷启动前）的前置准备结论。"""
+
+    resolved_files: Mapping[str, FileSpec] = field(default_factory=dict)
+    artifact_descriptions: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    error: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class ValidatedCompletion:
+    """收尾前置校验结论（不涉及授权暂挂与物理删除）。"""
+
+    active_files: Mapping[str, FileSpec] = field(default_factory=dict)
+    authorization_outcome: AuthorizationOutcome | None = None
+
+
+@dataclass(frozen=True)
+class SettledFileRecords:
+    """结算提交所需的不可变文件与产物投影（保持领域强类型）。"""
+
+    files: dict[str, Any] | None = None
+    declared_outputs: Mapping[str, FileSpec] = field(default_factory=dict)
+    declared_inputs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SettlementDecision:
+    """收尾清理授权与物理清理后的不可变结算决策（不持有通道引用）。"""
+
+    action: SettlementAction
+    file_records: SettledFileRecords = field(default_factory=SettledFileRecords)
+    clear_side_effects: bool = False
+    outcome: AuthorizationOutcome | None = None
+    files: Mapping[str, Any] = field(default_factory=dict)
+    terminate_handle: JobHandle | None = None
+
+
+@dataclass(frozen=True)
+class PendingSettlement:
+    """一次收尾清理待决授权（或等待受阻进程退出）的暂挂项。"""
+
+    entry: InFlightJob
+    result: ExecutionResult
+    state: Any
+
+
+PendingCleanup = PendingSettlement
 
 
 @dataclass(frozen=True)
@@ -111,15 +170,6 @@ class _PendingDispatchAuthorization:
     path: str = ""
 
 
-@dataclass
-class PendingCleanup:
-    """一次收尾清理待决授权（或等待受阻进程退出）的暂挂项。"""
-
-    entry: InFlightJob
-    result: Any
-    prepared: Any
-
-
 class AuthorizationCoordinator:
     """统一承接交互授权策略、受授权清理与三类授权等待协调器。"""
 
@@ -143,7 +193,7 @@ class AuthorizationCoordinator:
         self._declaration_outcomes: dict[str, AuthorizationOutcome] = {}
         self._paused_remaining: dict[str, float] = {}
         self._effective_deadlines: dict[str, float] = {}
-        self._pending_cleanups: dict[str, PendingCleanup] = {}
+        self._pending_cleanups: dict[str, PendingSettlement] = {}
 
     # ── 统一查询、交互策略与受控清理 ─────────────────────────────────
 
@@ -262,10 +312,14 @@ class AuthorizationCoordinator:
         with self._lock:
             return job_uid in self._pending_cleanups
 
-    def pending_cleanups(self) -> list[PendingCleanup]:
+    def pending_cleanups(self) -> list[PendingSettlement]:
         """返回当前全部收尾清理暂挂项的快照列表。"""
         with self._lock:
             return list(self._pending_cleanups.values())
+
+    def pending_settlements(self) -> list[PendingSettlement]:
+        """返回当前全部收尾暂挂项的快照列表。"""
+        return self.pending_cleanups()
 
     def is_waiting_declaration(self, handle: JobHandle) -> bool:
         """指定在途句柄是否正等待动态文件声明授权。"""
@@ -549,6 +603,62 @@ class AuthorizationCoordinator:
             if check.newly_granted:
                 logger.info(f"FILE AUTHORIZATION APPROVED: {job_uid} {fspec.path}")
         return AuthorizationStatus.APPROVED
+
+    def poll_dispatch(
+        self,
+        *,
+        resolve_job: Callable[[str], Job | None],
+    ) -> DispatchAuthorizationPoll:
+        """派发钩子入口：复查上拍挂起的派发前授权。"""
+        return self.poll_dispatch_authorization(resolve_job=resolve_job)
+
+    def prepare_admit(self, job: Job) -> dict[str, FileSpec]:
+        """在 Trigger 准入求值之前解析作业的全部预声明文件；异常原样上抛供派发器拒绝提交。"""
+        if not job.files:
+            return {}
+        return self.resolve_job_files(job)
+
+    def authorize_dispatch(
+        self,
+        job_uid: str,
+        resolved_files: Mapping[str, FileSpec],
+    ) -> AuthorizationStatus:
+        """派发钩子入口：逐项检查预声明文件的删除授权。"""
+        return self.authorize_dispatch_files(job_uid, resolved_files)
+
+    def prepare_launch(
+        self,
+        job: Job,
+        resolved_files: Mapping[str, FileSpec],
+    ) -> LaunchPreparation:
+        """派发屏障 3 前置准备：执行受授权 delete_existing 前删并收集直接依赖产物描述。
+
+        严禁在此返回暂挂或停机；仅捕获清理错误族转为 ``LaunchPreparation.error``，
+        非清理框架异常原样上抛以触发派发阶段守卫的故障清理。
+        """
+        bound_files = dict(resolved_files)
+        for fspec in bound_files.values():
+            if fspec.delete_existing and fspec.path:
+                pre_delete_error = self.delete_authorized_path(
+                    fspec.path,
+                    allow_broken_leaf_symlink=True,
+                )
+                if pre_delete_error is not None:
+                    return LaunchPreparation(
+                        resolved_files=bound_files,
+                        error=pre_delete_error,
+                    )
+        state = self._store.state
+        artifact_descriptions = {
+            uid: state.successes[uid].get("artifacts", {})
+            for uid in job.depends_on
+            if uid in state.success_uids
+        }
+        return LaunchPreparation(
+            resolved_files=bound_files,
+            artifact_descriptions=artifact_descriptions,
+            error=None,
+        )
 
     # ── 类型 2：运行期动态文件声明授权 ────────────────────────────────
 
@@ -1210,21 +1320,207 @@ class AuthorizationCoordinator:
                     return CleanupEvaluation(decision=CleanupAuthorizationDecision.PENDING)
         return CleanupEvaluation(decision=CleanupAuthorizationDecision.READY)
 
+    @staticmethod
+    def _attach_cleanup_failure(
+        result: ExecutionResult,
+        details: dict[str, str],
+    ) -> None:
+        result.annotations["cleanup_error"] = details["message"]
+        result.annotations["cleanup_exception"] = details
+        if result.exception is None:
+            result.exception = details
+
+    @classmethod
+    def _record_failure_cleanup_error(
+        cls,
+        result: ExecutionResult,
+        details: dict[str, str],
+    ) -> None:
+        cls._attach_cleanup_failure(result, details)
+        err_msg = details["message"]
+        if result.retry_requested:
+            original_message = result.message
+            if original_message:
+                result.annotations["cleanup_original_message"] = original_message
+            result.retry_requested = False
+            result.message = f"Retry cleanup failed: {err_msg}"
+            if original_message:
+                result.message = f"{result.message} (original: {original_message})"
+            return
+        if result.message:
+            result.message = f"{result.message} (cleanup failed: {err_msg})"
+        else:
+            result.message = f"Cleanup failed: {err_msg}"
+
+    @staticmethod
+    def _build_settled_file_records(
+        active_files: Mapping[str, FileSpec],
+    ) -> SettledFileRecords:
+        if not active_files:
+            return SettledFileRecords()
+        files_dict = {k: v.to_dict() for k, v in active_files.items()}
+        outputs: dict[str, FileSpec] = {}
+        inputs: list[str] = []
+        for fname, fspec in active_files.items():
+            if fspec.role == "output" and fspec.path is not None:
+                outputs[fname] = fspec
+            elif fspec.role == "input" and fspec.path is not None:
+                inputs.append(fspec.path)
+        return SettledFileRecords(
+            files=files_dict,
+            declared_outputs=outputs,
+            declared_inputs=tuple(inputs),
+        )
+
+    def validate_completion(
+        self,
+        entry: InFlightJob | None,
+        job: Job,
+        result: ExecutionResult,
+    ) -> ValidatedCompletion:
+        """收尾前置纯校验：动态声明终态覆盖短路、产物写异常上抛与 output 严格在场校验。"""
+        active_files: dict[str, FileSpec] = {}
+        if entry is not None and getattr(entry, "active_files", None):
+            active_files = dict(entry.active_files)
+        elif job.files:
+            active_files = {
+                k: v._resolve_against(self._store.base_dir) if not v.is_output_ref else v
+                for k, v in job.files.items()
+            }
+
+        declaration_outcome = (
+            self.get_declaration_outcome(entry.handle)
+            if entry is not None and entry.handle is not None
+            else None
+        )
+        if declaration_outcome is not None:
+            result.success = False
+            result.message = declaration_outcome.message
+            result.exception = declaration_outcome.exception
+            return ValidatedCompletion(
+                active_files=active_files,
+                authorization_outcome=declaration_outcome,
+            )
+        if result.artifact_error is not None:
+            raise _ArtifactIOError(result.artifact_error)
+        if result.success:
+            policy = self._store.path_policy
+            for fname, spec in active_files.items():
+                if spec.role != "output":
+                    continue
+                if spec.path is None:
+                    result.success = False
+                    result.message = f"Missing output path for {fname!r}"
+                    break
+                try:
+                    present = policy.inspect(
+                        spec.path, mode="strict", verify_unchanged=True
+                    ).exists
+                except _CLEANUP_ERRORS as exc:
+                    result.success = False
+                    result.message = f"Output verification failed: {exc}"
+                    self._attach_cleanup_failure(result, self.format_error(exc))
+                    break
+                if not present:
+                    # strict inspect 已执行根、受保护路径与符号链接边界防护。若声明了成功删除，
+                    # 契约允许工作进程在返回前原子 rename 移走该临时输出，缺失视为已移除。
+                    if not spec.delete_on_success:
+                        result.success = False
+                        result.message = f"Missing output {spec.path}"
+                        break
+
+        return ValidatedCompletion(
+            active_files=active_files,
+            authorization_outcome=None,
+        )
+
+    def finalize_settlement(
+        self,
+        entry: InFlightJob | None,
+        job: Job,
+        result: ExecutionResult,
+        *,
+        validated: ValidatedCompletion,
+        is_handle_alive: Callable[[JobHandle], bool],
+    ) -> SettlementDecision:
+        """评估清理授权、执行成败物理清理并投影产物记录；不持有 ExecutionChannel 引用。"""
+        active_files = validated.active_files
+        evaluation = self.evaluate_cleanup(
+            entry,
+            result_success=result.success,
+            existing_outcome=validated.authorization_outcome,
+            active_files=active_files,
+            is_handle_alive=is_handle_alive,
+        )
+        outcome = evaluation.outcome
+        if evaluation.decision is CleanupAuthorizationDecision.PENDING:
+            return SettlementDecision(
+                action=SettlementAction.DEFERRED,
+                outcome=outcome,
+            )
+        if outcome is not None and outcome.status in (
+            AuthorizationStatus.DENIED,
+            AuthorizationStatus.STOPPED,
+        ):
+            return SettlementDecision(
+                action=SettlementAction.REQUEUE_PENDING,
+                outcome=outcome,
+                files={k: v.to_dict() for k, v in active_files.items()},
+                terminate_handle=evaluation.terminate_handle,
+            )
+
+        clear_side_effects = False
+        if active_files:
+            if result.success:
+                for _fname, spec in active_files.items():
+                    if not (spec.delete_on_success and spec.path):
+                        continue
+                    err = self.delete_authorized_path(spec.path)
+                    if err is not None:
+                        result.success = False
+                        result.message = f"Success cleanup failed: {err['message']}"
+                        self._attach_cleanup_failure(result, err)
+                        break
+                if not result.success:
+                    clear_side_effects = True
+            else:
+                for _fname, spec in active_files.items():
+                    if not (spec.delete_on_failure and spec.path):
+                        continue
+                    err = self.delete_authorized_path(spec.path)
+                    if err is not None:
+                        self._record_failure_cleanup_error(result, err)
+
+        return SettlementDecision(
+            action=SettlementAction.COMMIT,
+            file_records=self._build_settled_file_records(active_files),
+            clear_side_effects=clear_side_effects,
+        )
+
     def defer_cleanup(
         self,
         entry: InFlightJob,
-        result: Any,
+        result: ExecutionResult,
         prepared: Any,
     ) -> None:
         """将尚未完成授权或待进程退出的收尾项暂挂，并暂停其执行超时计时。"""
         with self._lock:
-            self._pending_cleanups[entry.job_uid] = PendingCleanup(
+            self._pending_cleanups[entry.job_uid] = PendingSettlement(
                 entry=entry,
                 result=result,
-                prepared=prepared,
+                state=prepared,
             )
             if entry.handle is not None:
                 self._pause_timeout_locked(entry.handle)
+
+    def defer_settlement(
+        self,
+        entry: InFlightJob,
+        result: ExecutionResult,
+        state: Any,
+    ) -> None:
+        """收尾钩子入口：将待授权或待进程退出的收尾项暂挂并暂停超时计时。"""
+        self.defer_cleanup(entry, result, state)
 
 
 __all__ = [
@@ -1233,6 +1529,11 @@ __all__ = [
     "CleanupEvaluation",
     "DeclarationAction",
     "DispatchAuthorizationPoll",
+    "LaunchPreparation",
     "PendingCleanup",
-    "PendingDeclaration",
+    "PendingSettlement",
+    "SettledFileRecords",
+    "SettlementAction",
+    "SettlementDecision",
+    "ValidatedCompletion",
 ]

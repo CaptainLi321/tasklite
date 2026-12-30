@@ -16,6 +16,7 @@ import enum
 import logging
 import threading
 import time
+import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
@@ -36,7 +37,7 @@ from ..models.artifact import FileSpec
 from ..models.context import JobContext
 from ..models.job import Job
 from ..utils.clock import utc_now_iso
-from .authorization import AuthorizationCoordinator
+from .authorization import AuthorizationCoordinator, LaunchPreparation
 from .channel import ExecutionResult, WorkerLaunchSpec
 from .in_flight import InFlightJob
 from .launcher import _WorkerLaunchCancelled
@@ -44,6 +45,15 @@ from .scheduler import ScheduleResult, StandstillFacts
 from .types import AuthorizationStatus, JobHandle, StopMode
 
 logger = logging.getLogger("tasklite")
+
+
+def _format_error(exc: BaseException) -> dict[str, str]:
+    """将异常打包为可持久化的结构化异常字典。"""
+    return {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
 
 
 class DispatchKind(enum.Enum):
@@ -200,7 +210,7 @@ class DispatchMachine:
         - NO_CANDIDATE：无可运行作业，停摆事实随 standstill 供仲裁。
         """
         store = self._store
-        poll = self._authorization.poll_dispatch_authorization(
+        poll = self._authorization.poll_dispatch(
             resolve_job=self._lookup_queued_job
         )
         if poll.status is AuthorizationStatus.STOPPED:
@@ -232,12 +242,7 @@ class DispatchMachine:
 
         if not self._dispatch_allowed():
             return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
-        entry = self.dispatch_job(sched)
-        if self._authorization.has_dispatch_pending:
-            return DispatchOutcome(kind=DispatchKind.AUTHORIZATION_PENDING)
-        if entry is None:
-            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
-        return DispatchOutcome(kind=DispatchKind.SPAWNED, entry=entry)
+        return self._dispatch_job_outcome(sched)
 
     def dispatch_job(self, sched: ScheduleResult) -> InFlightJob | None:
         """统一派发单个作业：依赖失败处理 / 统一准入求值 → 出队 → running 编号 →
@@ -245,21 +250,26 @@ class DispatchMachine:
 
         返回 InFlightJob 条目；被预检拦截（已终结/跳过/已回队）时返回 None。
         """
+        outcome = self._dispatch_job_outcome(sched)
+        return outcome.entry if outcome.kind is DispatchKind.SPAWNED else None
+
+    def _dispatch_job_outcome(self, sched: ScheduleResult) -> DispatchOutcome:
+        """执行单个候选作业的完整派发流程，返回强类型 DispatchOutcome（消除等待态轮询耦合）。"""
         store = self._store
         if sched.runnable_idx is None or not self._dispatch_allowed():
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
         # 1. 依赖终态分支：优先于去重/准入求值（失败或缺失阻断下游）。
         if sched.kind == "dep_failed":
             job_snapshot = store.state.pop_job(sched.runnable_idx)
             job_uid = Job.from_dict(job_snapshot).uid
             self.dispatch_dep_failed(job_uid, job_snapshot, sched.pending_dep_failure)
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
         if sched.kind == "dep_missing":
             job_snapshot = store.state.pop_job(sched.runnable_idx)
             job_uid = Job.from_dict(job_snapshot).uid
             self.dispatch_dep_missing(job_uid, job_snapshot, sched.pending_dep_missing)
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
         # 2. 候选就绪：求值前不 pop 丢队，异常原位留队
         peek_snapshot = store.state.queue[sched.runnable_idx]
@@ -269,21 +279,19 @@ class DispatchMachine:
         job_uid = job.uid
 
         # 依赖就绪后、Trigger 判断前解析预声明文件
-        resolved_files: dict[str, FileSpec] = {}
-        if job.files:
-            try:
-                resolved_files = self._authorization.resolve_job_files(job)
-            except Exception as err:
-                job_snapshot = store.state.pop_job(sched.runnable_idx)
-                self._reject_and_commit(
-                    job_uid,
-                    job_snapshot,
-                    {
-                        "error_message": str(err),
-                        "exception": AuthorizationCoordinator.format_error(err),
-                    },
-                )
-                return None
+        try:
+            resolved_files = self._authorization.prepare_admit(job)
+        except Exception as err:
+            job_snapshot = store.state.pop_job(sched.runnable_idx)
+            self._reject_and_commit(
+                job_uid,
+                job_snapshot,
+                {
+                    "error_message": str(err),
+                    "exception": _format_error(err),
+                },
+            )
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
         # 准入求值（仅显式 retry 登记的同 Run 候选跳过触发器）
         if not self._session.is_retry_candidate(job_uid):
@@ -292,24 +300,26 @@ class DispatchMachine:
             )
             if not should_run:
                 store.apply_skip(job_uid)
-                return None
+                return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
         if job.task_type not in self._tasks:
             job_snapshot = store.state.pop_job(sched.runnable_idx)
             if self.dispatch_no_handler(job_uid, job_snapshot, job.task_type):
-                return None
+                return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
         # 必要路径授权（未 running 不造 Attempt，授权拒绝本 Run 临时排除该作业及下游）
-        auth_status = self._authorization.authorize_dispatch_files(job_uid, resolved_files)
+        auth_status = self._authorization.authorize_dispatch(job_uid, resolved_files)
+        if auth_status is AuthorizationStatus.PENDING:
+            return DispatchOutcome(kind=DispatchKind.AUTHORIZATION_PENDING)
         if auth_status is AuthorizationStatus.DENIED:
             self._session.temporarily_exclude_chain(job_uid, store.state)
         if auth_status is not AuthorizationStatus.APPROVED:
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
         # 再次检查全部资源（授权后的全部资源检查到连续获取完成之间，不插入其他分配或回收）
         eval_res = self._resources.evaluate(job.task_type, job.resources)
         if not self._dispatch_allowed():
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
         if eval_res.is_impossible:
             job_snapshot = store.state.pop_job(sched.runnable_idx)
             self._reject_and_commit(
@@ -320,12 +330,12 @@ class DispatchMachine:
                     "error_details": eval_res.reason,
                 },
             )
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
         if not eval_res.is_available:
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
         if not self._dispatch_allowed():
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
         job_snapshot = store.state.pop_job(sched.runnable_idx)
         guard = _DispatchStageGuard(self, job_uid=job_uid, job_snapshot=job_snapshot)
         try:
@@ -362,19 +372,11 @@ class DispatchMachine:
                 job.task_type, job.resources, job_uid=job_uid
             )
 
-            # 屏障 3：获取资源后、前置删除与启动准备前
+            # 屏障 3：获取资源后、前置清理与启动准备前（严禁 DEFER/STOP）
             guard.ensure_allowed()
 
-            pre_delete_error: dict[str, str] | None = None
-            for fspec in resolved_files.values():
-                if fspec.delete_existing and fspec.path:
-                    pre_delete_error = self._authorization.delete_authorized_path(
-                        fspec.path,
-                        allow_broken_leaf_symlink=True,
-                    )
-                    if pre_delete_error is not None:
-                        break
-            if pre_delete_error is not None:
+            prep = self._authorization.prepare_launch(job, resolved_files)
+            if prep.error is not None:
                 acquired = guard.acquired
                 guard.acquired = []
                 guard.commit()
@@ -386,7 +388,7 @@ class DispatchMachine:
                     execution_id=execution_id,
                     attempt_no=attempt_no,
                     run_id=effective_run_id,
-                    active_files=dict(resolved_files),
+                    active_files=dict(prep.resolved_files),
                     active_file_sources=dict(job.files),
                 )
                 self._in_flight.track(entry, state=store.state)
@@ -395,23 +397,24 @@ class DispatchMachine:
                         (
                             entry,
                             ExecutionResult(
-                                message=f"Pre-deletion failed: {pre_delete_error['message']}",
-                                exception=pre_delete_error,
+                                message=f"Pre-deletion failed: {prep.error['message']}",
+                                exception=prep.error,
                             ),
                         )
                     ]
                 )
-                return None
+                return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
-            return self._spawn_entry(
+            entry = self._spawn_entry(
                 guard,
                 job=job,
                 effective_run_id=effective_run_id,
-                resolved_files=resolved_files,
+                preparation=prep,
             )
+            return DispatchOutcome(kind=DispatchKind.SPAWNED, entry=entry)
         except (_DispatchStopped, _WorkerLaunchCancelled):
             guard.rollback_for_stop()
-            return None
+            return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
         except BaseException:
             guard.cleanup_on_fault()
             raise
@@ -483,7 +486,7 @@ class DispatchMachine:
         *,
         job: Job,
         effective_run_id: str,
-        resolved_files: dict[str, FileSpec],
+        preparation: LaunchPreparation,
     ) -> InFlightJob:
         """锁外冷启动准备（停在放行门前）→ 微秒级锁内放行与在飞原子登记。"""
         store = self._store
@@ -492,7 +495,8 @@ class DispatchMachine:
         ctx = self._build_context(
             job,
             store.state,
-            files=resolved_files,
+            files=preparation.resolved_files,
+            artifact_descriptions=preparation.artifact_descriptions,
             attempt_no=guard.attempt_no,
         )
         logger.info(f"RUN: {guard.job_uid}")
@@ -537,7 +541,7 @@ class DispatchMachine:
                     | store.state.success_uids
                     | store.state.failed_uids
                 ),
-                active_files=dict(resolved_files),
+                active_files=dict(preparation.resolved_files),
                 active_file_sources=dict(job.files),
             )
             self._in_flight.track(entry, state=store.state)
@@ -549,6 +553,7 @@ class DispatchMachine:
         job: Job,
         state: "PipelineState",
         files: Mapping[str, FileSpec] | None = None,
+        artifact_descriptions: Mapping[str, Mapping[str, Any]] | None = None,
         attempt_no: int = 1,
     ) -> JobContext:
         """组装执行上下文（仅下发游标快照与直接依赖产物描述，不向子进程广播全量 UID 集合）。"""
@@ -558,11 +563,11 @@ class DispatchMachine:
             attempt_no=attempt_no,
             protected_roots=self._store.path_policy.protected_paths,
             base_dir=self._store.base_dir,
-            artifact_descriptions={
-                uid: state.successes[uid].get("artifacts", {})
-                for uid in job.depends_on
-                if uid in state.success_uids
-            },
+            artifact_descriptions=(
+                {uid: dict(desc) for uid, desc in artifact_descriptions.items()}
+                if artifact_descriptions is not None
+                else {}
+            ),
             files=files,
         )
 
