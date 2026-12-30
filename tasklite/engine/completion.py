@@ -284,8 +284,6 @@ class CompletionMachine:
                 return True
 
             cleanup = self._settlement_hook.execute_cleanup(
-                entry,
-                job,
                 result,
                 validated=ready.validated,
             )

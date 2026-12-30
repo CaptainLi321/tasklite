@@ -94,14 +94,20 @@ class SettledFileRecords:
 
 @dataclass(frozen=True)
 class SettlementDecision:
-    """收尾清理授权与物理清理后的不可变结算决策（不持有通道引用）。"""
+    """收尾清理授权评估的不可变决策（不执行物理删除，不持有通道引用）。"""
 
     action: SettlementAction
-    file_records: SettledFileRecords = field(default_factory=SettledFileRecords)
-    clear_side_effects: bool = False
     outcome: AuthorizationOutcome | None = None
     files: Mapping[str, Any] = field(default_factory=dict)
     terminate_handle: JobHandle | None = None
+
+
+@dataclass(frozen=True)
+class CleanupOutcome:
+    """受保护块内执行物理清理后的不可变产物投影与副作用控制结论。"""
+
+    file_records: SettledFileRecords = field(default_factory=SettledFileRecords)
+    clear_side_effects: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,12 +193,10 @@ class SettlementHook(Protocol):
 
     def execute_cleanup(
         self,
-        entry: InFlightJob | None,
-        job: Job,
         result: ExecutionResult,
         *,
         validated: ValidatedCompletion,
-    ) -> SettlementDecision:
+    ) -> CleanupOutcome:
         """在 apply_result() 受保护块内执行成败物理清理并投影产物记录。"""
         ...
 
@@ -299,13 +303,11 @@ class NullSettlementHook:
 
     def execute_cleanup(
         self,
-        entry: InFlightJob | None,
-        job: Job,
         result: ExecutionResult,
         *,
         validated: ValidatedCompletion,
-    ) -> SettlementDecision:
-        return SettlementDecision(action=SettlementAction.COMMIT)
+    ) -> CleanupOutcome:
+        return CleanupOutcome()
 
     def defer_settlement(
         self,
@@ -368,6 +370,7 @@ class NullRuntimeControlHook:
 
 __all__ = [
     "ChannelAuthQueries",
+    "CleanupOutcome",
     "DeclarationAction",
     "DispatchAuthorizationPoll",
     "DispatchHook",

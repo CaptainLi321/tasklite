@@ -37,6 +37,7 @@ from ..models.job import Job
 from .events import EngineEventBus, ExecutionSettled, RunAborted, RunStarted
 from .hooks import (
     ChannelAuthQueries,
+    CleanupOutcome,
     DeclarationAction,
     DispatchAuthorizationPoll,
     HookWaitState,
@@ -149,11 +150,6 @@ class AuthorizationCoordinator:
 
     # ── 统一查询、交互策略与受控清理 ─────────────────────────────────
 
-    @staticmethod
-    def format_error(exc: BaseException) -> dict[str, str]:
-        """将异常打包为可持久化的结构化异常字典。"""
-        return format_exception_record(exc)
-
     def _evaluate_authorization(
         self,
         path: str | Path,
@@ -230,7 +226,7 @@ class AuthorizationCoordinator:
                 authorize=self._store.backend.is_path_authorized,
             )
         except _CLEANUP_ERRORS as exc:
-            return self.format_error(exc)
+            return format_exception_record(exc)
         return None
 
     @property
@@ -242,12 +238,6 @@ class AuthorizationCoordinator:
                 or bool(self._pending_declarations)
                 or bool(self._pending_cleanups)
             )
-
-    @property
-    def has_in_flight_authorization_wait(self) -> bool:
-        """是否存在在途作业的动态声明或收尾清理授权等待（用于暂停新派发）。"""
-        with self._lock:
-            return bool(self._pending_declarations) or bool(self._pending_cleanups)
 
     @property
     def has_dispatch_pending(self) -> bool:
@@ -508,7 +498,7 @@ class AuthorizationCoordinator:
             return DispatchAuthorizationPoll(
                 status=AuthorizationStatus.PREPARATION_FAILED,
                 job_uid=pending.job_uid,
-                error=self.format_error(exc),
+                error=format_exception_record(exc),
             )
 
         check = self._evaluate_authorization(path)
@@ -789,7 +779,7 @@ class AuthorizationCoordinator:
                 },
             )
         except _CLEANUP_ERRORS as exc:
-            error = self.format_error(exc)
+            error = format_exception_record(exc)
             fallback_path, fallback_bound = self._resolve_fallback_declaration_target(source_spec)
             request = PendingDeclaration(
                 request_id=req_id,
@@ -1011,7 +1001,7 @@ class AuthorizationCoordinator:
                 None,
             )
         except _CLEANUP_ERRORS as exc:
-            return resolved_path, self.format_error(exc)
+            return resolved_path, format_exception_record(exc)
 
     def _apply_declaration_decision(
         self,
@@ -1390,7 +1380,7 @@ class AuthorizationCoordinator:
                 except _CLEANUP_ERRORS as exc:
                     result.success = False
                     result.message = f"Output verification failed: {exc}"
-                    self._attach_cleanup_failure(result, self.format_error(exc))
+                    self._attach_cleanup_failure(result, format_exception_record(exc))
                     break
                 if not present:
                     # strict inspect 已执行根、受保护路径与符号链接边界防护。若声明了成功删除，
@@ -1442,12 +1432,10 @@ class AuthorizationCoordinator:
 
     def execute_cleanup(
         self,
-        entry: InFlightJob | None,
-        job: Job,
         result: ExecutionResult,
         *,
         validated: ValidatedCompletion,
-    ) -> SettlementDecision:
+    ) -> CleanupOutcome:
         """在 apply_result() 唯一受保护块内执行成败物理清理并投影产物记录。"""
         active_files = validated.active_files
         clear_side_effects = False
@@ -1472,8 +1460,7 @@ class AuthorizationCoordinator:
                     if err is not None:
                         self._record_failure_cleanup_error(result, err)
 
-        return SettlementDecision(
-            action=SettlementAction.COMMIT,
+        return CleanupOutcome(
             file_records=self._build_settled_file_records(active_files),
             clear_side_effects=clear_side_effects,
         )
@@ -1499,7 +1486,5 @@ __all__ = [
     "AuthorizationCoordinator",
     "CleanupAuthorizationDecision",
     "CleanupEvaluation",
-    "DeclarationAction",
-    "DispatchAuthorizationPoll",
     "PendingDeclaration",
 ]
