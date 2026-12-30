@@ -91,16 +91,24 @@ _Avoid_: ResourceQueryResult, AcquireResult, QuotaStatus, AvailabilityState
 ### Engine Machines & Runtime
 
 **DispatchMachine**:
-负责检查依赖、分配单调递增 `attempt_no`、校验并申请所需资源、经 WorkerPipe 派发隔离子进程。
+负责检查依赖、分配单调递增 `attempt_no`、校验并申请所需资源、经 `DispatchHook` 协调派发前文件准入/授权/准备，并经 WorkerPipe 派发隔离子进程（不直接编排 `FileSpec` 物理操作）。
 _Avoid_: Submitter, Launcher, DispatcherService
 
 **CompletionMachine**:
-负责接收子进程 Pipe 结果、执行主进程授权文件清理与准备、释放资源并触发原子写事务提交。执行收尾的唯一收口出口。
+负责接收子进程 Pipe 结果、经 `SettlementHook` 协调输出验盘与受控文件清理、校验派生与游标更新、释放资源并触发原子写事务提交。执行收尾的唯一收口出口（不直接编排 `FileSpec` 物理操作）。
 _Avoid_: Collector, ResultHandler, Finalizer
 
+**EngineEventBus**:
+引擎内部单向只读生命周期通知总线（`tasklite/engine/events.py`，不对外导出）：仅提供 `subscribe` / `emit`，广播 5 类不可变事件（`RunStarted`、`RunStopping`、`JobSpawned`、`ExecutionSettled`、`RunAborted`）；零返回值控制流、零运行态查询聚合，`emit()` 遍历全部订阅者防短路（ADR-0017）。
+_Avoid_: PublicEventBus, LifecycleCallback, HookBus, QueryBus
+
+**Engine Hooks（DispatchHook / SettlementHook / RuntimeControlHook）**:
+归属 `tasklite/engine/hooks.py`（不对外导出）的三个按调用者角色隔离的强类型内部窄 `Protocol`，分别服务 `DispatchMachine`、`CompletionMachine` 与 `EngineRuntime` 的强同步事务门控与运行态查询；配套 `NullDispatchHook` / `NullSettlementHook` / `NullRuntimeControlHook` 支持无 `FileSpec` 的纯状态机隔离单测（ADR-0017）。
+_Avoid_: GenericHook, FileSpecHook, LifecyclePlugin, UniversalHook
+
 **AuthorizationCoordinator**:
-主进程文件声明与三类授权等待的统一协调器（派发前预声明授权、运行期子进程动态文件声明授权与收尾清理期授权）：负责授权等待登记、停机态收敛、超时暂挂与恢复，并向事件泵提供唯一授权等待查询。
-_Avoid_: AuthManager, PermissionService, CleanupWaiter
+单一 `FileSpec` 运行期深模块：统一承接主进程文件声明、三类授权等待（派发前预声明、运行期动态声明、收尾清理）、`delete_existing` 前删、`output` 严检、成败物理清理与产物投影提取；直接实现三角色 `Engine Hooks` 并通过 `bind_events(bus)` 订阅 `RunStarted` / `ExecutionSettled` / `RunAborted`（ADR-0017）。
+_Avoid_: AuthManager, PermissionService, CleanupWaiter, FileSpecHook
 
 **StateStore**:
 统一内存状态转移与数据库持久化事务的核心模块，负责四态与成功/失败档案互斥，收敛失败登记（`apply_failure`）。
