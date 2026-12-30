@@ -39,6 +39,7 @@ from ..models.job import Job
 from ..utils.clock import utc_now_iso
 from .authorization import AuthorizationCoordinator, LaunchPreparation
 from .channel import ExecutionResult, WorkerLaunchSpec
+from .events import EngineEventBus, JobSpawned
 from .in_flight import InFlightJob
 from .launcher import _WorkerLaunchCancelled
 from .scheduler import ScheduleResult, StandstillFacts
@@ -178,6 +179,7 @@ class DispatchMachine:
         completion: "CompletionMachine",
         tasks: "TaskRegistry",
         authorization: AuthorizationCoordinator,
+        events: EngineEventBus | None = None,
         dispatch_start_lock: Any | None = None,
     ) -> None:
         self._store = store
@@ -190,6 +192,7 @@ class DispatchMachine:
         self._completion = completion
         self._tasks = tasks
         self._authorization = authorization
+        self._events = events if events is not None else EngineEventBus()
         self._dispatch_start_lock = dispatch_start_lock or threading.RLock()
 
     # ── 扫描与派发接缝 ────────────────────────────────────────────────
@@ -546,7 +549,8 @@ class DispatchMachine:
             )
             self._in_flight.track(entry, state=store.state)
             guard.commit()
-            return entry
+        self._events.emit(JobSpawned(entry=entry))
+        return entry
 
     def _build_context(
         self,

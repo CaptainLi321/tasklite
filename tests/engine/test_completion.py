@@ -19,7 +19,7 @@ from tasklite.engine.admission import TriggerRegistry
 from tasklite.engine.authorization import AuthorizationCoordinator
 from tasklite.engine.channel import ExecutionChannel, ExecutionResult
 from tasklite.engine.completion import CompletionMachine
-
+from tasklite.engine.events import EngineEventBus
 from tasklite.engine.in_flight import InFlightJob, InFlightTracker
 from tasklite.engine.resource import (
     CapacityLimiter,
@@ -71,11 +71,13 @@ class CompletionEnv:
         self.session.begin("b" * 32)
         self.in_flight = InFlightTracker()
         self.channel = ExecutionChannel()
+        self.events = EngineEventBus()
         self.authorization = AuthorizationCoordinator(
             store=self.store,
             in_flight=self.in_flight,
             session=self.session,
         )
+        self.authorization.bind_events(self.events)
         self.completion = CompletionMachine(
             store=self.store,
             channel=self.channel,
@@ -83,6 +85,7 @@ class CompletionEnv:
             in_flight=self.in_flight,
             session=self.session,
             authorization=self.authorization,
+            events=self.events,
         )
 
     def register_task(self, task_type: str) -> None:

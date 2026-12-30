@@ -33,6 +33,7 @@ from .authorization import (
     ValidatedCompletion,
 )
 from .channel import ExecutionResult, JobHandle
+from .events import EngineEventBus, ExecutionSettled, RunAborted
 from .in_flight import InFlightJob, InFlightTracker
 from .types import AuthorizationStatus
 
@@ -67,6 +68,7 @@ class CompletionMachine:
         in_flight: "InFlightTracker",
         session: "RunSession",
         authorization: AuthorizationCoordinator,
+        events: EngineEventBus | None = None,
     ) -> None:
         self._store = store
         self._channel = channel
@@ -74,6 +76,7 @@ class CompletionMachine:
         self._in_flight = in_flight
         self._session = session
         self._authorization = authorization
+        self._events = events if events is not None else EngineEventBus()
 
     # ── 唯一收尾出口 ──────────────────────────────────────────────────
 
@@ -115,7 +118,7 @@ class CompletionMachine:
         )
         if settled:
             self._in_flight.settle(uid, state=self._store.state)
-            self._authorization.clear_execution(exec_id, job_uid=uid)
+            self._events.emit(ExecutionSettled(execution_id=exec_id, job_uid=uid))
         return settled
 
     def _resolve_settlement(
@@ -608,7 +611,7 @@ class CompletionMachine:
         return settled_count
 
     def discard_in_flight(self) -> None:
-        """异常退出单口径清扫：统一释放资源、同步注销在途并清空授权队列，不补提交结果。"""
+        """异常退出单口径清扫：统一释放资源、同步注销在途并广播 RunAborted，不补提交结果。"""
         cleanup_error: BaseException | None = None
         for entry in list(self._in_flight.values()):
             try:
@@ -617,7 +620,10 @@ class CompletionMachine:
                 cleanup_error = cleanup_error or error
             finally:
                 self._in_flight.settle(entry.job_uid, state=self._store.state)
-        self._authorization.clear_all()
+        try:
+            self._events.emit(RunAborted())
+        except BaseException as error:
+            cleanup_error = cleanup_error or error
         if cleanup_error is not None:
             raise cleanup_error
 

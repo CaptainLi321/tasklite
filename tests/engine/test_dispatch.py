@@ -18,6 +18,7 @@ from tasklite.engine.dispatch import (
     DispatchMachine,
     DispatchOutcome,
 )
+from tasklite.engine.events import EngineEventBus
 from tasklite.engine.in_flight import InFlightTracker
 from tasklite.engine.resource import (
     CapacityLimiter,
@@ -61,11 +62,13 @@ class DispatchEnv:
         self.in_flight = InFlightTracker()
         self.channel = ExecutionChannel()
         self.tasks = TaskRegistry()
+        self.events = EngineEventBus()
         self.authorization = AuthorizationCoordinator(
             store=self.store,
             in_flight=self.in_flight,
             session=self.session,
         )
+        self.authorization.bind_events(self.events)
         spawn_jobs = self.store.state.spawn_jobs
         def enqueue_pending(snapshots, *, front=False):
             snapshots = list(snapshots)
@@ -84,9 +87,11 @@ class DispatchEnv:
                 store=self.store, channel=self.channel, resources=self.resources,
                 in_flight=self.in_flight, session=self.session,
                 authorization=self.authorization,
+                events=self.events,
             ),
             tasks=self.tasks,
             authorization=self.authorization,
+            events=self.events,
         )
 
     def register(self, task_type: str) -> None:

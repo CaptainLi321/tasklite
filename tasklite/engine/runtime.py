@@ -28,6 +28,7 @@ from .channel import ExecutionChannel
 from .completion import CompletionMachine
 from .config import RunConfig
 from .dispatch import DispatchKind, DispatchMachine, DispatchOutcome
+from .events import EngineEventBus, RunStarted, RunStopping
 from .governor import SelectionStandstill
 from .in_flight import InFlightTracker
 from .recovery import RecoveryOrchestrator
@@ -89,13 +90,15 @@ class EngineRuntime:
         self.channel: ExecutionChannel = config.channel
         self._in_flight: InFlightTracker = InFlightTracker()
         self._notifier: RunNotifier = RunNotifier()
+        self._events = EngineEventBus()
         self._authorization = AuthorizationCoordinator(
             store=self.store,
             in_flight=self._in_flight,
             session=self._session,
         )
+        self._authorization.bind_events(self._events)
 
-        # 构建机器依赖拓扑（recovery 依赖 completion，三者共享授权协调器）
+        # 构建机器依赖拓扑（recovery 依赖 completion，共享事件总线与授权协调器）
         self._completion = CompletionMachine(
             store=self.store,
             channel=self.channel,
@@ -103,6 +106,7 @@ class EngineRuntime:
             in_flight=self._in_flight,
             session=self._session,
             authorization=self._authorization,
+            events=self._events,
         )
         self._recovery = RecoveryOrchestrator(
             store=self.store,
@@ -122,6 +126,7 @@ class EngineRuntime:
             completion=self._completion,
             tasks=config.tasks,
             authorization=self._authorization,
+            events=self._events,
             dispatch_start_lock=self._dispatch_start_lock,
         )
 
@@ -150,6 +155,11 @@ class EngineRuntime:
     @property
     def session(self) -> RunSession:
         return self._session
+
+    @property
+    def events(self) -> EngineEventBus:
+        """引擎内部只读生命周期事件总线。"""
+        return self._events
 
     @property
     def authorization(self) -> AuthorizationCoordinator:
@@ -220,10 +230,13 @@ class EngineRuntime:
             if not self._is_running:
                 return self._session.stop_mode
             mode = self._session.request_stop()
-        self.channel.cancel_pending_launches()
-        for handle in self._authorization.notify_stop():
-            self.channel.terminate_process(handle)
-        self._notifier.notify()
+        try:
+            self.channel.cancel_pending_launches()
+            for handle in self._authorization.notify_stop():
+                self.channel.terminate_process(handle)
+            self._events.emit(RunStopping(stop_mode=mode))
+        finally:
+            self._notifier.notify()
         return mode
 
     def execute(self, options: ExecutionOptions | None = None) -> None:
@@ -240,7 +253,6 @@ class EngineRuntime:
             self._is_running = True
 
         try:
-            self._authorization.clear_all()
             self.scheduler.begin_round()
 
             with self.store.exclusive_access():
@@ -480,7 +492,7 @@ class EngineRuntime:
         """事件驱动主循环：以 step() 统一驱动填池、回收与等待（裸循环）。"""
         store = self.store
         self._in_flight.clear_all(state=store.state)
-        self._authorization.clear_all()
+        self._events.emit(RunStarted(run_id=self._session.run_id))
         self._notifier.clear()
         while not store.state.is_empty or self._in_flight:
             last_seq = self._notifier.snapshot()
@@ -500,7 +512,6 @@ class EngineRuntime:
         logger.info("Pipeline finished.")
         self.channel.wait_for_lingering_workers()
         self._in_flight.clear_all(state=store.state)
-        self._authorization.clear_all()
 
     def prepare_run_state(self) -> PipelineState:
         """恢复持久化状态，再登记本次 Run 身份。"""

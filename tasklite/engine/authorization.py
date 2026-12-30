@@ -35,6 +35,7 @@ from ..models.artifact import (
     validate_file_name,
 )
 from ..models.job import Job
+from .events import EngineEventBus, ExecutionSettled, RunAborted, RunStarted
 from .in_flight import InFlightJob, InFlightTracker
 from .session import RunSession
 from .types import AuthorizationOutcome, AuthorizationStatus, JobHandle, StopMode
@@ -194,6 +195,21 @@ class AuthorizationCoordinator:
         self._paused_remaining: dict[str, float] = {}
         self._effective_deadlines: dict[str, float] = {}
         self._pending_cleanups: dict[str, PendingSettlement] = {}
+
+    def bind_events(self, bus: EngineEventBus) -> None:
+        """订阅引擎核心只读生命周期事件（严禁订阅 RunStopping，停机收敛由 notify_stop 同步驱动）。"""
+        bus.subscribe(RunStarted, self._on_run_started)
+        bus.subscribe(ExecutionSettled, self._on_execution_settled)
+        bus.subscribe(RunAborted, self._on_run_aborted)
+
+    def _on_run_started(self, _event: RunStarted) -> None:
+        self.clear_all()
+
+    def _on_execution_settled(self, event: ExecutionSettled) -> None:
+        self.clear_execution(event.execution_id, job_uid=event.job_uid)
+
+    def _on_run_aborted(self, _event: RunAborted) -> None:
+        self.clear_all()
 
     # ── 统一查询、交互策略与受控清理 ─────────────────────────────────
 

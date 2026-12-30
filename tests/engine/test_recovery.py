@@ -10,6 +10,7 @@ from tasklite.backend.sqlite_backend import SQLiteStateBackend
 from tasklite.engine.authorization import AuthorizationCoordinator
 from tasklite.engine.channel import ExecutionChannel, WorkerLaunchSpec
 from tasklite.engine.completion import CompletionMachine
+from tasklite.engine.events import EngineEventBus
 from tasklite.engine.in_flight import InFlightJob, InFlightTracker
 from tasklite.engine.launcher import PreparedWorker, WorkerLauncher
 from tasklite.engine.recovery import RecoveryOrchestrator
@@ -251,11 +252,13 @@ class TestAbortInFlight:
             else ResourceManager({"api": CapacityLimiter("api", capacity=1.0)})
         )
         in_flight = InFlightTracker()
+        events = EngineEventBus()
         authorization = AuthorizationCoordinator(
             store=store,
             in_flight=in_flight,
             session=session,
         )
+        authorization.bind_events(events)
         completion = CompletionMachine(
             store=store,
             channel=channel,
@@ -263,6 +266,7 @@ class TestAbortInFlight:
             in_flight=in_flight,
             session=session,
             authorization=authorization,
+            events=events,
         )
         orchestrator = RecoveryOrchestrator(
             store=store,
