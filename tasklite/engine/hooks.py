@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import enum
 import time
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TYPE_CHECKING
@@ -28,6 +29,15 @@ from .types import AuthorizationOutcome, AuthorizationStatus, JobHandle
 
 if TYPE_CHECKING:
     from .channel import ExecutionResult
+
+
+def format_exception_record(exc: BaseException) -> dict[str, str]:
+    """将异常打包为可持久化的结构化异常字典。"""
+    return {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
 
 
 class SettlementAction(str, enum.Enum):
@@ -164,16 +174,26 @@ class SettlementHook(Protocol):
         """收尾前置纯校验（声明终态覆盖、产物写异常与 output 严格在场校验）。"""
         ...
 
-    def finalize_settlement(
+    def evaluate_settlement(
+        self,
+        entry: InFlightJob | None,
+        result: ExecutionResult,
+        *,
+        validated: ValidatedCompletion,
+        is_handle_alive: Callable[[JobHandle], bool],
+    ) -> SettlementDecision:
+        """纯授权与存活进程就绪评估（不执行物理文件删除，不持有 ExecutionChannel）。"""
+        ...
+
+    def execute_cleanup(
         self,
         entry: InFlightJob | None,
         job: Job,
         result: ExecutionResult,
         *,
         validated: ValidatedCompletion,
-        is_handle_alive: Callable[[JobHandle], bool],
     ) -> SettlementDecision:
-        """评估清理授权、执行物理清理并投影产物记录。"""
+        """在 apply_result() 受保护块内执行成败物理清理并投影产物记录。"""
         ...
 
     def defer_settlement(
@@ -267,14 +287,23 @@ class NullSettlementHook:
             raise _ArtifactIOError(result.artifact_error)
         return ValidatedCompletion()
 
-    def finalize_settlement(
+    def evaluate_settlement(
+        self,
+        entry: InFlightJob | None,
+        result: ExecutionResult,
+        *,
+        validated: ValidatedCompletion,
+        is_handle_alive: Callable[[JobHandle], bool],
+    ) -> SettlementDecision:
+        return SettlementDecision(action=SettlementAction.COMMIT)
+
+    def execute_cleanup(
         self,
         entry: InFlightJob | None,
         job: Job,
         result: ExecutionResult,
         *,
         validated: ValidatedCompletion,
-        is_handle_alive: Callable[[JobHandle], bool],
     ) -> SettlementDecision:
         return SettlementDecision(action=SettlementAction.COMMIT)
 
@@ -354,4 +383,5 @@ __all__ = [
     "SettlementDecision",
     "SettlementHook",
     "ValidatedCompletion",
+    "format_exception_record",
 ]

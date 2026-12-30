@@ -22,7 +22,6 @@ import logging
 import os
 import threading
 import time
-import traceback
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +46,7 @@ from .hooks import (
     SettlementAction,
     SettlementDecision,
     ValidatedCompletion,
+    format_exception_record,
 )
 from .in_flight import InFlightJob, InFlightTracker
 from .session import RunSession
@@ -66,9 +66,6 @@ class CleanupAuthorizationDecision(str, enum.Enum):
 
     READY = "ready"
     PENDING = "pending"
-
-
-PendingCleanup = PendingSettlement
 
 
 @dataclass(frozen=True)
@@ -155,11 +152,7 @@ class AuthorizationCoordinator:
     @staticmethod
     def format_error(exc: BaseException) -> dict[str, str]:
         """将异常打包为可持久化的结构化异常字典。"""
-        return {
-            "type": type(exc).__name__,
-            "message": str(exc),
-            "traceback": traceback.format_exc(),
-        }
+        return format_exception_record(exc)
 
     def _evaluate_authorization(
         self,
@@ -267,14 +260,10 @@ class AuthorizationCoordinator:
         with self._lock:
             return job_uid in self._pending_cleanups
 
-    def pending_cleanups(self) -> list[PendingSettlement]:
+    def pending_settlements(self) -> list[PendingSettlement]:
         """返回当前全部收尾清理暂挂项的快照列表。"""
         with self._lock:
             return list(self._pending_cleanups.values())
-
-    def pending_settlements(self) -> list[PendingSettlement]:
-        """返回当前全部收尾暂挂项的快照列表。"""
-        return self.pending_cleanups()
 
     def wait_state(self) -> HookWaitState:
         """返回授权等待与是否暂停新派发的原子快照。"""
@@ -318,18 +307,6 @@ class AuthorizationCoordinator:
             is_aborted=self.has_declaration_outcome,
             get_timeout_at=self.effective_timeout_at,
         )
-
-    def handle_worker_message(
-        self,
-        handle: JobHandle,
-        payload: dict[str, Any],
-    ) -> DeclarationAction:
-        """运行期控制钩子入口：同步仲裁子进程动态文件声明消息。"""
-        return self.handle_declaration(handle, payload)
-
-    def poll_in_flight(self) -> list[DeclarationAction]:
-        """运行期控制钩子入口：轮询等待中的运行期动态文件声明。"""
-        return self.poll_pending_declarations()
 
     def is_waiting_declaration(self, handle: JobHandle) -> bool:
         """指定在途句柄是否正等待动态文件声明授权。"""
@@ -477,7 +454,7 @@ class AuthorizationCoordinator:
 
     # ── 类型 1：派发前清理授权等待 ────────────────────────────────────
 
-    def poll_dispatch_authorization(
+    def poll_dispatch(
         self,
         *,
         resolve_job: Callable[[str], Job | None],
@@ -567,7 +544,7 @@ class AuthorizationCoordinator:
         logger.info(f"FILE AUTHORIZATION APPROVED: {pending.job_uid} {path}")
         return DispatchAuthorizationPoll(status=AuthorizationStatus.APPROVED)
 
-    def authorize_dispatch_files(
+    def authorize_dispatch(
         self,
         job_uid: str,
         resolved_files: Mapping[str, FileSpec],
@@ -614,27 +591,11 @@ class AuthorizationCoordinator:
                 logger.info(f"FILE AUTHORIZATION APPROVED: {job_uid} {fspec.path}")
         return AuthorizationStatus.APPROVED
 
-    def poll_dispatch(
-        self,
-        *,
-        resolve_job: Callable[[str], Job | None],
-    ) -> DispatchAuthorizationPoll:
-        """派发钩子入口：复查上拍挂起的派发前授权。"""
-        return self.poll_dispatch_authorization(resolve_job=resolve_job)
-
     def prepare_admit(self, job: Job) -> dict[str, FileSpec]:
         """在 Trigger 准入求值之前解析作业的全部预声明文件；异常原样上抛供派发器拒绝提交。"""
         if not job.files:
             return {}
         return self.resolve_job_files(job)
-
-    def authorize_dispatch(
-        self,
-        job_uid: str,
-        resolved_files: Mapping[str, FileSpec],
-    ) -> AuthorizationStatus:
-        """派发钩子入口：逐项检查预声明文件的删除授权。"""
-        return self.authorize_dispatch_files(job_uid, resolved_files)
 
     def prepare_launch(
         self,
@@ -672,7 +633,7 @@ class AuthorizationCoordinator:
 
     # ── 类型 2：运行期动态文件声明授权 ────────────────────────────────
 
-    def handle_declaration(
+    def handle_worker_message(
         self,
         handle: JobHandle,
         payload: dict[str, Any],
@@ -907,7 +868,7 @@ class AuthorizationCoordinator:
             log_approval_at_info=check.newly_granted,
         )
 
-    def poll_pending_declarations(self) -> list[DeclarationAction]:
+    def poll_in_flight(self) -> list[DeclarationAction]:
         """轮询处于等待中的动态文件声明授权，返回需由通道执行的指令列表。"""
         actions: list[DeclarationAction] = []
         with self._lock:
@@ -1444,16 +1405,15 @@ class AuthorizationCoordinator:
             authorization_outcome=None,
         )
 
-    def finalize_settlement(
+    def evaluate_settlement(
         self,
         entry: InFlightJob | None,
-        job: Job,
         result: ExecutionResult,
         *,
         validated: ValidatedCompletion,
         is_handle_alive: Callable[[JobHandle], bool],
     ) -> SettlementDecision:
-        """评估清理授权、执行成败物理清理并投影产物记录；不持有 ExecutionChannel 引用。"""
+        """纯清理授权与存活进程就绪评估（不执行物理删除、不持有 ExecutionChannel 引用）。"""
         active_files = validated.active_files
         evaluation = self.evaluate_cleanup(
             entry,
@@ -1478,7 +1438,18 @@ class AuthorizationCoordinator:
                 files={k: v.to_dict() for k, v in active_files.items()},
                 terminate_handle=evaluation.terminate_handle,
             )
+        return SettlementDecision(action=SettlementAction.COMMIT)
 
+    def execute_cleanup(
+        self,
+        entry: InFlightJob | None,
+        job: Job,
+        result: ExecutionResult,
+        *,
+        validated: ValidatedCompletion,
+    ) -> SettlementDecision:
+        """在 apply_result() 唯一受保护块内执行成败物理清理并投影产物记录。"""
+        active_files = validated.active_files
         clear_side_effects = False
         if active_files:
             if result.success:
@@ -1507,30 +1478,21 @@ class AuthorizationCoordinator:
             clear_side_effects=clear_side_effects,
         )
 
-    def defer_cleanup(
-        self,
-        entry: InFlightJob,
-        result: ExecutionResult,
-        prepared: Any,
-    ) -> None:
-        """将尚未完成授权或待进程退出的收尾项暂挂，并暂停其执行超时计时。"""
-        with self._lock:
-            self._pending_cleanups[entry.job_uid] = PendingSettlement(
-                entry=entry,
-                result=result,
-                state=prepared,
-            )
-            if entry.handle is not None:
-                self._pause_timeout_locked(entry.handle)
-
     def defer_settlement(
         self,
         entry: InFlightJob,
         result: ExecutionResult,
         state: Any,
     ) -> None:
-        """收尾钩子入口：将待授权或待进程退出的收尾项暂挂并暂停超时计时。"""
-        self.defer_cleanup(entry, result, state)
+        """将尚未完成授权或待进程退出的收尾项暂挂，并暂停其执行超时计时。"""
+        with self._lock:
+            self._pending_cleanups[entry.job_uid] = PendingSettlement(
+                entry=entry,
+                result=result,
+                state=state,
+            )
+            if entry.handle is not None:
+                self._pause_timeout_locked(entry.handle)
 
 
 __all__ = [
@@ -1539,11 +1501,5 @@ __all__ = [
     "CleanupEvaluation",
     "DeclarationAction",
     "DispatchAuthorizationPoll",
-    "LaunchPreparation",
-    "PendingCleanup",
-    "PendingSettlement",
-    "SettledFileRecords",
-    "SettlementAction",
-    "SettlementDecision",
-    "ValidatedCompletion",
+    "PendingDeclaration",
 ]

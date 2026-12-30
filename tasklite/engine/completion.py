@@ -4,7 +4,7 @@
 retry/success/failure 三态事务提交。重试预算只统计本 Run 中显式
 ``TaskResult.retry`` 的消耗；候选来源与累计数量分开登记。
 
-收尾清理期授权等待由 ``AuthorizationCoordinator`` 统一承接，本模块不自建
+收尾清理期授权等待由 ``SettlementHook`` 统一承接，本模块不自建
 暂挂队列或控制流异常，亦不穿透访问底层进程句柄。
 """
 
@@ -43,18 +43,19 @@ logger = logging.getLogger("tasklite")
 
 @dataclass(frozen=True)
 class _DeferredSettlement:
-    """收尾暂挂重入状态：保留前置校验结果与已校验子任务快照，重入时跳过前置校验。"""
+    """收尾暂挂重入状态：保留前置校验结果与已校验子作业快照，重入时跳过前置校验。"""
 
     validated: ValidatedCompletion
     spawned_job_snapshots: tuple[dict[str, Any], ...]
 
 
 @dataclass(frozen=True)
-class _ResolvedSettlement:
-    """收尾决策就绪快照（不可变，消除 cleanup_authorized 布尔标志）。"""
+class _PreparedSettlement:
+    """授权就绪快照（仅含纯校验与授权结论，尚未执行物理文件删除）。"""
 
-    decision: SettlementDecision
+    validated: ValidatedCompletion
     spawned_job_snapshots: tuple[dict[str, Any], ...]
+    decision: SettlementDecision
 
 
 class CompletionMachine:
@@ -88,12 +89,13 @@ class CompletionMachine:
         entry: InFlightJob,
         result: ExecutionResult,
         *,
-        _resolved: _ResolvedSettlement | None = None,
+        prepared: _PreparedSettlement | None = None,
     ) -> bool:
         """处理一个在飞作业的完成结果（唯一收尾出口）。
 
         事务性提交与内存 apply 见 ``apply_result``；本方法在提交成功后注销在途
-        条目并清除授权状态，资源释放在结算受保护块内恰好执行一次（提交前或异常兜底）。
+        条目并广播 ``ExecutionSettled``，物理清理与资源释放全部在 ``apply_result``
+        单一受保护块内完成（提交前或异常兜底）。
 
         身份非真空：在飞注销下推到 ``apply_result`` 内部分支（retry 在重入队前、
         success 在 mark_success 后、failure 在 mark_failed 后），保证
@@ -117,14 +119,14 @@ class CompletionMachine:
             run_id=entry.run_id or self._session.run_id,
             started_at=entry.started_at,
             entry=entry,
-            _resolved=_resolved,
+            prepared=prepared,
         )
         if settled:
             self._in_flight.settle(uid, state=self._store.state)
             self._events.emit(ExecutionSettled(execution_id=exec_id, job_uid=uid))
         return settled
 
-    def _resolve_settlement(
+    def _prepare_settlement(
         self,
         uid: str,
         job: Job,
@@ -132,90 +134,82 @@ class CompletionMachine:
         entry: InFlightJob | None,
         *,
         deferred_state: _DeferredSettlement | None = None,
-    ) -> _ResolvedSettlement | None:
-        """收尾前置校验 → 子任务/游标校验 → 清理授权与物理清理的单一编排入口。
+    ) -> _PreparedSettlement | None:
+        """纯前置校验 → 子作业/游标校验 → 清理授权就绪判定（零物理文件删除）。
 
-        暂挂重入（``deferred_state is not None``）跳过前置校验与子任务/游标校验，
-        直接进入 ``finalize_settlement``；异常时兜底释放资源（幂等）并原样上抛。
+        暂挂重入（``deferred_state is not None``）跳过前置校验与子作业/游标校验，
+        直接进入 ``evaluate_settlement``；授权待决或受阻进程仍活时暂挂并返回 None，
+        绝不触发 ``complete_job`` 或提前释放资源。
         """
-        try:
-            if deferred_state is None:
-                validated = self._settlement_hook.validate_completion(entry, job, result)
-                spawned_job_snapshots: list[dict[str, Any]] = []
-                if result.success and result.spawned_jobs:
-                    try:
-                        spawned_job_snapshots = self._collect_spawned_job_snapshots(
-                            uid, result.spawned_jobs, entry=entry
-                        )
-                    except Exception as err:
-                        logger.error(f"Spawned jobs validation failed for {uid}: {err}")
+        if deferred_state is None:
+            validated = self._settlement_hook.validate_completion(entry, job, result)
+            spawned_job_snapshots: list[dict[str, Any]] = []
+            if result.success and result.spawned_jobs:
+                try:
+                    spawned_job_snapshots = self._collect_spawned_job_snapshots(
+                        uid, result.spawned_jobs, entry=entry
+                    )
+                except Exception as err:
+                    logger.error(f"Spawned jobs validation failed for {uid}: {err}")
+                    result.success = False
+                    result.message = f"Invalid spawned job: {err}"
+                    spawned_job_snapshots = []
+
+            if result.success and result.cursor_updates:
+                for k, v in result.cursor_updates.items():
+                    if not isinstance(k, str) or not k or (v is not None and not isinstance(v, str)):
                         result.success = False
-                        result.message = f"Invalid spawned job: {err}"
-                        spawned_job_snapshots = []
+                        result.message = f"Invalid cursor update: {k!r}={v!r}"
+                        break
+            saved_snapshots = tuple(spawned_job_snapshots)
+        else:
+            validated = deferred_state.validated
+            saved_snapshots = deferred_state.spawned_job_snapshots
 
-                if result.success and result.cursor_updates:
-                    for k, v in result.cursor_updates.items():
-                        if not isinstance(k, str) or not k or (v is not None and not isinstance(v, str)):
-                            result.success = False
-                            result.message = f"Invalid cursor update: {k!r}={v!r}"
-                            break
-                saved_snapshots = tuple(spawned_job_snapshots)
-            else:
-                validated = deferred_state.validated
-                saved_snapshots = deferred_state.spawned_job_snapshots
+        decision = self._settlement_hook.evaluate_settlement(
+            entry,
+            result,
+            validated=validated,
+            is_handle_alive=self._channel.is_handle_alive,
+        )
+        if decision.action is SettlementAction.DEFERRED:
+            if entry is not None:
+                self._settlement_hook.defer_settlement(
+                    entry,
+                    result,
+                    _DeferredSettlement(
+                        validated=validated,
+                        spawned_job_snapshots=saved_snapshots,
+                    ),
+                )
+            return None
 
-            decision = self._settlement_hook.finalize_settlement(
-                entry,
-                job,
-                result,
-                validated=validated,
-                is_handle_alive=self._channel.is_handle_alive,
-            )
-            if decision.action is SettlementAction.DEFERRED:
+        if (
+            decision.action is SettlementAction.REQUEUE_PENDING
+            and decision.terminate_handle is not None
+        ):
+            # 锁外终止存活受阻进程；若终止后已退出则同拍完成回退，否则暂挂等退出。
+            self._channel.terminate_process(decision.terminate_handle)
+            if self._channel.is_handle_alive(decision.terminate_handle):
                 if entry is not None:
                     self._settlement_hook.defer_settlement(
                         entry,
                         result,
                         _DeferredSettlement(
-                            validated=validated,
+                            validated=ValidatedCompletion(
+                                active_files=validated.active_files,
+                                authorization_outcome=decision.outcome,
+                            ),
                             spawned_job_snapshots=saved_snapshots,
                         ),
                     )
                 return None
 
-            if (
-                decision.action is SettlementAction.REQUEUE_PENDING
-                and decision.terminate_handle is not None
-            ):
-                # 锁外终止存活受阻进程；若终止后已退出则同拍完成回退，否则暂挂等退出。
-                self._channel.terminate_process(decision.terminate_handle)
-                if self._channel.is_handle_alive(decision.terminate_handle):
-                    if entry is not None:
-                        self._settlement_hook.defer_settlement(
-                            entry,
-                            result,
-                            _DeferredSettlement(
-                                validated=ValidatedCompletion(
-                                    active_files=validated.active_files,
-                                    authorization_outcome=decision.outcome,
-                                ),
-                                spawned_job_snapshots=saved_snapshots,
-                            ),
-                        )
-                    return None
-
-            if decision.clear_side_effects:
-                saved_snapshots = ()
-                result.cursor_updates = {}
-
-            return _ResolvedSettlement(
-                decision=decision,
-                spawned_job_snapshots=saved_snapshots,
-            )
-        except BaseException:
-            if entry is not None:
-                entry.release_resources(self._resources)
-            raise
+        return _PreparedSettlement(
+            validated=validated,
+            spawned_job_snapshots=saved_snapshots,
+            decision=decision,
+        )
 
     def apply_result(
         self,
@@ -231,12 +225,12 @@ class CompletionMachine:
         run_id: str | None = None,
         started_at: str | None = None,
         entry: InFlightJob | None = None,
-        deferred_state: _DeferredSettlement | None = None,
-        _resolved: _ResolvedSettlement | None = None,
+        prepared: _PreparedSettlement | None = None,
     ) -> bool:
         """事务性提交一个执行结果到后端并同步内存；若清理授权仍待决返回 False。
 
         先提交后端（唯一真相源），commit 成功后才 apply 到内存 state。
+        物理清理与资源释放均收口于本方法单一 ``try...except BaseException`` 保护块。
         三态分发：
           - retry_requested -> ``_apply_retry``
           - success -> ``_apply_success``
@@ -251,17 +245,16 @@ class CompletionMachine:
 
         released = False
         try:
-            resolved = (
-                _resolved
-                if _resolved is not None
-                else self._resolve_settlement(
-                    uid, job, result, entry, deferred_state=deferred_state
-                )
+            ready = (
+                prepared
+                if prepared is not None
+                else self._prepare_settlement(uid, job, result, entry)
             )
-            if resolved is None:
+            if ready is None:
                 return False
 
-            decision = resolved.decision
+            decision = ready.decision
+            spawned_job_snapshots = ready.spawned_job_snapshots
             if decision.action is SettlementAction.REQUEUE_PENDING:
                 outcome = decision.outcome
                 assert outcome is not None
@@ -290,6 +283,16 @@ class CompletionMachine:
                     self._session.temporarily_exclude_chain(uid, store.state)
                 return True
 
+            cleanup = self._settlement_hook.execute_cleanup(
+                entry,
+                job,
+                result,
+                validated=ready.validated,
+            )
+            if cleanup.clear_side_effects:
+                spawned_job_snapshots = ()
+                result.cursor_updates = {}
+
             # 释放资源（必须在事务提交之前完成）
             if entry is not None:
                 released = True
@@ -299,8 +302,7 @@ class CompletionMachine:
                 entry.release_resources(self._resources)
             raise
 
-        file_records = decision.file_records
-        spawned_job_snapshots = resolved.spawned_job_snapshots
+        file_records = cleanup.file_records
 
         # 2. 状态分发
         if result.retry_requested:
@@ -599,18 +601,18 @@ class CompletionMachine:
             entry = self._in_flight.get(source.job_uid)
             if entry is None:
                 continue
-            resolved = self._resolve_settlement(
+            prepared = self._prepare_settlement(
                 entry.job_uid,
                 entry.job,
                 result,
                 entry,
                 deferred_state=deferred_state,
             )
-            if resolved is None:
+            if prepared is None:
                 continue
             # 框架异常立即上抛，未提交条目保留归属，由异常回收统一处理。
-            self.complete_job(entry, result, _resolved=resolved)
-            settled_count += 1
+            if self.complete_job(entry, result, prepared=prepared):
+                settled_count += 1
         return settled_count
 
     def discard_in_flight(self) -> None:

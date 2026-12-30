@@ -16,7 +16,6 @@ import enum
 import logging
 import threading
 import time
-import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
@@ -39,22 +38,18 @@ from ..models.job import Job
 from ..utils.clock import utc_now_iso
 from .channel import ExecutionResult, WorkerLaunchSpec
 from .events import EngineEventBus, JobSpawned
-from .hooks import DispatchHook, LaunchPreparation, NullDispatchHook
+from .hooks import (
+    DispatchHook,
+    LaunchPreparation,
+    NullDispatchHook,
+    format_exception_record,
+)
 from .in_flight import InFlightJob
 from .launcher import _WorkerLaunchCancelled
 from .scheduler import ScheduleResult, StandstillFacts
 from .types import AuthorizationStatus, JobHandle, StopMode
 
 logger = logging.getLogger("tasklite")
-
-
-def _format_error(exc: BaseException) -> dict[str, str]:
-    """将异常打包为可持久化的结构化异常字典。"""
-    return {
-        "type": type(exc).__name__,
-        "message": str(exc),
-        "traceback": traceback.format_exc(),
-    }
 
 
 class DispatchKind(enum.Enum):
@@ -293,7 +288,7 @@ class DispatchMachine:
                 job_snapshot,
                 {
                     "error_message": str(err),
-                    "exception": _format_error(err),
+                    "exception": format_exception_record(err),
                 },
             )
             return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
