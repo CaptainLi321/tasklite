@@ -25,15 +25,16 @@ if TYPE_CHECKING:
 from ..exceptions import TaskLiteError
 from ..models.job import Job
 from ..models.records import build_result_record, extract_effective_job_config
-from .authorization import (
-    AuthorizationCoordinator,
+from .channel import ExecutionResult, JobHandle
+from .events import EngineEventBus, ExecutionSettled, RunAborted
+from .hooks import (
+    NullSettlementHook,
     SettledFileRecords,
     SettlementAction,
     SettlementDecision,
+    SettlementHook,
     ValidatedCompletion,
 )
-from .channel import ExecutionResult, JobHandle
-from .events import EngineEventBus, ExecutionSettled, RunAborted
 from .in_flight import InFlightJob, InFlightTracker
 from .types import AuthorizationStatus
 
@@ -67,7 +68,7 @@ class CompletionMachine:
         resources: "ResourceManager",
         in_flight: "InFlightTracker",
         session: "RunSession",
-        authorization: AuthorizationCoordinator,
+        settlement_hook: SettlementHook | None = None,
         events: EngineEventBus | None = None,
     ) -> None:
         self._store = store
@@ -75,7 +76,9 @@ class CompletionMachine:
         self._resources = resources
         self._in_flight = in_flight
         self._session = session
-        self._authorization = authorization
+        self._settlement_hook: SettlementHook = (
+            settlement_hook if settlement_hook is not None else NullSettlementHook()
+        )
         self._events = events if events is not None else EngineEventBus()
 
     # ── 唯一收尾出口 ──────────────────────────────────────────────────
@@ -137,7 +140,7 @@ class CompletionMachine:
         """
         try:
             if deferred_state is None:
-                validated = self._authorization.validate_completion(entry, job, result)
+                validated = self._settlement_hook.validate_completion(entry, job, result)
                 spawned_job_snapshots: list[dict[str, Any]] = []
                 if result.success and result.spawned_jobs:
                     try:
@@ -161,7 +164,7 @@ class CompletionMachine:
                 validated = deferred_state.validated
                 saved_snapshots = deferred_state.spawned_job_snapshots
 
-            decision = self._authorization.finalize_settlement(
+            decision = self._settlement_hook.finalize_settlement(
                 entry,
                 job,
                 result,
@@ -170,7 +173,7 @@ class CompletionMachine:
             )
             if decision.action is SettlementAction.DEFERRED:
                 if entry is not None:
-                    self._authorization.defer_settlement(
+                    self._settlement_hook.defer_settlement(
                         entry,
                         result,
                         _DeferredSettlement(
@@ -188,7 +191,7 @@ class CompletionMachine:
                 self._channel.terminate_process(decision.terminate_handle)
                 if self._channel.is_handle_alive(decision.terminate_handle):
                     if entry is not None:
-                        self._authorization.defer_settlement(
+                        self._settlement_hook.defer_settlement(
                             entry,
                             result,
                             _DeferredSettlement(
@@ -584,7 +587,7 @@ class CompletionMachine:
         settled_count = 0
         pending_results = [
             (item.entry, item.result, item.state)
-            for item in self._authorization.pending_settlements()
+            for item in self._settlement_hook.pending_settlements()
         ]
         candidates: list[
             tuple[JobHandle | InFlightJob, ExecutionResult, _DeferredSettlement | None]

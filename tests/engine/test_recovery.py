@@ -265,7 +265,7 @@ class TestAbortInFlight:
             resources=resource_mgr,
             in_flight=in_flight,
             session=session,
-            authorization=authorization,
+            settlement_hook=authorization,
             events=events,
         )
         orchestrator = RecoveryOrchestrator(

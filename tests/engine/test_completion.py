@@ -84,7 +84,7 @@ class CompletionEnv:
             resources=self.resources,
             in_flight=self.in_flight,
             session=self.session,
-            authorization=self.authorization,
+            settlement_hook=self.authorization,
             events=self.events,
         )
 

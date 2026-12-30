@@ -30,6 +30,7 @@ from .config import RunConfig
 from .dispatch import DispatchKind, DispatchMachine, DispatchOutcome
 from .events import EngineEventBus, RunStarted, RunStopping
 from .governor import SelectionStandstill
+from .hooks import DispatchHook, RuntimeControlHook, SettlementHook
 from .in_flight import InFlightTracker
 from .recovery import RecoveryOrchestrator
 from .resource import RunNotifier
@@ -62,7 +63,15 @@ class DeadlockArbitration:
 class EngineRuntime:
     """核心运行期深模块：装配机器群并驱动四相事件泵。"""
 
-    def __init__(self, config: RunConfig) -> None:
+    def __init__(
+        self,
+        config: RunConfig,
+        *,
+        events: EngineEventBus | None = None,
+        dispatch_hook: DispatchHook | None = None,
+        settlement_hook: SettlementHook | None = None,
+        control_hook: RuntimeControlHook | None = None,
+    ) -> None:
         self.config = config
         self.tasks = config.tasks
         self.governor = config.governor
@@ -90,22 +99,33 @@ class EngineRuntime:
         self.channel: ExecutionChannel = config.channel
         self._in_flight: InFlightTracker = InFlightTracker()
         self._notifier: RunNotifier = RunNotifier()
-        self._events = EngineEventBus()
+        self._events = events if events is not None else EngineEventBus()
         self._authorization = AuthorizationCoordinator(
             store=self.store,
             in_flight=self._in_flight,
             session=self._session,
         )
-        self._authorization.bind_events(self._events)
+        if dispatch_hook is None or settlement_hook is None or control_hook is None:
+            self._authorization.bind_events(self._events)
 
-        # 构建机器依赖拓扑（recovery 依赖 completion，共享事件总线与授权协调器）
+        effective_dispatch_hook: DispatchHook = (
+            dispatch_hook if dispatch_hook is not None else self._authorization
+        )
+        effective_settlement_hook: SettlementHook = (
+            settlement_hook if settlement_hook is not None else self._authorization
+        )
+        self._control_hook: RuntimeControlHook = (
+            control_hook if control_hook is not None else self._authorization
+        )
+
+        # 构建机器依赖拓扑（recovery 依赖 completion，共享事件总线与角色窄钩子）
         self._completion = CompletionMachine(
             store=self.store,
             channel=self.channel,
             resources=config.resources,
             in_flight=self._in_flight,
             session=self._session,
-            authorization=self._authorization,
+            settlement_hook=effective_settlement_hook,
             events=self._events,
         )
         self._recovery = RecoveryOrchestrator(
@@ -125,7 +145,7 @@ class EngineRuntime:
             session=self._session,
             completion=self._completion,
             tasks=config.tasks,
-            authorization=self._authorization,
+            dispatch_hook=effective_dispatch_hook,
             events=self._events,
             dispatch_start_lock=self._dispatch_start_lock,
         )
@@ -135,19 +155,20 @@ class EngineRuntime:
         # 避免异步信号打断持锁点时触发不可重入锁自死锁。
         self._pending_stop_signal: int | None = None
         self._pending_repeat_signal: int | None = None
-        self.channel.set_declaration_handler(self._handle_declaration)
+        self.channel.set_declaration_handler(self._handle_worker_message)
+        queries = self._control_hook.channel_queries()
         self.channel.set_authorization_queries(
-            is_timeout_paused=self._authorization.is_timeout_paused,
-            is_aborted=self._authorization.has_declaration_outcome,
-            get_timeout_at=self._authorization.effective_timeout_at,
+            is_timeout_paused=queries.is_timeout_paused,
+            is_aborted=queries.is_aborted,
+            get_timeout_at=queries.get_timeout_at,
         )
         self.channel.set_wakeup_callback(self._notifier.notify)
 
-    def _handle_declaration(
+    def _handle_worker_message(
         self, handle: JobHandle, payload: dict[str, Any]
     ) -> dict[str, Any] | None:
-        """驱动动态声明仲裁并将终止/回复指令交由执行通道落地。"""
-        action = self._authorization.handle_declaration(handle, payload)
+        """驱动运行期子进程消息仲裁并将终止/回复指令交由执行通道落地。"""
+        action = self._control_hook.handle_worker_message(handle, payload)
         if action.terminate:
             self.channel.terminate_process(action.handle)
         return action.reply
@@ -232,7 +253,7 @@ class EngineRuntime:
             mode = self._session.request_stop()
         try:
             self.channel.cancel_pending_launches()
-            for handle in self._authorization.notify_stop():
+            for handle in self._control_hook.notify_stop():
                 self.channel.terminate_process(handle)
             self._events.emit(RunStopping(stop_mode=mode))
         finally:
@@ -295,7 +316,7 @@ class EngineRuntime:
         last_outcome: DispatchOutcome | None = None
         dispatched = 0
         if not draining:
-            if self._authorization.has_in_flight_authorization_wait:
+            if self._control_hook.wait_state().pauses_dispatch:
                 return last_outcome, dispatched
             if self.channel.is_lingering_backpressured:
                 return last_outcome, dispatched
@@ -362,25 +383,13 @@ class EngineRuntime:
         """相一·回收在途结果并统一结算，返回本轮完成计数（无在途为 0）。"""
         if not self._in_flight:
             return 0
-        handles = [
-            h
-            for h in self._in_flight.active_handles()
-            if not self._authorization.has_pending_cleanup(h.job_uid)
-        ]
+        handles = self._control_hook.filter_reapable(self._in_flight.active_handles())
         completed = self.channel.reap_completed(handles)
         return self._completion.settle_reaped(completed)
 
     def _next_in_flight_wait(self) -> float | None:
         """返回最近执行超时；授权等待已暂停计时，不计入截止点。"""
-        deadlines = [
-            self._authorization.effective_timeout_at(handle)
-            for handle in self._in_flight.active_handles()
-            if not self._authorization.is_timeout_paused(handle)
-            and not self._authorization.has_pending_cleanup(handle.job_uid)
-        ]
-        if not deadlines:
-            return None
-        return max(0.0, min(deadlines) - time.monotonic())
+        return self._control_hook.next_timeout_wait(self._in_flight.active_handles())
 
     def step(self, max_dispatch: int | None = None) -> StepOutcome:
         """非阻塞单步推进事件泵（主循环与单步测试共用的统一事件泵）。"""
@@ -397,7 +406,7 @@ class EngineRuntime:
                 logger.info("Pipeline drained.")
                 return self._terminal_outcome()
 
-        for action in self._authorization.poll_pending_declarations():
+        for action in self._control_hook.poll_in_flight():
             if action.terminate:
                 self.channel.terminate_process(action.handle)
             if action.reply is not None:
@@ -442,7 +451,7 @@ class EngineRuntime:
                     else float("inf")
                 ),
                 in_flight_wait=self._next_in_flight_wait(),
-                authorization_wait=self._authorization.has_pending_authorization,
+                authorization_wait=self._control_hook.wait_state().has_pending_wait,
                 lingering_backpressure=(
                     not draining and self.channel.is_lingering_backpressured
                 ),

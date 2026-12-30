@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ..models.artifact import FileSpec
     from ..models.state import PipelineState
     from ..models.task import TaskRegistry
     from .admission import TriggerRegistry
@@ -33,13 +34,12 @@ if TYPE_CHECKING:
     from .session import RunSession
     from .store import StateStore
 
-from ..models.artifact import FileSpec
 from ..models.context import JobContext
 from ..models.job import Job
 from ..utils.clock import utc_now_iso
-from .authorization import AuthorizationCoordinator, LaunchPreparation
 from .channel import ExecutionResult, WorkerLaunchSpec
 from .events import EngineEventBus, JobSpawned
+from .hooks import DispatchHook, LaunchPreparation, NullDispatchHook
 from .in_flight import InFlightJob
 from .launcher import _WorkerLaunchCancelled
 from .scheduler import ScheduleResult, StandstillFacts
@@ -178,7 +178,7 @@ class DispatchMachine:
         session: "RunSession",
         completion: "CompletionMachine",
         tasks: "TaskRegistry",
-        authorization: AuthorizationCoordinator,
+        dispatch_hook: DispatchHook | None = None,
         events: EngineEventBus | None = None,
         dispatch_start_lock: Any | None = None,
     ) -> None:
@@ -191,7 +191,9 @@ class DispatchMachine:
         self._session = session
         self._completion = completion
         self._tasks = tasks
-        self._authorization = authorization
+        self._dispatch_hook: DispatchHook = (
+            dispatch_hook if dispatch_hook is not None else NullDispatchHook()
+        )
         self._events = events if events is not None else EngineEventBus()
         self._dispatch_start_lock = dispatch_start_lock or threading.RLock()
 
@@ -213,7 +215,7 @@ class DispatchMachine:
         - NO_CANDIDATE：无可运行作业，停摆事实随 standstill 供仲裁。
         """
         store = self._store
-        poll = self._authorization.poll_dispatch(
+        poll = self._dispatch_hook.poll_dispatch(
             resolve_job=self._lookup_queued_job
         )
         if poll.status is AuthorizationStatus.STOPPED:
@@ -283,7 +285,7 @@ class DispatchMachine:
 
         # 依赖就绪后、Trigger 判断前解析预声明文件
         try:
-            resolved_files = self._authorization.prepare_admit(job)
+            resolved_files = self._dispatch_hook.prepare_admit(job)
         except Exception as err:
             job_snapshot = store.state.pop_job(sched.runnable_idx)
             self._reject_and_commit(
@@ -311,7 +313,7 @@ class DispatchMachine:
                 return DispatchOutcome(kind=DispatchKind.HANDLED_NO_SUBPROCESS)
 
         # 必要路径授权（未 running 不造 Attempt，授权拒绝本 Run 临时排除该作业及下游）
-        auth_status = self._authorization.authorize_dispatch(job_uid, resolved_files)
+        auth_status = self._dispatch_hook.authorize_dispatch(job_uid, resolved_files)
         if auth_status is AuthorizationStatus.PENDING:
             return DispatchOutcome(kind=DispatchKind.AUTHORIZATION_PENDING)
         if auth_status is AuthorizationStatus.DENIED:
@@ -378,7 +380,7 @@ class DispatchMachine:
             # 屏障 3：获取资源后、前置清理与启动准备前（严禁 DEFER/STOP）
             guard.ensure_allowed()
 
-            prep = self._authorization.prepare_launch(job, resolved_files)
+            prep = self._dispatch_hook.prepare_launch(job, resolved_files)
             if prep.error is not None:
                 acquired = guard.acquired
                 guard.acquired = []

@@ -7,6 +7,7 @@
   admission（trigger 准入与 RequeuePolicy 重入队策略）；
 - 调度与资源：scheduler（只读扫描选择点，OrderingPolicy seam）、
   resource（资源体系与两阶段租约）、wait（等待决策）；
+- 内部接缝：events（五类只读生命周期事件总线）、hooks（三角色窄 Hook Protocol 与 Null 实现）；
 - 机器群：authorization（文件声明与三类授权等待协调）、dispatch（预检与派发）、
   channel（子进程执行通道）、in_flight（在飞追踪）、completion（完成机器）、
   recovery（恢复编排）、store（状态仓库）、governor（死锁治理与排除停摆）；
